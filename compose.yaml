@@ -1,0 +1,27 @@
+services:
+  linkcheck:
+    image: xelavie-link-check:local
+    pull_policy: never
+    build:
+      context: .
+      target: runtime
+    container_name: xelavie-link-check
+    labels:
+      net.unraid.docker.icon: "http://${UNRAID_HOST:-unraid.example}:${PORT:-8090}/icon.png"
+    restart: unless-stopped
+    user: "99:100"
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-8090}:${PORT:-8090}"
+    volumes:
+      - /mnt/user/data:/data:${DATA_ACCESS_MODE:-ro}
+      - /mnt/user/appdata/xelavie-link-check:/config:rw
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s

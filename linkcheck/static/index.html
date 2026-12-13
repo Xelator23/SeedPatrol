@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090f16">
+  <title>Xelavie Link Check</title>
+  <link rel="icon" type="image/png" href="/icon.png">
+  <script src="/static/appearance.js"></script>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/themes.css">
+  <script src="/static/sonarr.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#page-heading">Zum Inhalt</a>
+  <div class="app-shell classic-shell">
+    <aside class="app-nav-panel" aria-label="App-Navigation">
+      <a class="app-brand" href="#movies" aria-label="Xelavie Link Check Startseite"><span class="brand-emblem" aria-hidden="true">X</span><span class="brand-copy"><strong>Xelavie</strong><small>LINK CHECK</small></span></a>
+      <nav class="app-nav" aria-label="Hauptnavigation">
+        <a href="#movies" data-page-link="movies" aria-controls="page-movies" aria-current="page"><span class="nav-symbol" aria-hidden="true">▦</span><span>Radarr</span><span id="nav-movie-count" class="nav-count"></span></a>
+        <a href="#sonarr" data-page-link="sonarr" aria-controls="page-sonarr"><span class="nav-symbol" aria-hidden="true">▣</span><span>Sonarr</span><span id="nav-series-count" class="nav-count"></span></a>
+        <a href="#trackers" data-page-link="trackers" aria-controls="page-trackers"><span class="nav-symbol" aria-hidden="true">◈</span><span>Tracker</span></a>
+        <a href="#history" data-page-link="history" aria-controls="page-history"><span class="nav-symbol" aria-hidden="true">↶</span><span>History</span></a>
+        <a href="#settings" data-page-link="settings" aria-controls="page-settings"><span class="nav-symbol" aria-hidden="true">⚙</span><span>Settings</span></a>
+      </nav>
+      <div class="nav-bottom"><span class="connection-label"><span id="connection-dot" class="connection-dot"></span><span id="connection-label">Verbinde …</span></span><span id="app-version"></span></div>
+    </aside>
+    <main class="classic-main">
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <section id="setup-panel" class="setup-panel" aria-labelledby="setup-heading" hidden><div><h2 id="setup-heading">Verbindungen hinterlegen</h2><p>Verbinde Radarr und qBittorrent auf der Settings-Seite.</p><p id="missing-settings" class="muted"></p></div><button id="setup-test" class="button secondary" type="button">Settings öffnen</button></section>
+      <header class="overview classic-heading"><div class="overview-copy"><h1 id="page-heading" tabindex="-1">Radarr</h1><p id="page-description">Filme mit fehlenden oder ungeprüften Hardlinks.</p><p id="last-scan" class="last-scan">Noch kein Scan vorhanden.</p></div><div class="scan-actions"><button id="scan-fast" class="button primary" type="button">↻ Scan starten</button><button id="scan-deep" class="button secondary" type="button">◇ SHA-Tiefenscan</button><button id="sonarr-nfo-open" class="button secondary" type="button" aria-haspopup="dialog" hidden>NFOs aller Serien prüfen</button><button id="qui-batch-open" class="button secondary" type="button" aria-haspopup="dialog" disabled>Treffer auf Cross-Seeds prüfen</button><span class="action-hint">Qui prüft die Auswahl · SHA prüft die Bibliothek</span></div></header>
+      <section id="scan-panel" class="scan-panel" aria-label="Scan-Fortschritt" hidden><div class="scan-top"><div><span class="scan-indicator" aria-hidden="true"></span><strong id="scan-phase">Scan läuft</strong></div><button id="scan-cancel" class="button compact secondary" type="button">Abbrechen</button></div><div class="scan-track"><progress id="scan-progress" max="100" aria-label="Scan-Fortschritt"></progress></div><div class="scan-bottom"><span id="scan-detail">Dateien werden geprüft.</span><span id="scan-count" class="tabular"></span></div></section>
+      <section id="qui-batch-summary" class="operation-row qui-batch-summary" aria-label="Qui-Warteschlange" hidden><div><strong>Bestehende Qui-Warteschlange</strong><p id="qui-batch-summary-text" class="small muted"></p></div><button id="qui-batch-review" class="button secondary compact" type="button" aria-haspopup="dialog">Warteschlange ansehen</button></section>
+      <section id="qui-search-summary" class="operation-row qui-batch-summary" aria-label="Gezielte Cross-Seed-Suche" hidden><div><strong>Cross-Seed-Suche</strong><p id="qui-search-summary-text" class="small muted"></p></div><button id="qui-search-review" class="button secondary compact" type="button" aria-haspopup="dialog">Suchergebnisse ansehen</button></section>
+      <p id="scan-announcement" class="sr-only" aria-live="polite"></p>
+      <section id="page-movies" class="app-page" data-page="movies" aria-labelledby="movies-heading">
+        <h2 id="movies-heading" class="sr-only">Radarr</h2>
+        <div class="movie-controls"><label class="field-inline" for="movie-status">Status<select id="movie-status"><option value="all">Offene Filme</option><option value="linked">Verknüpfte Filme</option><option value="missing">Hardlink fehlt</option><option value="candidate">SHA-Scan nötig</option><option value="copy">SHA-Kopie bestätigt</option><option value="unknown">Unklar</option></select></label><label class="search"><span class="sr-only">Filmtitel suchen</span><input id="movie-search" type="search" placeholder="Film suchen …" autocomplete="off"></label></div>
+        <p id="result-description" class="small muted"></p>
+        <div class="library-summary"><span><strong id="stat-total">—</strong> Filme im Scan</span><span><strong id="stat-open">—</strong> offen</span><span><strong id="stat-unknown">—</strong> unklar</span></div>
+        <div class="result-toolbar"><span id="result-count" class="small muted" aria-live="polite"></span><div class="cover-size-control"><div class="cover-size-heading"><label for="cover-size">Covergröße</label><output id="cover-size-label" for="cover-size">Standard</output></div><input id="cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard"></div></div>
+        <div id="movie-grid" class="movie-grid"></div><div id="empty-state" class="empty-state"><span class="empty-symbol" aria-hidden="true">◇</span><h3 id="empty-title">Bibliothek wird geladen</h3><p id="empty-description">Die letzte Auswertung wird abgerufen.</p><a class="button secondary compact empty-tracker-link" href="#trackers">Tracker auswählen</a></div>
+        <details id="warnings" class="warnings" hidden><summary id="warnings-heading">Hinweise zum Scan</summary><ul id="warnings-list"></ul></details>
+      </section>
+      <section id="page-sonarr" class="app-page" data-page="sonarr" aria-label="Sonarr" hidden>
+        <div class="movie-controls series-controls">
+          <label class="field-inline" for="series-status">Status
+            <select id="series-status"><option value="all">Nur offene Serien</option><option value="library">Alle Serien inkl. verlinkter</option><option value="missing">Hardlink fehlt</option><option value="candidate">SHA-Scan nötig</option><option value="copy">SHA-Kopie bestätigt</option><option value="unknown">Unklar</option></select>
+          </label>
+          <label class="search"><span class="sr-only">Serie suchen</span><input id="series-search" type="search" placeholder="Serie suchen …" autocomplete="off"></label>
+          <div class="cover-size-control">
+            <div class="cover-size-heading"><label for="series-cover-size">Covergröße</label><output id="series-cover-size-label" for="series-cover-size">Standard</output></div>
+            <input id="series-cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard">
+          </div>
+        </div>
+        <p id="series-count" class="small muted" aria-live="polite"></p>
+        <div id="series-grid" class="movie-grid"></div>
+        <div id="series-empty" class="empty-state" hidden></div>
+        <details id="series-warnings" class="warnings" hidden><summary></summary><ul></ul></details>
+      </section>
+      <section id="page-trackers" class="app-page" data-page="trackers" aria-label="Tracker" hidden>
+        <div class="page-section-heading"><h2>Deine Tracker <span id="tracker-count" class="count-badge">0</span></h2><button id="qui-trackers-sync" class="button secondary" type="button" hidden>Qui-Tracker aktualisieren</button><button id="manage-trackers" class="button secondary" type="button" aria-haspopup="dialog" disabled>Tracker verwalten</button></div><p id="selection-hint" class="small muted"></p>
+        <p id="tracker-source-note" class="tracker-source-note" hidden>Namen, Symbole und zusammengehörige Adressen werden aus Qui übernommen. Auswahl und Ausblenden gelten nur im Checker.</p><p id="tracker-sync-feedback" class="small muted" role="status"></p><div id="tracker-list" class="tracker-list"><p class="muted">Tracker werden geladen …</p></div>
+        <fieldset id="mode-options" class="mode-options"><legend>Film oder Folge anzeigen, wenn die Verbindung fehlt …</legend><label><input type="radio" name="missing-mode" value="any" checked><span>bei mindestens einem ausgewählten Tracker</span></label><label><input type="radio" name="missing-mode" value="all"><span>bei allen ausgewählten Trackern</span></label></fieldset>
+        <section class="qui-search-mapping-section"><div><h3>Tracker für die Cross-Seed-Suche</h3><p class="small muted">Ordne deine Tracker ausdrücklich den Such-Indexern aus Qui zu. Gesucht wird nur bei den Indexern der ausgewählten Tracker. Qui-Einstellungen werden dabei nicht verändert.</p></div><button id="qui-search-mapping-open" class="button secondary" type="button" aria-haspopup="dialog">Such-Tracker zuordnen</button></section>
+        <details id="ignored-details" class="ignored-details"><summary>Ausgeblendete Tracker <span id="ignored-count">0</span></summary><div id="ignored-list"></div></details><p class="sidebar-note">Die Auswahl gilt für Radarr und Sonarr. IPv4- und IPv6-Adressen können zu einem gemeinsamen Tracker gehören.</p>
+      </section>
+      <section id="page-history" class="app-page" data-page="history" aria-label="History" hidden>
+        <div id="repair-summary" class="operation-row" hidden><p id="repair-summary-text"></p><button id="repair-review" class="button secondary compact" type="button" aria-haspopup="dialog">Details</button></div><div id="torrent-import-summary" class="operation-row" hidden><p id="torrent-import-summary-text"></p><button id="torrent-import-review" class="button secondary compact" type="button" aria-haspopup="dialog">Details</button></div>
+        <div id="qui-summary" class="operation-row" hidden><p id="qui-summary-text"></p><button id="qui-review" class="button secondary compact" type="button" aria-haspopup="dialog">Qui-Vorgang ansehen</button></div>
+        <div class="history-toolbar"><label class="field-inline" for="history-library">Bibliothek<select id="history-library"><option value="">Alle Bereiche</option><option value="radarr">Radarr</option><option value="sonarr">Sonarr</option></select></label><label class="field-inline" for="history-kind">Vorgang<select id="history-kind"><option value="">Alle Vorgänge</option><option value="scan">Scan</option><option value="sha">SHA-Prüfung</option><option value="repair">Hardlink-Reparatur</option><option value="import">Torrent-Import</option><option value="qui">Qui · Cross-Seed</option></select></label><button id="history-clear" class="button secondary" type="button">History leeren</button></div>
+        <div id="history-error" class="notice" role="alert" hidden></div><p id="history-feedback" class="small muted" role="status"></p><p id="history-count" class="small muted"></p><div id="history-list" class="history-list"></div><p id="history-empty" class="empty-state" hidden>Noch keine gespeicherten Vorgänge.</p><div class="history-pagination"><button id="history-prev" class="button secondary compact" type="button">Zurück</button><span id="history-page" class="small muted"></span><button id="history-next" class="button secondary compact" type="button">Weiter</button></div>
+      </section>
+      <section id="page-settings" class="app-page" data-page="settings" aria-label="Settings" hidden>
+        <section class="appearance-panel" aria-labelledby="appearance-heading">
+          <h2 id="appearance-heading">Darstellung</h2>
+          <p class="small muted">Wähle dein Farbschema. Die Auswahl wirkt sofort und gilt nur für diesen Browser.</p>
+          <div id="appearance-themes" class="appearance-themes" role="group" aria-label="Farbschema auswählen"></div>
+          <div class="appearance-options">
+            <label for="appearance-pattern" hidden><input id="appearance-pattern" type="checkbox"><span>Dezentes Hintergrundmuster</span></label>
+            <label for="appearance-dim" hidden><input id="appearance-dim" type="checkbox"><span>OLED: Text etwas abdunkeln</span></label>
+          </div>
+          <div id="appearance-glass" class="appearance-glass" hidden>
+            <div class="appearance-glass-heading"><label for="appearance-glass-strength">Deckkraft der Glasflächen</label><output id="appearance-glass-value" for="appearance-glass-strength">60 %</output></div>
+            <input id="appearance-glass-strength" type="range" min="0" max="100" step="1" value="60" aria-describedby="appearance-glass-help">
+            <div class="appearance-glass-scale" aria-hidden="true"><span>Transparent</span><span>Deckend</span></div>
+            <p id="appearance-glass-help" class="small muted">0 % transparent · 100 % deckend. Schrift und Bedienelemente bleiben sichtbar.</p>
+          </div>
+          <p id="appearance-status" class="small muted" role="status" aria-live="polite" aria-atomic="true">Die Auswahl wird in diesem Browser gespeichert.</p>
+        </section>
+        <div id="settings-error" class="notice" role="alert" hidden></div><form id="settings-form" autocomplete="off"><div class="settings-grid">
+          <fieldset class="settings-section"><legend>Radarr</legend><label>API-Adresse<input id="setting-radarr_url" name="radarr_url" type="url" placeholder="http://radarr.example:7878" required></label><label>Adresse für Film-Links<input id="setting-radarr_public_url" name="radarr_public_url" type="url" placeholder="http://radarr.example:7878" required></label><label>API-Key<input id="setting-radarr_api_key" name="radarr_api_key" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="radarr-secret-state" class="small muted"></span></label><label class="settings-checkbox secret-clear"><input id="setting-clear_radarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label></fieldset>
+          <fieldset class="settings-section"><legend>Sonarr · optional</legend>
+            <label>API-Adresse<input id="setting-sonarr_url" name="sonarr_url" type="url" placeholder="http://sonarr.example:8989"><span class="small muted">Leer lassen, um Sonarr zu deaktivieren.</span></label>
+            <label>Adresse für Serien-Links · optional<input id="setting-sonarr_public_url" name="sonarr_public_url" type="url" placeholder="Wie API-Adresse"></label>
+            <label>API-Key<input id="setting-sonarr_api_key" name="sonarr_api_key" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="sonarr-secret-state" class="small muted"></span></label>
+            <label class="settings-checkbox secret-clear"><input id="setting-clear_sonarr_api_key" type="checkbox"><span>Gespeicherten Sonarr-API-Key löschen</span></label>
+          </fieldset>
+          <fieldset class="settings-section settings-torrent"><legend>Torrent-Verbindung</legend><label for="setting-torrent_backend">Verbindungstyp<select id="setting-torrent_backend" name="torrent_backend"><option value="qbit">qBittorrent direkt</option><option value="qui">Qui</option></select></label><p id="settings-torrent-backend-note" class="small muted" hidden>Qui verwendet die unten gewählte Instanz. Direkte qBittorrent-Zugangsdaten bleiben gespeichert.</p><div id="settings-qbit-fields"><label>WebUI-Adresse<input id="setting-qbit_url" name="qbit_url" type="url" placeholder="http://qbit.example:8080" required></label><label>Benutzername<input id="setting-qbit_username" name="qbit_username" type="text" autocomplete="off"></label><label>Passwort<input id="setting-qbit_password" name="qbit_password" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="qbit-secret-state" class="small muted"></span></label><label class="settings-checkbox secret-clear"><input id="setting-clear_qbit_password" type="checkbox"><span>Gespeichertes Passwort löschen</span></label></div></fieldset>
+          <fieldset class="settings-section settings-qui"><legend>Qui · Verbindung &amp; Cross-Seed</legend><p id="settings-qui-context" class="small muted">Qui kann zusätzlich Cross-Seed-Aufträge ausführen. Kategorie, Tags, Link-Verzeichnis und Startverhalten werden dafür in Qui festgelegt.</p><div class="qui-settings-fields"><label>API-Adresse<input id="setting-qui_url" name="qui_url" type="url" placeholder="http://qui.example:7476"></label><label>API-Key<input id="setting-qui_api_key" name="qui_api_key" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="qui-secret-state" class="small muted"></span></label></div><label class="settings-checkbox secret-clear"><input id="setting-clear_qui_api_key" type="checkbox"><span>Gespeicherten Qui-API-Key löschen</span></label><div class="qui-instance-controls"><label for="setting-qui_instance_id">qBittorrent-Instanz in Qui<select id="setting-qui_instance_id" name="qui_instance_id"><option value="">Instanz auswählen</option></select></label><button id="qui-test" class="button secondary" type="button">Qui prüfen &amp; Instanzen laden</button></div><p id="qui-test-status" class="small muted" role="status">Lade die Instanzen, wähle deine qBittorrent-Instanz und speichere die Settings. Die gezielte Suche benötigt Indexers → Read; Dir-Scan-Rechte betreffen ältere Directory-Scan-Aufträge.</p><div id="qui-test-error" class="notice" role="alert" hidden></div><ul id="qui-directories" class="qui-directories" aria-label="Verzeichnisse in Qui"></ul></fieldset>
+          <fieldset class="settings-section settings-paths"><legend>Ordner &amp; Schreibfunktionen</legend><div class="settings-path-grid"><label>Gemeinsamer Datenordner<input id="setting-data_root" name="data_root" type="text" placeholder="/data" required></label><label>Radarr-Ordner<input id="setting-movie_root" name="movie_root" type="text" placeholder="/data/media/movies" required></label><label>Sonarr-Ordner<input id="setting-series_root" name="series_root" type="text" placeholder="/data/media/series"></label><label>Torrent-Ordner<input id="setting-torrent_root" name="torrent_root" type="text" placeholder="/data/torrents" required></label></div><label class="settings-checkbox"><input id="setting-repair_enabled" name="repair_enabled" type="checkbox"><span>Hardlink-Reparatur und Torrent-Import aktivieren</span></label><p class="small muted">Schreibfunktionen benötigen zusätzlich einen beschreibbaren /data-Mount. Docker-Mounts bleiben im Unraid-Template beziehungsweise in Compose.</p></fieldset>
+        </div><div class="settings-actions"><p class="small muted">Leere Geheimnisfelder behalten gespeicherte Werte, außer du wählst ausdrücklich „löschen“. API-Key und Passwort werden nicht zurückgelesen.</p><button id="settings-reload" class="button secondary" type="button">Neu laden</button><button id="settings-test" class="button secondary" type="button">Verbindungen testen</button><button id="settings-save" class="button primary" type="submit">Speichern</button></div></form><p id="settings-feedback" role="status" class="settings-feedback"></p><div id="settings-test-results" class="connection-results" aria-live="polite"></div>
+        <details class="system-panel"><summary>Aktive Verbindungen &amp; Pfade</summary><dl id="connection-details"></dl><p id="repair-setting" class="repair-setting"></p><button id="connection-test" class="button secondary" type="button">Gespeicherte Verbindungen testen</button><div id="connection-results" class="connection-results" aria-live="polite"></div></details>
+      </section>
+      <footer><span>Xelavie Link Check</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>
+    </main>
+  </div>
+  <dialog id="tracker-manager" class="tracker-manager" aria-labelledby="tracker-manager-heading" aria-describedby="tracker-manager-description">
+    <div class="manager-header"><div><p class="eyebrow">TRACKER</p><h2 id="tracker-manager-heading">Tracker verwalten</h2></div><button id="tracker-manager-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="tracker-manager-description" class="manager-intro">Vergib eigene Namen und fasse mehrere Adressen desselben Trackers zusammen, etwa für IPv4 und IPv6.</p>
+    <div id="tracker-manager-error" class="notice" role="alert" hidden></div>
+    <p id="tracker-manager-notice" class="manager-notice" aria-live="polite" hidden></p>
+    <div id="tracker-manager-list" class="tracker-manager-list"></div>
+    <section class="tracker-merge" aria-labelledby="tracker-merge-heading">
+      <h3 id="tracker-merge-heading">Adressen zusammenfassen</h3>
+      <p class="small muted">Der Name des gemeinsamen Trackers bleibt erhalten. Du kannst die Adressen anschließend wieder trennen.</p>
+      <label class="manager-target-label" for="tracker-merge-target">Gemeinsamer Tracker</label>
+      <select id="tracker-merge-target"></select>
+      <fieldset class="merge-sources-fieldset"><legend>Diese Tracker hinzufügen</legend><div id="tracker-merge-sources"></div></fieldset>
+      <button id="tracker-merge-submit" class="button primary" type="button" disabled>Ausgewählte Adressen zusammenfassen</button>
+    </section>
+  </dialog>
+  <dialog id="movie-trackers-dialog" class="movie-trackers-dialog" aria-labelledby="movie-trackers-title" aria-describedby="movie-trackers-description">
+    <div class="movie-trackers-header"><div><p class="eyebrow">TRACKER-STATUS</p><h2 id="movie-trackers-title">Film</h2></div><button id="movie-trackers-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="movie-trackers-description" class="movie-trackers-description"></p>
+    <ul id="movie-trackers-list" class="movie-trackers-list"></ul>
+  </dialog>
+  <dialog id="nfo-dialog" class="repair-dialog" aria-labelledby="nfo-title" aria-describedby="nfo-intro">
+    <div class="repair-header"><div><p id="nfo-direction" class="eyebrow">Sonarr → qBittorrent</p><h2 id="nfo-title">NFOs prüfen</h2></div><button id="nfo-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="nfo-intro" class="repair-intro"></p>
+    <p id="nfo-trackers" class="repair-source"></p>
+    <p id="nfo-status" class="repair-status" role="status"></p>
+    <p id="nfo-error" class="notice" role="alert" hidden></p>
+    <details id="nfo-warnings" hidden><summary></summary><ul class="repair-warnings"></ul></details>
+    <p id="nfo-to-client" class="small muted">Der Checker prüft die NFO und die angrenzenden Daten anhand der Torrent-Prüfsummen. Nach deiner Bestätigung verlinkt er fehlende NFOs und fordert eine erneute Datenprüfung in qBittorrent an. Vorhandene Dateien bleiben unverändert.</p>
+    <p id="nfo-to-library" class="small muted" hidden>Erst nach deiner Bestätigung legt der Checker Hardlinks unter dem ursprünglichen NFO-Dateinamen an. Vorhandene Dateien bleiben unverändert. Der Torrent läuft wie bisher weiter oder bleibt gestoppt. Es gibt keine erneute Datenprüfung in qBittorrent.</p>
+    <ul id="nfo-files" class="repair-files" hidden></ul>
+    <p id="nfo-pause" hidden></p>
+    <p id="nfo-hint" class="small muted" hidden></p>
+    <div class="repair-actions">
+      <button id="nfo-refresh" class="button secondary" type="button">Vorschau aktualisieren</button>
+      <button id="nfo-confirm" class="button primary" type="button" aria-describedby="nfo-pause" hidden disabled>NFOs verlinken &amp; neu prüfen</button>
+    </div>
+  </dialog>
+  <dialog id="repair-dialog" class="repair-dialog" aria-labelledby="repair-title" aria-describedby="repair-intro">
+    <div class="repair-header"><div><p class="eyebrow">HARDLINK-REPARATUR</p><h2 id="repair-title">Hardlink herstellen</h2></div><button id="repair-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="repair-intro" class="repair-intro">Prüfe die Quelldateien aus qBittorrent, die genauen Ziele in Radarr und alle vorgesehenen Dateiaktionen. Erst deine Bestätigung führt den Plan aus.</p>
+    <p id="repair-status" class="repair-status" aria-live="polite" hidden></p>
+    <div id="repair-error" class="notice" role="alert" hidden></div>
+    <div id="repair-choose" class="repair-choose" hidden><label for="repair-tracker">Quelldateien dieses Trackers verwenden</label><select id="repair-tracker"></select><p class="small muted">Der Plan prüft Filmdatei, Untertitel und NFO-Dateien vor der Änderung.</p><button id="repair-plan-start" class="button secondary" type="button">Plan prüfen</button></div>
+    <section id="repair-plan" hidden><p id="repair-source" class="repair-source"></p><p class="small muted">Der Pfad der Radarr-Filmdatei bleibt erhalten. NFO-Dateien behalten ihren ursprünglichen Torrent-Dateinamen. Begleitdateien werden gemäß den angezeigten Aktionen geändert.</p><ul id="repair-files" class="repair-files"></ul><ul id="repair-warnings" class="repair-warnings" hidden></ul><p id="repair-expiry" class="small muted"></p></section>
+    <div id="repair-result" class="repair-result" role="status" hidden></div>
+    <div class="repair-actions"><button id="repair-cancel" class="button secondary" type="button" hidden>Vorgang abbrechen</button><button id="repair-confirm" class="button primary" type="button" hidden>Hardlinks jetzt herstellen</button></div>
+  </dialog>
+  <dialog id="torrent-import-dialog" class="repair-dialog torrent-import-dialog" aria-labelledby="torrent-import-title" aria-describedby="torrent-import-intro">
+    <div class="repair-header"><div><p class="eyebrow">TORRENT-IMPORT</p><h2 id="torrent-import-title">.torrent importieren</h2></div><button id="torrent-import-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="torrent-import-intro" class="repair-intro">Wähle die Torrent-Datei und den Speicherpfad in qBittorrent. Deine Bestätigung legt die geprüften Hardlinks an und übernimmt den Torrent zunächst gestoppt. Nach der qBittorrent-Datenprüfung startet er automatisch ab 99 %, wenn die Filmdatei vollständig ist. Fehlende NFOs und Untertitel darf er nachladen.</p>
+    <p id="torrent-import-candidate" class="qui-result-note" hidden></p>
+    <p id="torrent-import-connection" class="small muted"></p>
+    <p id="torrent-import-status" class="repair-status" aria-live="polite" hidden></p>
+    <div id="torrent-import-error" class="notice" role="alert" hidden></div>
+    <form id="torrent-import-form" class="torrent-import-form" autocomplete="off">
+      <div id="torrent-import-file-field" class="torrent-import-field"><label for="torrent-import-file">Torrent-Datei</label><input id="torrent-import-file" type="file" accept=".torrent,application/x-bittorrent" required aria-describedby="torrent-import-file-note"><p id="torrent-import-file-note" class="small muted">Eine .torrent-Datei, maximal 16 MiB. Im Qui-Modus liest der Checker nach der Auswahl ihre Tracker-Angaben für den Speicherpfad. Dabei kontaktiert er keinen Tracker.</p></div>
+      <div class="torrent-import-field"><label for="torrent-import-category">Kategorie</label><select id="torrent-import-category" aria-describedby="torrent-import-category-note"><option value="">Keine</option></select><p id="torrent-import-category-note" class="small muted" role="status" aria-live="polite"></p><button id="torrent-import-use-category-path" class="button secondary compact" type="button" disabled>Speicherpfad erneut übernehmen</button></div>
+      <div class="torrent-import-field"><label for="torrent-import-save-path">Speicherpfad in qBittorrent</label><input id="torrent-import-save-path" type="text" placeholder="/data/torrents/…" required spellcheck="false" autocomplete="off" aria-describedby="torrent-import-path-note"><p id="torrent-import-path-note" class="small muted">Der aktuelle Kategorie-Pfad wird automatisch übernommen. Manuelle Änderungen gelten nur für diesen Import.</p></div>
+      <fieldset class="torrent-import-tag-fieldset"><legend>Tags <span class="muted">(optional)</span></legend><div id="torrent-import-tags" class="torrent-import-tags"></div></fieldset>
+      <button id="torrent-import-options-retry" class="button secondary compact" type="button" hidden>Kategorien und Tags erneut laden</button>
+      <button id="torrent-import-plan-start" class="button secondary" type="submit">Datei hochladen &amp; Plan prüfen</button>
+    </form>
+    <section id="torrent-import-plan" hidden><p id="torrent-import-source" class="repair-source"></p><dl id="torrent-import-plan-options" class="torrent-import-plan-options"></dl><ul id="torrent-import-files" class="repair-files"></ul><ul id="torrent-import-warnings" class="repair-warnings" hidden></ul><p id="torrent-import-expiry" class="small muted"></p></section>
+    <div id="torrent-import-result" class="repair-result" role="status" hidden></div>
+    <div class="repair-actions"><button id="torrent-import-cancel" class="button secondary" type="button" hidden>Vorgang abbrechen</button><button id="torrent-import-confirm" class="button primary" type="button" hidden>Hardlinks anlegen &amp; in qBit übernehmen</button></div>
+  </dialog>
+  <dialog id="qui-search-dialog" class="repair-dialog qui-dialog qui-search-dialog" aria-labelledby="qui-search-title" aria-describedby="qui-search-intro">
+    <div class="repair-header"><div><p class="eyebrow">AUSGEWÄHLTE TRACKER</p><h2 id="qui-search-title">Cross-seed Prüfung</h2></div><button id="qui-search-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="qui-search-intro" class="repair-intro">Die Suche verwendet deine ausgewählten Tracker und prüft Kandidaten anhand deiner lokalen Dateien. Optional kannst du bestätigte Treffer nach Abschluss der gesamten Suche automatisch hinzufügen lassen.</p>
+    <p id="qui-search-status" class="qui-status" role="status"></p><div id="qui-search-error" class="notice" role="alert" hidden></div>
+    <section id="qui-search-preview" hidden><h3>Suchumfang</h3><dl id="qui-search-preview-details" class="qui-details"></dl><details class="qui-search-movies"><summary id="qui-search-movies-heading">Ausgewählte Filme</summary><ul id="qui-search-movies-list"></ul></details><ul id="qui-search-warnings" class="repair-warnings" hidden></ul><p class="qui-result-note">Dateien und Such-Tracker entsprechen deiner Auswahl beim Klick. Spätere Filteränderungen erweitern diesen Auftrag nicht.</p></section>
+    <section id="qui-search-auto" class="qui-auto-import" hidden>
+      <h3>Automatisch hinzufügen</h3>
+      <p id="qui-search-auto-rule" class="small muted"></p>
+      <p id="qui-search-auto-state" role="status" class="small"></p>
+      <button id="qui-search-auto-options" class="button secondary compact" type="button">Automatischen Import einrichten</button>
+      <fieldset id="qui-search-auto-fields" hidden>
+        <legend>Importoptionen</legend>
+        <div class="qui-auto-options">
+          <div>
+            <label for="qui-search-auto-category">Kategorie</label><select id="qui-search-auto-category" aria-describedby="qui-search-auto-path"><option value="">Kategorie auswählen</option></select>
+            <p id="qui-search-auto-path" class="small muted">Der Zielpfad kommt aus der Kategorie oder dem Tracker-Ordner in Qui. Treffer ohne eindeutigen Pfad werden ausgelassen.</p>
+          </div>
+          <div>
+            <label for="qui-search-auto-tags">Tags (optional)</label><select id="qui-search-auto-tags" multiple size="4" aria-describedby="qui-search-auto-tags-hint"></select>
+            <p id="qui-search-auto-tags-hint" class="small muted">Mehrere Tags mit Strg oder Cmd auswählen.</p>
+          </div>
+        </div>
+        <p class="small muted">Mit der Aktivierung erlaubst du dem Checker, für diese Suche Hardlinks anzulegen und Torrents hinzuzufügen. Nach der Datenprüfung startet qBittorrent ab 99 %, wenn alle Videodateien vollständig sind. Fehlende NFOs und Untertitel dürfen nachgeladen werden.</p>
+        <button id="qui-search-auto-enable" class="button primary" type="button">Automatischen Import aktivieren</button>
+      </fieldset>
+      <p id="qui-search-auto-error" class="notice" role="alert" hidden></p>
+    </section>
+    <section id="qui-search-job" hidden><progress id="qui-search-progress" max="100" aria-label="Fortschritt der gezielten Suche"></progress><p id="qui-search-progress-detail" class="small muted"></p><dl id="qui-search-job-details" class="qui-details"></dl><p class="qui-result-note">„Inhalt bestätigt“ bedeutet: Die vorhandenen Dateiinhalte wurden gegen die Torrent-Prüfsummen geprüft. Vor jedem Import werden die aktuellen Dateien erneut geprüft. Einzelne Treffer kannst du über „Import vorbereiten“ übernehmen.</p><div id="qui-search-results" class="qui-search-results"></div></section>
+    <div class="repair-actions"><button id="qui-search-map" class="button primary" type="button" hidden>Einmalige Zuordnung einrichten</button><button id="qui-search-stop" class="button secondary" type="button" hidden>Suche stoppen</button><button id="qui-search-refresh" class="button secondary" type="button" hidden>Ergebnisse neu laden</button><button id="qui-search-preview-retry" class="button secondary" type="button">Erneut suchen</button></div>
+  </dialog>
+  <dialog id="qui-search-mapping-dialog" class="repair-dialog qui-search-mapping-dialog" aria-labelledby="qui-search-mapping-title">
+    <div class="repair-header"><div><p class="eyebrow">LOKALE SUCH-ZUORDNUNG</p><h2 id="qui-search-mapping-title">Tracker und Qui-Indexer</h2></div><button id="qui-search-mapping-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p class="repair-intro">Wähle zu jedem Tracker die passenden Such-Indexer aus Qui. Namen werden nicht automatisch gleichgesetzt. Diese Zuordnung gilt nur im Checker; sie ändert keine globalen Qui-Einstellungen. Ohne vollständige Zuordnung startet keine Suche.</p><p id="qui-search-mapping-status" class="small muted" role="status"></p><div id="qui-search-mapping-error" class="notice" role="alert" hidden></div><div id="qui-search-mapping-list" class="qui-search-mapping-list"></div><div class="repair-actions"><button id="qui-search-mapping-reload" class="button secondary" type="button">Indexer neu laden</button><button id="qui-search-mapping-save" class="button primary" type="button">Zuordnung speichern</button></div>
+  </dialog>
+  <dialog id="qui-dialog" class="repair-dialog qui-dialog" aria-labelledby="qui-title" aria-describedby="qui-intro"><div class="repair-header"><div><p class="eyebrow">ALTER QUI-DIRECTORY-SCAN</p><h2 id="qui-title">Film</h2></div><button id="qui-close" class="button secondary compact" type="button" autofocus>Schließen</button></div><p id="qui-intro" class="repair-intro">Dieser bestehende Directory-Scan verwendet die globalen Qui-Einstellungen und kann Torrents automatisch übernehmen. Hier wird nur sein gespeicherter Fortschritt angezeigt. Neue Cross-seed Prüfungen nutzen die gezielte Suche nach ausgewählten Trackern.</p><p id="qui-status" class="qui-status" role="status"></p><div id="qui-error" class="notice" role="alert" hidden></div><section id="qui-preview" hidden><h3>Vorschau</h3><dl id="qui-preview-details" class="qui-details"></dl><ul id="qui-preview-warnings" class="repair-warnings" hidden></ul></section><section id="qui-job" hidden><progress id="qui-progress" max="100" aria-label="Fortschritt in Qui"></progress><p id="qui-progress-detail" class="small muted"></p><div id="qui-result" class="qui-result"></div><p class="small muted qui-running-note">Der Vorgang läuft in Qui weiter, auch wenn du diesen Dialog oder den Checker schließt. Hier wird kein Abbruch in Qui ausgelöst.</p></section><div class="repair-actions"><button id="qui-dismiss" class="button secondary" type="button" hidden>Überwachung beenden</button><button id="qui-preview-retry" class="button secondary" type="button">Vorschau laden</button><button id="qui-start" class="button primary" type="button" hidden>Cross-seed Prüfung</button></div></dialog>
+  <dialog id="qui-batch-dialog" class="repair-dialog qui-dialog" aria-labelledby="qui-batch-title" aria-describedby="qui-batch-intro">
+    <div class="repair-header"><div><p id="qui-batch-eyebrow" class="eyebrow">QUI · GEFILTERTE TREFFER</p><h2 id="qui-batch-title">Cross-Seed-Prüfung</h2></div><button id="qui-batch-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="qui-batch-intro" class="repair-intro">Die aktuelle Suche, der Statusfilter und die Tracker-Auswahl bestimmen die Treffer für diese Vorschau. Die bestätigte Warteschlange behält ihre ursprüngliche Filmliste.</p>
+    <p id="qui-batch-status" class="qui-status" role="status"></p><div id="qui-batch-error" class="notice" role="alert" hidden></div>
+    <section id="qui-batch-preview" hidden><h3>Vorschau der Warteschlange</h3><dl id="qui-batch-preview-details" class="qui-details"></dl><p class="qui-result-note">Die Tracker-Auswahl im Checker begrenzt nur die Filmliste. Qui sucht bei den in Qui konfigurierten Trackern und übernimmt passende Torrents automatisch mit seinen Kategorien, Tags und Link-Verzeichnissen. Bereits geseedete Treffer können übersprungen werden.</p><details id="qui-batch-exclusions" class="qui-batch-exclusions" hidden><summary id="qui-batch-exclusions-heading">Ausgelassene Filme</summary><ul id="qui-batch-exclusions-list"></ul></details><ul id="qui-batch-warnings" class="repair-warnings" hidden></ul></section>
+    <section id="qui-batch-job" hidden><progress id="qui-batch-progress" max="100" aria-label="Abgeschlossene Filme der Qui-Warteschlange"></progress><p id="qui-batch-progress-detail" class="small muted"></p><dl id="qui-batch-details" class="qui-details"></dl><p id="qui-batch-running-note" class="qui-result-note"></p><button id="qui-batch-current" class="button secondary" type="button" hidden>Aktuellen Qui-Vorgang ansehen</button><p class="small muted qui-running-note">Die Ergebnisse werden pro Film in History gespeichert. Ein normaler Scan aktualisiert danach den Hardlink-Abgleich.</p><a id="qui-batch-history" class="button secondary compact" href="#history">Ergebnisse in History</a></section>
+    <div class="repair-actions"><button id="qui-batch-stop" class="button secondary" type="button" hidden>Warteschlange stoppen</button><button id="qui-batch-resume" class="button primary" type="button" hidden>Warteschlange fortsetzen</button><button id="qui-batch-preview-retry" class="button secondary" type="button">Vorschau laden</button><button id="qui-batch-start" class="button primary" type="button" hidden>Ausgewählte Filme mit Qui prüfen</button></div>
+  </dialog>
+  <dialog id="qui-dismiss-dialog" class="confirm-dialog" aria-labelledby="qui-dismiss-title" aria-describedby="qui-dismiss-description"><h2 id="qui-dismiss-title">Überwachung beenden?</h2><p id="qui-dismiss-description">Qui kann weiterarbeiten. Prüfe den Auftrag zuerst in Qui; dies beendet oder storniert ihn nicht. Nur die Überwachung im Checker wird beendet.</p><div id="qui-dismiss-error" class="notice" role="alert" hidden></div><div class="repair-actions"><button id="qui-dismiss-cancel" class="button secondary" type="button" autofocus>Zurück</button><button id="qui-dismiss-confirm" class="button danger" type="button">Nur Überwachung beenden</button></div></dialog>
+  <dialog id="history-detail-dialog" class="repair-dialog" aria-labelledby="history-detail-title"><div class="repair-header"><div><p class="eyebrow">HISTORY</p><h2 id="history-detail-title">Vorgang</h2></div><button id="history-detail-close" class="button secondary compact" type="button" autofocus>Schließen</button></div><p id="history-detail-summary"></p><dl id="history-detail-content" class="history-detail-content"></dl><p id="history-detail-status" class="small muted" role="status"></p><div id="history-detail-error" class="notice" role="alert" hidden></div><div id="history-detail-results" class="history-qui-results" aria-busy="false" hidden></div><button id="history-detail-retry" class="button secondary" type="button" hidden>Erneut laden</button></dialog>
+  <dialog id="history-delete-dialog" class="confirm-dialog" aria-labelledby="history-delete-title" aria-describedby="history-delete-description"><h2 id="history-delete-title">History löschen?</h2><p id="history-delete-description">Nur der Verlauf wird gelöscht. Dateien und Torrents bleiben erhalten.</p><div id="history-delete-error" class="notice" role="alert" hidden></div><div class="repair-actions"><button id="history-delete-cancel" class="button secondary" type="button" autofocus>Abbrechen</button><button id="history-delete-confirm" class="button danger" type="button">Löschen</button></div></dialog>
+</body>
+</html>

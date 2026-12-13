@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xelavie-link-check"
+dynamic = ["version"]
+description = "Radarr and Sonarr hardlink dashboard for qBittorrent and Qui with optional SHA verification"
+readme = "README.md"
+requires-python = ">=3.12"
+classifiers = ["Private :: Do Not Upload"]
+dependencies = [
+  "Flask==3.1.3",
+  "requests==2.34.2",
+  "waitress==3.0.2",
+]
+
+[project.scripts]
+xelavie-link-check = "linkcheck.__main__:main"
+
+[tool.hatch.version]
+path = "linkcheck/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["linkcheck"]
+
+[tool.hatch.build.targets.sdist]
+include = ["linkcheck", "tests", "README.md", "pyproject.toml", "uv.lock", "requirements.txt"]

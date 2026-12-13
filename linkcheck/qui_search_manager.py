@@ -1,0 +1,1236 @@
+"""Explicit per-indexer searches with verified, opt-in post-search imports."""
+
+from collections import OrderedDict, defaultdict
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+from pathlib import Path, PurePosixPath
+import secrets
+import threading
+import time
+
+from .clients import ClientError, RadarrClient
+from .history import _text, record_history, sanitize_candidate_verification, update_search_history
+from .qui_batch import validate_batch_movie_ids
+from .qui_search_client import QuiSearchClient
+from .repair_plan import _VIDEO
+from .series_scope import in_scope, validate_series_scope
+from .series_search import SeriesSearch
+from .sonarr import SonarrClient
+from .scanner import _Cancelled, _check_cancel, _has_movie_file, _path_key, _radarr_file
+from .torrent_meta import parse_torrent
+from .torrent_verify import verify_candidate
+
+
+MAX_CANDIDATES = 100
+MAX_JOB_CANDIDATES = 1000
+MAX_JOB_BYTES = 4 * 1024 * 1024
+MAX_REF_BYTES = 4 * 1024 * 1024
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+class QuiSearchManager:
+    PREVIEW_SECONDS = 300
+    DOWNLOAD_SECONDS = 24 * 60 * 60
+
+    def __init__(self, config, store, worker, imports=None):
+        self.config, self.store, self.worker = config, store, worker
+        self.imports = imports
+        self._active_proof = None
+        self.thread = None
+        self._stop = threading.Event()
+        self._preview = None
+        self._refs = OrderedDict()
+        self._load()
+
+    def _scope(self):
+        return _digest([self.config.qui_url.rstrip('/'), self.config.qui_instance_id])
+
+    def _binding(self):
+        return _digest([self.config.qui_url, self.config.qui_api_key, self.config.qui_instance_id,
+                        self.config.radarr_url, self.config.radarr_api_key, self.config.movie_root,
+                        getattr(self.config, 'sonarr_url', ''), getattr(self.config, 'sonarr_api_key', ''),
+                        getattr(self.config, 'series_root', '')])
+
+    def _key(self, suffix):
+        return 'qui_search_' + suffix + ':' + self._scope()
+
+    def _safe(self, value, maximum=240):
+        return _text(value, maximum, [getattr(self.config, key, '') for key in
+            ('qui_api_key', 'radarr_api_key', 'sonarr_api_key', 'qbit_username', 'qbit_password', 'app_password')])
+
+    def _load(self):
+        with self.store.lock:
+            value = self.store._get(self._key('job'))
+        self._job = value if isinstance(value, dict) and isinstance(value.get('movies'), list) else None
+        if self._job and self._job.get('running'):
+            self._job.update(running=False, status='interrupted',
+                             error='Suche durch Neustart unterbrochen. Weitere Suchanfragen wurden nicht gestartet.')
+            for movie in self._job['movies']:
+                if movie.get('status') in {'searching', 'checking'}:
+                    movie.update(status='interrupted', complete=False,
+                                 message='Suchergebnis nach Neustart nicht bestätigt.')
+                    self._cancel_candidates(movie, 'Dateiprüfung durch Neustart unterbrochen.')
+            self._job['verification_progress'] = None
+            self._save()
+        auto = self._job.get('auto_import') if self._job else None
+        if isinstance(auto, dict) and auto.get('status') in {'armed', 'running'}:
+            auto.update(status='cancelled', reason='Automatische Übernahme durch Neustart unterbrochen. Keine erneute Ausführung.')
+            for movie in self._job['movies']:
+                for candidate in movie.get('candidates', []):
+                    if candidate.get('auto_import', {}).get('status') in {'pending', 'running'}:
+                        candidate['auto_import'] = self._auto_outcome('cancelled', auto['reason'])
+            self._save()
+
+    def _save(self):
+        self._job['updated_at'] = _now()
+        if len(json.dumps(self._job, ensure_ascii=False, allow_nan=False).encode()) > MAX_JOB_BYTES:
+            raise ClientError('Die Suchergebnisse überschreiten die begrenzte Speicherung.')
+        with self.store.lock, self.store.db:
+            self.store._put(self._key('job'), self._job)
+
+    def reconfigure(self, config):
+        with self.worker.lock:
+            if self.worker.state.get('running') or self.thread and self.thread.is_alive():
+                raise ClientError('Zuerst den laufenden Vorgang abschließen.')
+            self.config = config
+            self._preview = None
+            self._active_proof = None
+            self._refs.clear()
+            self._load()
+
+    def _configured(self):
+        if (not self.config.qui_url or not self.config.qui_api_key
+                or type(self.config.qui_instance_id) is not int or self.config.qui_instance_id <= 0):
+            raise ClientError('Zuerst Qui-Adresse, API-Schlüssel und Zielinstanz konfigurieren.')
+
+    @contextmanager
+    def _reservation(self):
+        with self.worker.lock:
+            self._configured()
+            if self.worker.state.get('running') or self.thread and self.thread.is_alive():
+                raise ClientError('Es läuft bereits ein Vorgang. Bitte dessen Abschluss abwarten.')
+            previous = deepcopy(self.worker.state)
+            state = dict(running=True, kind='qui_search_prepare', phase='qui_search_prepare',
+                         current=0, total=0, detail='Ausgewählte Tracker und Dateien werden geprüft.',
+                         error=None, cancellable=False, cancel_requested=False)
+            self.worker.state = state
+        try:
+            yield
+        finally:
+            with self.worker.lock:
+                if self.worker.state is state:
+                    self.worker.state = previous
+
+    def _groups(self):
+        groups = self.store.list_trackers()
+        return {row['id']: row for row in groups if isinstance(row, dict)
+                and isinstance(row.get('id'), str) and not row.get('ignored')}
+
+    def _mappings(self):
+        with self.store.lock:
+            value = self.store._get(self._key('mappings'), {})
+        if not isinstance(value, dict):
+            return {}
+        return {key: list(ids) for key, ids in value.items() if isinstance(key, str)
+                and isinstance(ids, list) and ids and len(ids) <= 1000
+                and all(type(identity) is int and identity > 0 for identity in ids)
+                and len(set(ids)) == len(ids)}
+
+    @staticmethod
+    def _catalog(client):
+        rows = client.indexers()
+        if not isinstance(rows, list) or len(rows) > 1000:
+            raise ClientError('Qui meldet keinen eindeutigen Indexer-Katalog.')
+        result = {}
+        for row in rows:
+            if (not isinstance(row, dict) or type(row.get('id')) is not int or row['id'] <= 0
+                    or row['id'] in result or type(row.get('enabled')) is not bool):
+                raise ClientError('Qui meldet keinen eindeutigen Indexer-Katalog.')
+            result[row['id']] = deepcopy(row)
+        return result
+
+    def _public_indexers(self, catalog):
+        return [dict(id=row['id'], name=self._safe(row.get('name')) or f"Indexer {row['id']}",
+                     enabled=row['enabled']) for row in catalog.values()]
+
+    def indexers(self):
+        with self._reservation():
+            client = QuiSearchClient(self.config)
+            try:
+                catalog = self._catalog(client)
+                groups = self._groups()
+                return dict(indexers=self._public_indexers(catalog),
+                            mappings={key: ids for key, ids in self._mappings().items() if key in groups})
+            finally:
+                client.close()
+
+    def save_mappings(self, mappings):
+        if not isinstance(mappings, dict) or len(mappings) > 1000:
+            raise ClientError('Tracker-Zuordnungen müssen ein begrenztes Objekt sein.')
+        groups = self._groups()
+        for key, ids in mappings.items():
+            if (not isinstance(key, str) or key not in groups or not isinstance(ids, list)
+                    or not 1 <= len(ids) <= 1000 or any(type(identity) is not int or identity <= 0 for identity in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ClientError('Jedem bekannten aktiven Tracker eindeutige Indexer-Kennungen zuordnen.')
+        with self._reservation():
+            client = QuiSearchClient(self.config)
+            try:
+                catalog = self._catalog(client)
+                if any(identity not in catalog or not catalog[identity]['enabled']
+                       for ids in mappings.values() for identity in ids):
+                    raise ClientError('Die Zuordnung enthält unbekannte oder deaktivierte Qui-Indexer.')
+                with self.worker.lock, self.store.lock, self.store.db:
+                    self.store._put(self._key('mappings'), deepcopy(mappings))
+                    self._preview = None
+                    self._refs.clear()
+                return dict(indexers=self._public_indexers(catalog), mappings=deepcopy(mappings))
+            finally:
+                client.close()
+
+    def _selection(self, movie_ids, tracker_ids, library='radarr', series_scope=None, episode_only=None):
+        movie_ids = validate_batch_movie_ids(movie_ids)
+        if series_scope is not None:
+            series_scope = validate_series_scope(series_scope)
+        if episode_only is None:
+            episode_only = library == 'sonarr' and series_scope is None and len(movie_ids) == 1
+        if (type(episode_only) is not bool or episode_only and (len(movie_ids) != 1 or series_scope)
+                or library != 'sonarr' and (series_scope or episode_only)):
+            raise ClientError('Ungültige Kombination von Bibliothek und Suchbereich.')
+        if (not isinstance(tracker_ids, list) or not 1 <= len(tracker_ids) <= 1000
+                or any(not isinstance(value, str) or not 1 <= len(value) <= 256 for value in tracker_ids)
+                or len(set(tracker_ids)) != len(tracker_ids)):
+            raise ClientError('Eine nichtleere, eindeutige Tracker-Auswahl ist erforderlich.')
+        groups, mappings = self._groups(), self._mappings()
+        if any(identity not in groups or identity not in mappings for identity in tracker_ids):
+            raise ClientError('Für jeden ausgewählten aktiven Tracker zuerst die Qui-Indexer zuordnen.')
+        if library == 'sonarr' and not self.config.public()['sonarr_configured']:
+            raise ClientError('Sonarr ist nicht vollständig eingerichtet oder der Serienordner ist nicht erreichbar.')
+        snapshot = self.store.snapshot(library) if library == 'sonarr' else self.store.snapshot()
+        old = defaultdict(list)
+        for row in (snapshot or {}).get('movies', []):
+            if isinstance(row, dict) and type(row.get('id')) is int:
+                old[row['id']].append(row)
+        if any(len(old[identity]) != 1 or not old[identity][0].get('path') for identity in movie_ids):
+            raise ClientError('Jede ausgewählte Videodatei muss eindeutig in der Auswertung vorhanden sein.')
+        if series_scope and any(not in_scope(old[identity][0], series_scope) for identity in movie_ids):
+            raise ClientError('Die Auswahl enthält Folgen außerhalb der gewählten Serie oder Staffel.')
+        scanned = defaultdict(list)
+        if library == 'sonarr' and not episode_only:
+            shows = {old[identity][0]['series_id'] for identity in movie_ids}
+            for entries in old.values():
+                for row in entries:
+                    if row.get('series_id') in shows:
+                        scanned[row['series_id']].append({k: row.get(k) for k in
+                            ('id', 'series_id', 'tvdb_id', 'season', 'episodes', 'path')})
+        return dict(movie_ids=movie_ids, tracker_ids=list(tracker_ids), library=library,
+                    series_scope=series_scope, episode_only=episode_only,
+                    scanned_series=scanned,
+                    groups=[deepcopy(groups[identity]) for identity in tracker_ids],
+                    mappings={identity: mappings[identity] for identity in tracker_ids},
+                    saved={identity: old[identity][0] for identity in movie_ids})
+
+    def _movie(self, raw, saved):
+        record, path = _radarr_file(raw)
+        series = 'series_id' in saved
+        if series and any(raw.get(k) != saved.get(k) for k in ('series_id', 'tvdb_id', 'season', 'episodes')):
+            raise ClientError('Folgenzuordnung in Sonarr geändert. Bitte die Serien erneut scannen.')
+        if (not _has_movie_file(raw, record) or not isinstance(path, str)
+                or _path_key(path) != _path_key(saved['path'])):
+            raise ClientError('Eine ausgewählte Datei fehlt oder wurde geändert. Zuerst normal scannen.')
+        try:
+            root = Path(self.config.series_root if series else self.config.movie_root).absolute()
+            video = Path(path).absolute()
+            if (not video.is_relative_to(root) or video == root or video.resolve(strict=True) != video
+                    or not video.is_file()):
+                raise ValueError()
+            current = video.stat()
+            if current.st_size <= 0:
+                raise ValueError()
+        except (OSError, ValueError, RuntimeError):
+            raise ClientError('Eine ausgewählte Datei ist nicht sicher erreichbar.') from None
+        evidence = [str(video), current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns]
+        return dict(raw=deepcopy(raw), saved=deepcopy(saved), evidence=evidence,
+                    title=self._safe(raw.get('title') or saved.get('title') or f"Film {raw['id']}"))
+
+    def _proof(self, selection, client):
+        catalog = self._catalog(client)
+        ids = list(dict.fromkeys(identity for group in selection['tracker_ids'] for identity in selection['mappings'][group]))
+        if any(identity not in catalog or not catalog[identity]['enabled'] for identity in ids):
+            raise ClientError('Ein zugeordneter Qui-Indexer fehlt oder wurde deaktiviert.')
+        selected = {identity: catalog[identity] for identity in ids}
+        series = selection['library'] == 'sonarr'
+        source = SonarrClient(self.config) if series else RadarrClient(self.config)
+        try:
+            if series:
+                # Fetch each selected series once. No unrelated Sonarr directories are searched.
+                shows = dict.fromkeys(row['series_id'] for row in selection['saved'].values())
+                library = [row for show in shows for row in source.series_files(show)]
+            else:
+                library = source.movies()
+        finally:
+            source.close()
+        live = defaultdict(list)
+        for row in library:
+            if isinstance(row, dict) and type(row.get('id')) is int:
+                live[row['id']].append(row)
+        movies = []
+        for identity in selection['movie_ids']:
+            if len(live[identity]) != 1:
+                raise ClientError('Eine ausgewählte Datei ist nicht mehr eindeutig in der Bibliothek vorhanden.')
+            movies.append(self._movie(live[identity][0], selection['saved'][identity]))
+        claims = dict(binding=self._binding(), library=selection['library'], trackers=selection['groups'], mappings=selection['mappings'],
+                      series_scope=selection['series_scope'], episode_only=selection['episode_only'],
+                      indexers=selected, movies=[dict(id=row['raw']['id'], evidence=row['evidence'],
+                          query={key: row['raw'].get(key) for key in ('title', 'originalTitle', 'year', 'imdbId', 'tmdbId',
+                                                                   'series_id', 'series_title', 'tvdb_id', 'season', 'episodes')})
+                          for row in movies])
+        return dict(selection=selection, indexers=selected, movies=movies, digest=_digest(claims))
+
+    def preview(self, movie_ids, tracker_ids, library='radarr', *, series_scope=None, episode_only=None):
+        selection = self._selection(movie_ids, tracker_ids, library, series_scope, episode_only)
+        with self._reservation():
+            client = QuiSearchClient(self.config)
+            try:
+                proof = self._proof(selection, client)
+            finally:
+                client.close()
+            now = time.time()
+            preview = dict(preview_id=secrets.token_urlsafe(24), mode='search', library=library,
+                movie_ids=list(selection['movie_ids']), movies=[dict(id=row['raw']['id'], title=row['title']) for row in proof['movies']],
+                trackers=[dict(id=row['id'], name=self._safe(row.get('name') or row['id'])) for row in selection['groups']],
+                indexers=[{key: row[key] for key in ('id', 'name')} for row in self._public_indexers(proof['indexers'])],
+                total=len(proof['movies']), expires_at=datetime.fromtimestamp(now + self.PREVIEW_SECONDS, timezone.utc).isoformat(),
+                warnings=['Es werden ausschließlich die ausgewählten Tracker über ihre zugeordneten Qui-Indexer durchsucht.',
+                          'Die Suche prüft die verfügbaren Torrent-Dateien gegen deine vorhandenen Dateien.',
+                          'Für die Übernahme bestätigst du einen Importplan oder aktivierst den automatischen Import für diese Suche.',
+                          'Nach einem Neustart wird keine Suche automatisch fortgesetzt. Downloadfreigaben gelten höchstens 24 Stunden; vor dem Import wird die Zuordnung erneut geprüft.'])
+            if library == 'sonarr':
+                preview.update(episode_only=selection['episode_only'], series_scope=selection['series_scope'])
+            with self.worker.lock:
+                self._preview = dict(public=preview, proof=proof, expires=time.monotonic() + self.PREVIEW_SECONDS)
+            return deepcopy(preview)
+
+    def _prune_refs(self):
+        now = time.monotonic()
+        self._refs = OrderedDict((key, value) for key, value in self._refs.items() if value['expires'] > now)
+
+    def status(self):
+        with self.worker.lock:
+            self._prune_refs()
+            if not self._job:
+                return dict(job_id=None, mode='search', running=False, status='idle', current=0, total=0,
+                            movies=[], trackers=[], indexers=[], error=None)
+            result = {key: deepcopy(value) for key, value in self._job.items() if not key.startswith('_')}
+            for movie in result['movies']:
+                for candidate in movie['candidates']:
+                    ref = self._refs.get(candidate['id'])
+                    candidate['import_available'] = bool(ref and (
+                        result.get('library') != 'sonarr' or ref.get('verified_hash')))
+            return result
+
+    def _worker_state(self):
+        job = self._job
+        auto = job.get('auto_import') or {}
+        if job['running'] and auto.get('status') == 'running':
+            self.worker.state = dict(running=True, library=job.get('library', 'radarr'), kind='qui_search', phase='qui_auto_import',
+                current=auto.get('current', 0), total=auto.get('total', 0),
+                detail=auto.get('reason') or 'Bestätigte Treffer werden erneut geprüft und übernommen.',
+                error=None, cancellable=auto.get('cancellable', True), cancel_requested=self._stop.is_set(),
+                movie_id=auto.get('movie_id'), movie_title=auto.get('movie_title'),
+                bytes_done=auto.get('bytes_done', 0), bytes_total=auto.get('bytes_total', 0))
+            return
+        current = next((row for row in job['movies'] if row['status'] in {'searching', 'checking'}), None)
+        progress = job.get('verification_progress') or {}
+        checking = bool(job['running'] and current and current['status'] == 'checking')
+        self.worker.state = dict(running=job['running'], library=job.get('library', 'radarr'),
+            kind='qui_search', phase='qui_verify' if checking else 'qui_search',
+            current=job['current'], total=job['total'], detail=(
+                f"Kandidat {progress.get('current', 0)} / {progress.get('total', 0)} wird anhand der vorhandenen Dateien geprüft."
+                if checking else 'Ausgewählte Tracker werden durchsucht.' if job['running'] else 'Tracker-Suche beendet.'),
+            error=job.get('error'), cancellable=job['running'], cancel_requested=self._stop.is_set(),
+            movie_id=current['movie_id'] if current else None, movie_title=current['title'] if current else None,
+            bytes_done=progress.get('bytes_done', 0), bytes_total=progress.get('bytes_total', 0))
+
+    def start(self, preview_id):
+        with self.worker.lock:
+            if self._job and self._job.get('_preview_id') == preview_id:
+                return self.status()
+            preview = self._preview
+            if (not isinstance(preview_id, str) or not preview or time.monotonic() >= preview['expires']
+                    or not hmac.compare_digest(preview['public']['preview_id'].encode(), preview_id.encode())):
+                raise ClientError('Suchvorschau abgelaufen. Auswahl und Tracker erneut prüfen.')
+            public = deepcopy(preview['public'])
+        selection = self._selection(public['movie_ids'], [row['id'] for row in public['trackers']], public['library'],
+                                    public.get('series_scope'), public.get('episode_only'))
+        with self._reservation():
+            client = QuiSearchClient(self.config)
+            try:
+                proof = self._proof(selection, client)
+            finally:
+                client.close()
+            if proof['digest'] != preview['proof']['digest']:
+                raise ClientError('Dateien, Zuordnungen oder Qui-Indexer wurden geändert. Eine neue Vorschau bestätigen.')
+            with self.worker.lock:
+                previous = self._job
+                self._job = dict(job_id=secrets.token_urlsafe(24), mode='search', running=True, status='running',
+                    library=public['library'],
+                    current=0, total=public['total'], trackers=public['trackers'], indexers=public['indexers'], error=None,
+                    verification_progress=None,
+                    created_at=_now(), updated_at=_now(), _preview_id=preview_id, _binding=self._binding(),
+                    movies=[dict(movie_id=row['id'], title=row['title'], status='pending', complete=False,
+                                 message='Noch nicht durchsucht.', candidates=[]) for row in public['movies']])
+                if public['library'] == 'sonarr':
+                    self._job.update(episode_only=selection['episode_only'], series_scope=selection['series_scope'])
+                try:
+                    self._save()  # A durable receipt always precedes the first search.
+                except Exception:
+                    self._job = previous
+                    raise
+                self._preview = None
+                self._active_proof = proof
+                self._refs.clear()
+                self._stop.clear()
+                self._worker_state()
+                self.thread = threading.Thread(target=self._run, args=(proof,), daemon=True, name='linkcheck-qui-search')
+                self.worker.thread = self.thread
+                try:
+                    self.thread.start()
+                except Exception:
+                    self.thread = None
+                    self.worker.thread = None
+                    self._job.update(running=False, status='failed', error='Der Suchworker konnte nicht gestartet werden. Keine Suche wurde gesendet.')
+                    try:
+                        self._save()
+                    finally:
+                        self._worker_state()
+                    raise ClientError(self._job['error']) from None
+                return self.status()
+
+    @staticmethod
+    def _path_claim(result):
+        if (not isinstance(result, dict) or result.get('source') not in {'category', 'qui_tracker'}
+                or not isinstance(result.get('save_path'), str) or not result['save_path']):
+            return None
+        return {key: result.get(key) for key in ('source', 'save_path', 'category', 'tracker_name', 'connection_id')}
+
+    def _auto_outcome(self, status, reason=''):
+        return dict(status=status, reason=self._safe(reason, 600), checked_at=_now())
+
+    def configure_auto_import(self, job_id, category, tags, connection_id):
+        if (not isinstance(job_id, str) or not job_id or not isinstance(category, str) or not 1 <= len(category) <= 255
+                or any(ord(char) < 32 or ord(char) == 127 for char in category)
+                or not isinstance(tags, list) or len(tags) > 100
+                or any(not isinstance(tag, str) or not 1 <= len(tag) <= 128 or ',' in tag
+                       or any(ord(char) < 32 or ord(char) == 127 for char in tag) for tag in tags)
+                or len(set(tags)) != len(tags) or not isinstance(connection_id, str)
+                or len(connection_id) != 64 or any(char not in '0123456789abcdef' for char in connection_id)):
+            raise ClientError('Einen Suchauftrag, eine Kategorie und eindeutige Tags der aktuellen Verbindung auswählen.')
+        requested = dict(category=category, tags=list(tags), connection_id=connection_id)
+        with self.worker.lock:
+            if self.imports is None or not self._job or self._job['job_id'] != job_id:
+                raise ClientError('Für diesen Suchauftrag ist keine automatische Übernahme verfügbar.')
+            old = self._job.get('auto_import')
+            if isinstance(old, dict) and old.get('enabled'):
+                if all(old.get(key) == value for key, value in requested.items()):
+                    return self.status()  # Never re-arm or repeat an old attempt.
+                raise ClientError('Die Übernahmeoptionen dieses Suchauftrags sind bereits festgelegt.')
+            proof, config = self._active_proof, self.config
+            if (proof is None or self._job.get('_binding') != self._binding()
+                    or proof['selection']['library'] != self._job.get('library')):
+                raise ClientError('Die Suchfreigabe ist nicht mehr aktuell. Eine neue Suche starten.')
+            if self._job['running']:
+                if self._job['status'] != 'running' or self.worker.state.get('kind') != 'qui_search':
+                    raise ClientError('Dieser Suchauftrag wird bereits beendet oder verarbeitet.')
+            elif (self._job['status'] != 'completed' or not all(row['complete'] for row in self._job['movies'])
+                    or self.worker.state.get('running') or self.thread and self.thread.is_alive()):
+                raise ClientError('Nur eine vollständig abgeschlossene Suche ohne laufenden Vorgang kann automatisch übernommen werden.')
+            if not self._job['running'] and not any(
+                    candidate.get('verification', {}).get('status') == 'matched'
+                    and candidate['verification'].get('film_complete') is True
+                    and candidate['id'] in self._refs and self._refs[candidate['id']]['expires'] > time.monotonic()
+                    and (self._job['library'] != 'sonarr' or self._refs[candidate['id']].get('verified_hash'))
+                    for movie in self._job['movies'] for candidate in movie['candidates']):
+                raise ClientError('Keine bestätigten Kandidaten mit aktueller Downloadfreigabe vorhanden. Eine neue Suche starten.')
+            binding = self.imports._binding()
+        options = self.imports.options()
+        if (options.get('import_preferences', {}).get('connection_id') != connection_id
+                or category not in {row['name'] for row in options.get('categories', [])}
+                or set(tags) - set(options.get('tags', []))):
+            raise ClientError('Kategorie, Tags oder Torrent-Verbindung sind nicht mehr aktuell. Optionen neu laden.')
+        client = QuiSearchClient(config)
+        try:
+            self._unchanged_indexers(proof, client)
+            rules = {}
+            for group in proof['selection']['groups']:
+                try:
+                    rule = self.imports.path_suggestion(category, connection_id, groups=[group])
+                    rules[group['id']] = self._path_claim(rule)
+                except ClientError:
+                    rules[group['id']] = None
+        finally:
+            client.close()
+        with self.worker.lock:
+            if (self.config is not config or self._active_proof is not proof or not self._job
+                    or self._job['job_id'] != job_id or self._job.get('_binding') != self._binding()
+                    or binding != self.imports._binding()):
+                raise ClientError('Suchauftrag oder Torrent-Verbindung wurde während der Freigabe geändert.')
+            if self._job.get('auto_import', {}).get('enabled'):
+                old = self._job['auto_import']
+                if all(old.get(key) == value for key, value in requested.items()):
+                    return self.status()
+                raise ClientError('Die Übernahmeoptionen dieses Suchauftrags sind bereits festgelegt.')
+            running = self._job['running']
+            if ((running and (self._job['status'] != 'running' or self._stop.is_set()))
+                    or (not running and (self._job['status'] != 'completed' or not all(row['complete'] for row in self._job['movies'])
+                        or self.worker.state.get('running') or self.thread and self.thread.is_alive()))):
+                raise ClientError('Die Suche ist nicht mehr für diese Freigabe verfügbar.')
+            self.store.set_import_preferences(connection_id, category)
+            previous = deepcopy(self._job)
+            self._job.update(auto_import=dict(enabled=True, status='armed', **requested,
+                current=0, total=0, added=0, already_exists=0, skipped=0, failed=0, needs_review=0,
+                reason=('Nach der vollständigen Suche werden bestätigte Pakete zuerst übernommen, dann noch fehlende Einzelfolgen.'
+                        if self._job['library'] == 'sonarr' and not self._job.get('episode_only')
+                        else 'Nach vollständigem Suchabschluss werden ausschließlich bestätigte Kandidaten übernommen.'),
+                unresolved_trackers=sum(rule is None for rule in rules.values())),
+                _auto_rules=rules, _auto_binding=binding, _auto_attempts={}, _auto_successes=[], _auto_blocked_movies={})
+            try:
+                self._save()
+            except Exception:
+                self._job = previous
+                raise
+            if not running:
+                self._stop.clear()
+                self._job['running'] = True
+                self._job['auto_import']['status'] = 'running'
+                try:
+                    self._save()
+                    self._worker_state()
+                    self.thread = threading.Thread(target=self._run_auto_only, args=(proof,), daemon=True,
+                                                   name='linkcheck-auto-import')
+                    self.worker.thread = self.thread
+                    self.thread.start()
+                except Exception:
+                    self.thread = None
+                    self.worker.thread = None
+                    self._job['running'] = False
+                    self._job['auto_import'].update(status='blocked', reason='Der Importworker konnte nicht sicher gestartet werden. Keine automatische Wiederholung.')
+                    try:
+                        self._save()
+                    except Exception:
+                        pass  # The persisted armed intent is never resumed after restart.
+                    finally:
+                        self._worker_state()
+                    raise ClientError(self._job['auto_import']['reason']) from None
+            return self.status()
+
+    def _assert_auto(self, job_id, proof):
+        with self.worker.lock:
+            if (not self._job or self._job['job_id'] != job_id or self._active_proof is not proof
+                    or self._job.get('_binding') != self._binding()
+                    or self._job.get('_auto_binding') != self.imports._binding()):
+                raise ClientError('Suchauftrag oder Zielverbindung ist nicht mehr für die automatische Übernahme freigegeben.')
+
+    def _auto_progress(self, update):
+        # After add starts, a stop request means finish observing this import,
+        # then stop the queue. Never interrupt the safety/recovery protocol here.
+        with self.worker.lock:
+            auto = self._job['auto_import']
+            auto['reason'] = self._safe(update.get('detail'), 600) or 'Automatische Übernahme wird geprüft.'
+            auto['phase'] = self._safe(update.get('phase'), 64)
+            if type(update.get('cancellable')) is bool:
+                auto['cancellable'] = update['cancellable']
+            for key in ('bytes_done', 'bytes_total'):
+                value = update.get(key)
+                if type(value) is int and 0 <= value <= (1 << 63) - 1:
+                    auto[key] = value
+            self._worker_state()
+
+    def _auto_target(self, proof, movie, candidate, covered, linked):
+        """Resolve only server-side references, never the displayed pack title or release name."""
+        selection = proof['selection']
+        groups = [group for group in selection['groups']
+                  if candidate['indexer_id'] in selection['mappings'][group['id']]]
+        if len(groups) != 1:
+            raise ClientError('Treffer ist keinem eindeutigen Tracker zugeordnet.')
+        group = groups[0]
+        rule = self._job['_auto_rules'].get(group['id'])
+        if rule is None:
+            raise ClientError('Kein bestätigter automatischer Zielpfad verfügbar.')
+        ref = self._refs.get(candidate['id'])
+        if (not ref or ref['proof'] is not proof or ref['movie_id'] != movie['movie_id']
+                or ref['expires'] <= time.monotonic()):
+            raise ClientError('Die Torrent-Downloadfreigabe ist nicht mehr verfügbar.')
+        series = selection['library'] == 'sonarr'
+        ids = ref.get('episode_files') if series else [movie['movie_id']]
+        if series:
+            scope = ref.get('series_scope')
+            if (not ref.get('verified_hash') or not ids or len(ids) != candidate['verification'].get('video_count')
+                    or (len(ids) > 1) != bool(scope) or scope and selection['episode_only']
+                    or not scope and ids != [movie['movie_id']]):
+                raise ClientError('Die bestätigte Sonarr-Zuordnung fehlt oder ist nicht mehr eindeutig.')
+        if any(str(i) in self._job['_auto_blocked_movies'] for i in ids):
+            raise ClientError('Für eine enthaltene Folge muss zuerst ein offener Import geprüft werden.'
+                              if series else 'Für diesen Film muss zuerst ein unklarer Import manuell geprüft werden.')
+        if not covered[group['id']].isdisjoint(ids):
+            raise ClientError('Mindestens eine enthaltene Folge wurde für diesen Tracker bereits übernommen oder gefunden.'
+                              if series else 'Für diesen Film und Tracker wurde bereits ein Torrent übernommen oder gefunden.')
+        if series and all(linked.get(i, set()).intersection(group['hosts']) for i in ids):
+            raise ClientError('Alle enthaltenen Folgen sind für diesen Tracker bereits verknüpft.')
+        return ref, group, rule, ids
+
+    def _run_auto_queue(self, proof, client):
+        with self.worker.lock:
+            auto = self._job.get('auto_import')
+            if not auto or not auto.get('enabled') or auto.get('status') not in {'armed', 'running'}:
+                return
+            if self._stop.is_set() or self._job['status'] != 'completed' or not all(row['complete'] for row in self._job['movies']):
+                auto.update(status='cancelled' if self._stop.is_set() else 'ineligible',
+                            reason='Keine automatische Übernahme: Die gesamte Suche wurde nicht vollständig abgeschlossen.')
+                self._save()
+                return
+            job_id = self._job['job_id']
+            queue = [(movie, candidate) for movie in self._job['movies'] for candidate in movie['candidates']
+                     if candidate.get('verification', {}).get('status') == 'matched'
+                     and candidate['verification'].get('film_complete') is True]
+            series = proof['selection']['library'] == 'sonarr'
+            covered, linked = defaultdict(set), {}
+            if series:
+                # The search groups hits by episode, so a later row can hold a
+                # package even when the first row contains individual hits.
+                queue.sort(key=lambda pair: pair[1]['verification'].get('video_count', 0), reverse=True)
+                snapshot = self.store.snapshot('sonarr') or {}
+                linked = {row['id']: {host for host, status in row.get('statuses', {}).items()
+                                      if status.get('status') in ('linked', 'shared')}
+                          for row in snapshot.get('movies', [])}
+            auto.update(status='running', total=len(queue), current=0, cancellable=True)
+            for movie, candidate in queue:
+                candidate['auto_import'] = self._auto_outcome('pending', 'Wartet auf erneute Importprüfung.')
+            self._save()
+            self._worker_state()
+        try:
+            for movie, candidate in queue:
+                _check_cancel(self._stop)
+                self._assert_auto(job_id, proof)
+                try:
+                    with self.worker.lock:
+                        ref, group, rule, ids = self._auto_target(proof, movie, candidate, covered, linked)
+                except ClientError as error:
+                    self._auto_done(candidate, 'skipped', str(error))
+                    continue
+                self._unchanged_indexers(proof, client)
+
+                def guard():
+                    _check_cancel(self._stop)
+                    self._assert_auto(job_id, proof)
+                    self._assert_reference(job_id, candidate['id'], ref)
+                    self._unchanged_indexers(proof, client)
+                    current = self.imports.path_suggestion(auto['category'], auto['connection_id'], groups=[group])
+                    if self._path_claim(current) != rule:
+                        raise ClientError('Der freigegebene Zielpfad oder seine Tracker-Regel wurde geändert. Automatische Übernahme angehalten.')
+                guard()
+                try:
+                    data = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
+                    identity = parse_torrent(data)['infohash']
+                    if series and identity != ref['verified_hash']:
+                        raise ClientError('Der Sonarr-Torrent wurde seit der Inhaltsprüfung geändert. Bitte erneut suchen.')
+                except _Cancelled:
+                    raise
+                except ClientError as error:
+                    self._auto_done(candidate, 'failed', str(error))
+                    continue
+                with self.worker.lock:
+                    if identity in self._job['_auto_attempts']:
+                        self._auto_done(candidate, 'skipped', 'Dieser Torrent-Hash wurde in diesem Auftrag bereits verarbeitet; keine Wiederholung.')
+                        continue
+                    self._job['_auto_attempts'][identity] = dict(movie_id=ids[0], candidate_id=candidate['id'], status='reserved')
+                    candidate['auto_import'] = self._auto_outcome('running', 'Dateien und Ziel werden vor der Übernahme erneut geprüft.')
+                    title = movie.get('pack_title') if len(ids) > 1 else movie['title']
+                    auto.update(movie_id=ids[0], movie_title=title or movie['title'], candidate_id=candidate['id'],
+                                reason=candidate['auto_import']['reason'], cancellable=True, bytes_done=0, bytes_total=0)
+                    self._save()  # Durable attempt precedes every possible write.
+                    self._worker_state()
+                try:
+                    options = dict(library='sonarr', series_scope=ref.get('series_scope'),
+                                   verified_hash=ref['verified_hash'], episode_files=list(ids)) if series else {}
+                    result = self.imports.execute_automatic(None if len(ids) > 1 else ids[0], data, rule['save_path'],
+                        auto['category'], list(auto['tags']), self._auto_progress, self._stop,
+                        self._job['_auto_binding'], prewrite_guard=guard, **options)
+                except _Cancelled:
+                    raise
+                except Exception as error:
+                    reason = str(error) if isinstance(error, ClientError) else 'Die Übernahme konnte nicht sicher abgeschlossen werden.'
+                    if (getattr(error, 'safe_to_continue', False) is True
+                            and getattr(error, 'movie_blocked', False) is True
+                            and getattr(error, 'uncertain', False) is True
+                            and getattr(error, 'blocked', True) is False):
+                        # The import service guarantees a durable, isolated journal.
+                        # The uncertainty affects all files in this torrent, across trackers.
+                        with self.worker.lock:
+                            for file_id in ids:
+                                self._job['_auto_blocked_movies'][str(file_id)] = self._safe(reason, 600)
+                            self._job['_auto_attempts'][identity].update(status='needs_review', reason=self._safe(reason, 600))
+                            self._auto_done(candidate, 'needs_review', reason)
+                            update_search_history(self.store, movie, self.config)
+                        continue
+                    self._auto_done(candidate, 'failed', reason)
+                    if (getattr(error, 'safe_to_continue', False) is True
+                            and not getattr(error, 'uncertain', False) and not getattr(error, 'blocked', False)
+                            and not getattr(error, 'movie_blocked', False)):
+                        continue
+                    raise
+                if not isinstance(result, dict):
+                    raise ClientError('Der Import wurde nicht eindeutig bestätigt. Keine automatische Wiederholung.')
+                if result.get('status') == 'cancelled':
+                    raise _Cancelled()
+                if result.get('status') == 'already_exists':
+                    outcome, reason = 'already_exists', 'Dieser Torrent ist bereits vorhanden; es wurden keine Dateien oder Torrents geändert.'
+                elif (result.get('status') == 'imported' and result.get('verified') is True
+                        and result.get('started') is True and result.get('stopped') is False):
+                    outcome, reason = 'added', 'Torrent erneut geprüft, übernommen und gestartet.'
+                else:
+                    raise ClientError('Der Import wurde nicht eindeutig bestätigt. Keine automatische Wiederholung.')
+                with self.worker.lock:
+                    covered[group['id']].update(ids)
+                    self._job['_auto_successes'].extend([file_id, group['id']] for file_id in ids)
+                    self._job['_auto_attempts'][identity]['status'] = outcome
+                    self._auto_done(candidate, outcome, reason)
+                if result.get('halt_queue') is True or result.get('history_saved') is False:
+                    raise ClientError('Übernahme abgeschlossen, aber der Verlauf konnte nicht bestätigt werden. Weitere Übernahmen wurden angehalten.')
+            with self.worker.lock:
+                review = auto['needs_review'] or (series and auto['failed'])
+                auto.update(status='completed_with_errors' if review else 'completed',
+                            reason='Automatische Übernahme beendet. Bitte die betroffenen Importe in der History prüfen.'
+                            if review else 'Automatische Übernahme beendet.')
+                self._save()
+        except _Cancelled:
+            with self.worker.lock:
+                auto.update(status='cancelled', reason='Automatische Übernahme angehalten. Keine weiteren Torrents werden hinzugefügt.')
+        except Exception as error:
+            with self.worker.lock:
+                auto.update(status='blocked', reason=self._safe(str(error), 600) if isinstance(error, ClientError)
+                            else 'Automatische Übernahme angehalten. Zustand und Importjournal prüfen; keine Wiederholung.')
+        finally:
+            with self.worker.lock:
+                for movie, candidate in queue:
+                    if candidate.get('auto_import', {}).get('status') in {'pending', 'running'}:
+                        old_status = candidate['auto_import']['status']
+                        candidate['auto_import'] = self._auto_outcome('cancelled' if auto['status'] == 'cancelled'
+                            else 'failed' if old_status == 'running' else 'skipped', auto['reason'])
+                for status in ('added', 'already_exists', 'skipped', 'failed', 'cancelled', 'needs_review'):
+                    auto[status] = sum(candidate.get('auto_import', {}).get('status') == status
+                                       for _, candidate in queue)
+                auto['current'] = sum(auto[status] for status in ('added', 'already_exists', 'skipped', 'failed', 'cancelled', 'needs_review'))
+                try:
+                    for movie in self._job['movies']:
+                        if any('auto_import' in candidate for candidate in movie['candidates']):
+                            update_search_history(self.store, movie, self.config)
+                except Exception:
+                    auto.update(status='blocked', reason='Die Übernahmeergebnisse konnten nicht im Suchverlauf gesichert werden. Keine Wiederholung.')
+                self._job['status'] = 'completed'  # The search remains complete even when importing stops.
+                self._save()
+                self._worker_state()
+
+    def _auto_done(self, candidate, status, reason):
+        with self.worker.lock:
+            candidate['auto_import'] = self._auto_outcome(status, reason)
+            auto = self._job['auto_import']
+            auto['current'] += 1
+            auto[{'added': 'added', 'already_exists': 'already_exists', 'skipped': 'skipped', 'failed': 'failed',
+                  'needs_review': 'needs_review'}[status]] += 1
+            self._save()
+            self._worker_state()
+
+    def _run_auto_only(self, proof):
+        client = None
+        try:
+            client = QuiSearchClient(self.config)
+            self._run_auto_queue(proof, client)
+        except Exception:
+            with self.worker.lock:
+                self._job['auto_import'].update(status='blocked', reason='Automatische Übernahme konnte nicht sicher gestartet werden. Keine Wiederholung.')
+        finally:
+            try:
+                if client:
+                    client.close()
+            except Exception:
+                with self.worker.lock:
+                    self._job['auto_import'].update(status='blocked', reason='Die Verbindung konnte nicht sauber beendet werden. Keine Wiederholung.')
+            finally:
+                with self.worker.lock:
+                    self._job['running'] = False
+                    try:
+                        self._save()
+                    except Exception:
+                        self._job['auto_import'].update(status='blocked', reason='Übernahmezustand konnte nicht gesichert werden. Keine Wiederholung.')
+                    self._worker_state()
+
+    def stop(self, job_id):
+        with self.worker.lock:
+            if not self._job or not isinstance(job_id, str) or self._job['job_id'] != job_id:
+                raise ClientError('Suchauftrag nicht gefunden.')
+            if self._job['running']:
+                self._stop.set()
+                self._job['status'] = 'stopping'
+                self._save()
+                self._worker_state()
+            return self.status()
+
+    def _unchanged_indexers(self, proof, client):
+        selection = proof['selection']
+        groups, mappings = self._groups(), self._mappings()
+        if ([groups.get(identity) for identity in selection['tracker_ids']] != selection['groups']
+                or {identity: mappings.get(identity) for identity in selection['tracker_ids']} != selection['mappings']
+                or self._job['_binding'] != self._binding()):
+            raise ClientError('Die bestätigte Tracker-Zuordnung wurde geändert. Suche mit neuer Vorschau starten.')
+        catalog = self._catalog(client)
+        if any(catalog.get(identity) != row for identity, row in proof['indexers'].items()):
+            raise ClientError('Ein bestätigter Qui-Indexer wurde geändert. Suche mit neuer Vorschau starten.')
+
+    def _candidates(self, response, proof, movie_id, client):
+        if not isinstance(response, dict) or not isinstance(response.get('candidates'), list) or type(response.get('complete')) is not bool:
+            raise ClientError('Qui hat keine eindeutige Suchantwort geliefert.')
+        rows, result = response['candidates'], []
+        count = sum(len(movie['candidates']) for movie in self._job['movies'])
+        existing = next((len(item['candidates']) for item in self._job['movies'] if item['movie_id'] == movie_id), 0)
+        remaining = max(0, min(MAX_CANDIDATES - existing, MAX_JOB_CANDIDATES - count))
+        complete = response['complete'] and len(rows) <= remaining
+        self._prune_refs()
+        seen = set()
+        for raw in rows[:remaining]:
+            if not isinstance(raw, dict) or type(raw.get('indexer_id')) is not int or raw['indexer_id'] not in proof['indexers']:
+                raise ClientError('Qui lieferte einen Treffer außerhalb der bestätigten Indexer-Auswahl.')
+            identity = (raw['indexer_id'], raw.get('guid'), raw.get('download_url'))
+            if any(value is not None and not isinstance(value, (str, int)) for value in identity):
+                raise ClientError('Qui lieferte eine ungültige Trefferkennung.')
+            if not raw.get('guid') and not raw.get('download_url'):
+                identity = (raw['indexer_id'], self._safe(raw.get('title')),
+                            raw.get('size') if type(raw.get('size')) is int else None)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            token = secrets.token_urlsafe(24)
+            indexer = proof['indexers'][raw['indexer_id']]
+            candidate = dict(id=token, title=self._safe(raw.get('title')) or 'Unbenannter Treffer',
+                indexer_id=raw['indexer_id'], indexer_name=self._safe(indexer.get('name')),
+                size=raw.get('size') if type(raw.get('size')) is int and raw['size'] >= 0 else None,
+                seeders=raw.get('seeders') if type(raw.get('seeders')) is int and raw['seeders'] >= 0 else None)
+            candidate['verification'] = self._verification('pending', 'Dateiprüfung steht noch aus.')
+            result.append(candidate)
+            if client.can_download(raw, indexer):
+                hosts = sorted({host for group in proof['selection']['groups']
+                    if raw['indexer_id'] in proof['selection']['mappings'][group['id']] for host in group.get('hosts', [])})
+                ref = dict(job_id=self._job['job_id'], movie_id=movie_id, raw=deepcopy(raw), indexer=deepcopy(indexer),
+                    hosts=hosts, binding=self._binding(), proof=proof, expires=time.monotonic() + self.DOWNLOAD_SECONDS)
+                # The shared proof is not serialized: only private candidate URLs count toward this RAM cap.
+                size = len(json.dumps(raw, ensure_ascii=False, allow_nan=False).encode())
+                if size <= 64 * 1024 and sum(value['bytes'] for value in self._refs.values()) + size <= MAX_REF_BYTES:
+                    ref['bytes'] = size
+                    self._refs[token] = ref
+        message = self._safe(response.get('message'), 600)
+        if not complete:
+            message = 'Suche unvollständig oder Ergebnisgrenze erreicht. ' + message
+        elif not result:
+            message = 'Keine Suchkandidaten bei den ausgewählten Indexern gefunden.'
+        else:
+            message = f'{len(result)} ungeprüfte Suchkandidaten gefunden.'
+        return result, complete, message
+
+    def _verification(self, status, reason='', **fields):
+        value = dict(status=status, reason=self._safe(reason, 600), checked_at=None,
+                     verified_bytes=0, missing_nfo_count=0, missing_subtitle_count=0,
+                     film_complete=False, complete=False)
+        value.update(fields)
+        if status not in {'pending', 'checking'}:
+            value['checked_at'] = _now()
+        return sanitize_candidate_verification(value)
+
+    def _cancel_candidates(self, movie, reason='Dateiprüfung abgebrochen; keine Übereinstimmung bestätigt.'):
+        for candidate in movie.get('candidates', []):
+            if candidate.get('verification', {}).get('status') in {'pending', 'checking'}:
+                candidate['verification'] = self._verification('cancelled', reason)
+
+    def _verification_progress(self, movie, candidate, number, phase, data=None):
+        _check_cancel(self._stop)
+        data = data if isinstance(data, dict) else {}
+        numbers = {key: data.get(key) if type(data.get(key)) is int
+                   and 0 <= data[key] <= (1 << 63) - 1 else 0 for key in ('bytes_done', 'bytes_total')}
+        numbers['bytes_done'] = min(numbers['bytes_done'], numbers['bytes_total'])
+        with self.worker.lock:
+            self._job['verification_progress'] = dict(movie_id=movie['movie_id'], candidate_id=candidate['id'],
+                current=number, total=len(movie['candidates']), phase=phase, **numbers)
+            self._worker_state()
+
+    def _verification_library(self, planned):
+        _check_cancel(self._stop)
+        series_id = planned['saved'].get('series_id')
+        source = SonarrClient(self.config) if series_id else RadarrClient(self.config)
+        try:
+            library = source.series_files(series_id) if series_id else source.movies()
+        finally:
+            source.close()
+        _check_cancel(self._stop)
+        rows = [row for row in library if isinstance(row, dict) and row.get('id') == planned['raw']['id']]
+        if len(rows) != 1:
+            raise ClientError('Die gewählte Datei ist in der Bibliothek nicht mehr eindeutig vorhanden.')
+        fresh = self._movie(rows[0], planned['saved'])
+        if fresh['evidence'] != planned['evidence']:
+            raise ClientError('Die Videodatei wurde seit der Suchfreigabe geändert. Erneut scannen und suchen.')
+        return rows[0], library
+
+    def _download_reference(self, client, job_id, candidate_id, ref, *, cancel=None):
+        self._assert_reference(job_id, candidate_id, ref)
+        if cancel is not None:
+            _check_cancel(cancel)
+        data = client.download(deepcopy(ref['raw']), deepcopy(ref['indexer']), cancel=cancel)
+        if cancel is not None:
+            _check_cancel(cancel)
+        metadata = parse_torrent(data)
+        hosts = set(metadata['tracker_domains'])
+        if not hosts or not hosts.issubset(set(ref['hosts'])):
+            raise ClientError('Der Torrent enthält Tracker außerhalb der bestätigten Zuordnung oder keine prüfbaren Tracker.')
+        self._assert_reference(job_id, candidate_id, ref)
+        return data
+
+    def _verify_candidates(self, movie, planned, proof, client, *, batch=None, search=None, pack=None):
+        """Sequential source-only checks, inside the existing search reservation."""
+        if batch is None:
+            batch = movie['candidates']
+        if not batch:
+            return True
+        with self.worker.lock:
+            movie['status'] = 'checking'
+            self._save()
+            self._worker_state()
+        try:
+            raw, library = self._verification_library(planned)
+        except _Cancelled:
+            raise
+        except Exception as error:
+            reason = str(error) if isinstance(error, ClientError) else 'Die aktuellen Bibliotheksdateien konnten nicht sicher gelesen werden.'
+            with self.worker.lock:
+                for candidate in batch:
+                    candidate['verification'] = self._verification('unverifiable', reason)
+                self._save()
+            return True
+        for candidate in batch:
+            _check_cancel(self._stop)
+            with self.worker.lock:
+                number = movie['candidates'].index(candidate) + 1
+                candidate['verification'] = self._verification('checking', 'Torrent-Metadaten werden geladen.')
+                self._save()
+                ref = self._refs.get(candidate['id'])
+                job_id = self._job['job_id']
+            self._verification_progress(movie, candidate, number, 'metadata')
+            try:
+                if ref is None:
+                    raise ClientError('Für diesen Treffer ist kein sicherer automatischer Torrent-Download verfügbar.')
+                self._unchanged_indexers(proof, client)
+                _check_cancel(self._stop)
+                if self._movie(raw, planned['saved'])['evidence'] != planned['evidence']:
+                    raise ClientError('Die Videodatei wurde während der Suche geändert. Erneut scannen und suchen.')
+                data = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
+                options = {}
+                if search:
+                    metadata = parse_torrent(data)
+                    videos = sum(PurePosixPath(item['relative_path']).suffix.casefold() in _VIDEO
+                                 for item in metadata['files'])
+                    # Indexers can return both kinds for either request. Never read
+                    # a whole pack on a click that requested just one local file.
+                    if videos and (videos > 1) != bool(pack):
+                        with self.worker.lock:
+                            movie['candidates'].remove(candidate)
+                            self._refs.pop(candidate['id'], None)
+                        continue
+                    if pack:
+                        options.update(series_scope=pack['scope'], selected_ids=pack['selected'],
+                                       scanned_series=proof['selection']['scanned_series'][raw['series_id']])
+                self._verification_progress(movie, candidate, number, 'content')
+                series = proof['selection']['library'] == 'sonarr'
+                if series:
+                    options['series'] = True
+                verdict = verify_candidate(self.config, data, raw, library, planned['saved']['path'],
+                    lambda update: self._verification_progress(movie, candidate, number, 'content', update), self._stop,
+                    **options)
+                _check_cancel(self._stop)
+                self._assert_reference(job_id, candidate['id'], ref)
+                if self._movie(raw, planned['saved'])['evidence'] != planned['evidence']:
+                    raise ClientError('Die Videodatei wurde während der Dateiprüfung geändert. Ergebnis nicht bestätigt.')
+                if (not isinstance(verdict, dict) or verdict.get('status') not in {'matched', 'mismatch', 'unverifiable'}
+                        or any(type(verdict.get(key)) is not int or not 0 <= verdict[key] <= (1 << 63) - 1
+                               for key in ('verified_bytes', 'missing_nfo_count', 'missing_subtitle_count'))
+                        or any(type(verdict.get(key)) is not bool for key in ('film_complete', 'complete'))
+                        or verdict['status'] == 'matched' and verdict['film_complete'] is not True):
+                    raise ClientError('Die Dateiprüfung hat kein eindeutiges Ergebnis geliefert.')
+                if series and verdict['status'] == 'matched':
+                    # The row that triggered a pack search may itself be missing
+                    # from the pack. Bind the actual verified files to this ref.
+                    ids = verdict.get('episode_files') if pack else [movie['movie_id']]
+                    if (not isinstance(ids, list) or not ids or any(type(i) is not int or i <= 0 for i in ids)
+                            or len(set(ids)) != len(ids) or len(ids) != videos or verdict.get('video_count') != videos
+                            or pack and not pack['selected'].intersection(ids)):
+                        raise ClientError('Die Episodendateien sind dem Suchtreffer nicht eindeutig zugeordnet.')
+                verification = self._verification(verdict['status'], verdict.get('reason', ''),
+                    video_count=verdict.get('video_count') if series else None,
+                    season_count=verdict.get('season_count') if series else None,
+                    **{key: verdict[key] for key in ('verified_bytes', 'missing_nfo_count', 'missing_subtitle_count',
+                                                   'film_complete', 'complete')})
+            except _Cancelled:
+                raise
+            except Exception as error:
+                reason = str(error) if isinstance(error, ClientError) else 'Der Kandidat konnte nicht sicher anhand der Dateien geprüft werden.'
+                verification = self._verification('unverifiable', reason)
+            with self.worker.lock:
+                candidate['verification'] = verification
+                if proof['selection']['library'] == 'sonarr':
+                    if verification['status'] != 'matched':
+                        self._refs.pop(candidate['id'], None)
+                    elif ref:
+                        ref['verified_hash'] = metadata['infohash']
+                        ref['episode_files'] = ids
+                        if pack:
+                            ref['series_scope'] = pack['scope']
+                            search.record(candidate['indexer_id'], metadata['tracker_domains'], ids)
+                self._save()
+        return True
+
+    def _history(self, movie):
+        cancelled = movie['status'] == 'cancelled'
+        report = dict(status='cancelled' if cancelled else 'completed' if movie['complete'] else 'partial' if movie['status'] == 'partial' else 'failed',
+            complete=movie['complete'], candidate_count=len(movie['candidates']),
+            candidates=[{key: row[key] for key in ('title', 'indexer_name', 'size', 'seeders', 'verification')
+                         if key in row} for row in movie['candidates']])
+        if movie.get('pack_title'):
+            report['pack_title'] = movie['pack_title']
+        return record_history(self.store, dict(kind='qui', status='cancelled' if cancelled else 'success' if movie['complete'] else 'error',
+            library=self._job.get('library'), title='Cross-Seed-Suche',
+            movie_id=movie['movie_id'], movie_title=movie.get('pack_title') or movie['title'], summary=movie['message'],
+            details=dict(stage='scan', scope='movie', matches_found=len(movie['candidates']), qui_search_result=report)), self.config)
+
+    def _search_series_step(self, client, planned, proof, movie, search, pack):
+        """Verify one pack query or the remaining episode query for one file."""
+        row = planned['raw']
+        indexers = pack['indexers'] if pack else search.remaining(row['id'])
+        season_name = f"{row['series_title']} · Staffel {row['season']}"
+        if indexers:
+            self._unchanged_indexers(proof, client)
+            with self.worker.lock:
+                phase = ('Staffelpack suchen · ' + season_name if pack else
+                         'Einzelfolge suchen · ' + planned['title'])
+                self._job.update(series_phase=self._safe(phase), verification_progress=None)
+                movie.update(status='searching', message=self._safe(phase))
+                self._worker_state()
+            response = search.query(client, row, indexers, self._stop, packs=bool(pack))
+            _check_cancel(self._stop)
+            with self.worker.lock:
+                batch, complete, message = self._candidates(response, proof, row['id'], client)
+                if not complete:
+                    search.notices[row['id']].append(('Staffelpack' if pack else 'Einzelfolge') + ' · ' + message)
+                movie['candidates'].extend(batch)
+                if pack and batch:
+                    movie['pack_title'] = self._safe(season_name)
+            if batch:
+                self._verify_candidates(movie, planned, proof, client, batch=batch, search=search, pack=pack)
+        with self.worker.lock:
+            if pack:
+                if not movie['candidates']:
+                    movie.pop('pack_title', None)
+                elif any(c['verification'].get('season_count', 0) > 1 for c in movie['candidates']):
+                    movie['pack_title'] = self._safe(row['series_title'] + ' · Serie')
+                movie.update(status='pending', message='Paketprüfung beendet. Einzelsuche bei Bedarf.')
+                self._job['verification_progress'] = None
+                self._save()
+                return
+            count = len(movie['candidates'])
+            notices = search.notices.get(row['id'])
+            message = ('Durch ein bestätigtes Paket abgedeckt. Keine Einzelsuche nötig.' if not indexers else
+                       f'{count} Suchkandidaten.' if count else 'Keine passenden Suchkandidaten gefunden.')
+            if notices:
+                message = ' '.join(dict.fromkeys(notices))
+            movie.update(complete=not notices, message=self._safe(message, 600))
+
+    def _run(self, proof):
+        client = None
+        search = SeriesSearch(proof) if proof['selection']['library'] == 'sonarr' else None
+        try:
+            client = QuiSearchClient(self.config)
+            steps = (search.steps(proof['movies']) if search else
+                     ((index, planned, None) for index, planned in enumerate(proof['movies'])))
+            for index, planned, pack in steps:
+                with self.worker.lock:
+                    if self._stop.is_set():
+                        break
+                if not search:
+                    self._unchanged_indexers(proof, client)
+                fresh = self._movie(planned['raw'], planned['saved'])
+                if fresh['evidence'] != planned['evidence']:
+                    raise ClientError('Eine ausgewählte Videodatei wurde geändert. Suche mit neuer Vorschau starten.')
+                with self.worker.lock:
+                    if self._stop.is_set():
+                        break
+                    movie = self._job['movies'][index]
+                    if (search and not pack and not movie['candidates'] and movie['movie_id'] not in search.notices
+                            and not search.remaining(movie['movie_id'])):
+                        # The pack entry already holds this evidence. Do not flood
+                        # History with additional searches that never took place.
+                        movie.update(status='completed', complete=True, message='Durch ein bestätigtes Paket abgedeckt.')
+                        self._job['current'] = index + 1
+                        self._worker_state()
+                        continue
+                    movie.update(status='searching', message='Ausgewählte Indexer werden durchsucht.')
+                    self._save()
+                    self._worker_state()
+                try:
+                    if search:
+                        self._search_series_step(client, planned, proof, movie, search, pack)
+                        if pack:
+                            continue
+                    else:
+                        response = client.search(deepcopy(planned['raw']), list(proof['indexers']))
+                        with self.worker.lock:
+                            candidates, complete, message = self._candidates(response, proof, movie['movie_id'], client)
+                            movie.update(status='completed' if complete else 'partial', complete=complete,
+                                         message=message, candidates=candidates)
+                        self._verify_candidates(movie, planned, proof, client)
+                    _check_cancel(self._stop)
+                    with self.worker.lock:
+                        movie['status'] = 'completed' if movie['complete'] else 'partial'
+                        if movie['candidates']:
+                            counts = {status: sum(row['verification']['status'] == status for row in movie['candidates'])
+                                      for status in ('matched', 'mismatch', 'unverifiable')}
+                            movie['message'] += (f" Dateiprüfung: {counts['matched']} passend, {counts['mismatch']} abweichend, "
+                                                 f"{counts['unverifiable']} nicht prüfbar.")
+                except _Cancelled:
+                    with self.worker.lock:
+                        self._cancel_candidates(movie)
+                        movie.update(status='cancelled', complete=False,
+                                     message='Suche oder Dateiprüfung abgebrochen. Bereits geprüfte Kandidaten bleiben erhalten.')
+                except ClientError as error:
+                    if pack:
+                        raise
+                    with self.worker.lock:
+                        movie.update(status='error', complete=False, message=self._safe(str(error), 600))
+                with self.worker.lock:
+                    self._job['verification_progress'] = None
+                    self._job.pop('series_phase', None)
+                    self._job['current'] = index + 1
+                    self._save()
+                    history_id = self._history(movie)
+                    if type(history_id) is not int or history_id <= 0:
+                        raise ClientError('Das Suchergebnis bleibt gespeichert. Die History konnte nicht geschrieben werden. Die Suche wurde angehalten.')
+                    movie['history_id'] = history_id
+                    self._save()
+                    self._worker_state()
+            with self.worker.lock:
+                self._job['status'] = ('stopped' if self._stop.is_set() else
+                    'completed' if all(row['complete'] for row in self._job['movies']) else 'partial')
+        except Exception as error:
+            with self.worker.lock:
+                self._job.update(status='failed', error=self._safe(str(error), 600) if isinstance(error, ClientError)
+                                 else 'Die gezielte Tracker-Suche konnte nicht sicher fortgesetzt werden.')
+                for movie in self._job['movies']:
+                    if movie['status'] in {'searching', 'checking'}:
+                        self._cancel_candidates(movie, 'Dateiprüfung unterbrochen; kein vollständiges Ergebnis bestätigt.')
+                        movie.update(status='error', complete=False, message=self._job['error'])
+        finally:
+            try:
+                if client:
+                    client.close()
+            except Exception:
+                with self.worker.lock:
+                    self._job.update(status='failed', error='Die Qui-Verbindung konnte nicht sauber beendet werden.')
+            with self.worker.lock:
+                self._job['verification_progress'] = None
+                self._job.pop('series_phase', None)
+                auto = self._job.get('auto_import') or {}
+                run_auto = auto.get('status') == 'armed' and self._job['status'] == 'completed' and not self._stop.is_set()
+                if not run_auto:
+                    if auto.get('status') == 'armed':
+                        auto.update(status='cancelled' if self._stop.is_set() else 'ineligible',
+                                    reason='Keine automatische Übernahme: Die gesamte Suche wurde nicht vollständig abgeschlossen.')
+                    self._job['running'] = False
+                    try:
+                        self._save()
+                    except Exception:
+                        self._job.update(status='failed', error='Suchergebnisse konnten nicht sicher gespeichert werden.')
+                    self._worker_state()
+            if run_auto:
+                self._run_auto_only(proof)  # Keep the existing worker slot reserved through import cleanup.
+
+    def _assert_reference(self, job_id, candidate_id, ref):
+        with self.worker.lock:
+            if (not isinstance(job_id, str) or not isinstance(candidate_id, str) or not self._job
+                    or self._job['job_id'] != job_id or not ref or self._refs.get(candidate_id) is not ref
+                    or ref['job_id'] != job_id or ref['binding'] != self._binding()
+                    or time.monotonic() >= ref['expires']):
+                raise ClientError('Trefferfreigabe abgelaufen oder nicht mehr für diesen Suchauftrag gültig. Erneut suchen.')
+
+    def candidate_torrent(self, job_id, candidate_id):
+        with self.worker.lock:
+            self._prune_refs()
+            ref = self._refs.get(candidate_id) if isinstance(candidate_id, str) else None
+            self._assert_reference(job_id, candidate_id, ref)
+        with self._reservation():
+            self._assert_reference(job_id, candidate_id, ref)
+            client = QuiSearchClient(self.config)
+            try:
+                self._unchanged_indexers(ref['proof'], client)
+                scope = ref['proof']['selection']
+                if scope['library'] == 'sonarr' and not ref.get('verified_hash'):
+                    raise ClientError('Dieser Sonarr-Treffer ist noch nicht bestätigt.')
+                selection = self._selection(ref.get('episode_files') or [ref['movie_id']], scope['tracker_ids'],
+                                            scope['library'], ref.get('series_scope'))
+                self._proof(selection, client)
+                data = self._download_reference(client, job_id, candidate_id, ref)
+                if scope['library'] == 'sonarr':
+                    if ref['verified_hash'] != parse_torrent(data)['infohash']:
+                        raise ClientError('Nur der vollständig geprüfte Sonarr-Treffer kann übernommen werden.')
+                    if ref.get('series_scope'):
+                        return None, data, 'sonarr', dict(ref['series_scope'])
+                    return ref['movie_id'], data, 'sonarr'
+                return ref['movie_id'], data
+            finally:
+                client.close()
+
+    @contextmanager
+    def candidate_path_context(self, job_id, candidate_id):
+        """Validate a private search reference without downloading or inspecting movies."""
+        with self.worker.lock:
+            self._prune_refs()
+            ref = self._refs.get(candidate_id) if isinstance(candidate_id, str) else None
+            self._assert_reference(job_id, candidate_id, ref)
+            config = self.config
+            selection = ref['proof']['selection']
+
+        def validate():
+            self._assert_reference(job_id, candidate_id, ref)
+            groups, mappings = self._groups(), self._mappings()
+            if ([groups.get(identity) for identity in selection['tracker_ids']] != selection['groups']
+                    or {identity: mappings.get(identity) for identity in selection['tracker_ids']} != selection['mappings']):
+                raise ClientError('Die bestätigte Tracker-Zuordnung wurde geändert. Suche mit neuer Vorschau starten.')
+
+        client = QuiSearchClient(config)
+        try:
+            catalog = self._catalog(client)
+        finally:
+            client.close()
+        with self.worker.lock:
+            validate()
+            if any(catalog.get(identity) != row for identity, row in ref['proof']['indexers'].items()):
+                raise ClientError('Ein bestätigter Qui-Indexer wurde geändert. Suche mit neuer Vorschau starten.')
+            groups = [deepcopy(group) for group in selection['groups']
+                      if ref['raw']['indexer_id'] in selection['mappings'][group['id']]]
+        yield groups
+        with self.worker.lock:
+            validate()

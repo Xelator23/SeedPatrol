@@ -1,0 +1,7 @@
+Tool: built-in image_gen.imagegen
+Reference: linkcheck/static/banner.png
+Output: linkcheck/static/icon.png (transparent PNG)
+transparent_background: true
+
+Final prompt:
+Use case: identity-preserve / logo-brand. Edit target: the supplied Xelavie Link Check banner. Extract and adapt ONLY the hooded cyan-blue mascot from the left side into a polished square app icon for a small Unraid Docker container list. Keep the same recognizable cyan face, sleepy left eye, red cybernetic right eye, red hair tuft, tiny buck teeth, black textured hood with red edge lighting, and small silver X clasp. Center a tight head-and-shoulders portrait with a strong clean silhouette, generous face size, simplified bold details legible at 48–64 pixels. Isolated on genuinely transparent background, approximately 8% clear padding around the silhouette. No banner rectangle, no background scene, no film strip, no typography or wordmark, no additional labels, no border or app tile. Maintain the existing red, cyan, dark charcoal and silver brand palette and illustrated mascot style. Output one square PNG icon, ideally 512x512.

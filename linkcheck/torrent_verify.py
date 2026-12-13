@@ -1,0 +1,112 @@
+"""Source-only candidate evidence, sharing the import's mapping and piece reader."""
+
+import re
+
+from .clients import ClientError
+from .history import _text
+from .scanner import _Cancelled, _check_cancel, _path_key, _radarr_file
+from .torrent_import_plan import _ContentMismatch, _Sources, _match_sources, _verify
+from .torrent_meta import parse_torrent
+
+
+def _unverifiable_reason(error, config, fallback):
+    message = str(error)
+    # These messages append an untrusted release filename; the diagnosis does
+    # not need that name, even when it happens to contain credentials or a URL.
+    for prefix in ('Torrent-Datei fehlt im Filmordner oder ist nicht eindeutig:',
+                   'Begleitdatei nicht eindeutig einem Film zuzuordnen:',
+                   'NFO-Zuordnung bei mehreren Filmdateien unklar:',
+                   'Untertitel-Zuordnung bei mehreren Filmdateien unklar:'):
+        if message.startswith(prefix):
+            message = prefix.rstrip(':') + '.'
+            break
+    # Known validation messages contain no absolute filesystem paths. Avoid
+    # reflecting one if an unexpected ClientError reaches the shared reader.
+    if re.search(r'''(?:^|[\s(\["'])(?:[A-Za-z]:[\\/]|/[A-Za-z0-9._-])''', message):
+        return fallback
+    secrets = [getattr(config, key, '') for key in
+               ('radarr_api_key', 'sonarr_api_key', 'qui_api_key', 'qbit_username', 'qbit_password', 'app_password')]
+    return _text(message, 600, secrets) or fallback
+
+
+def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, progress, cancel, *,
+                     series=False, series_scope=None, selected_ids=None, scanned_series=None):
+    """Never inspect destinations or require write access; cancellation propagates."""
+    result = dict(status='unverifiable', reason='Die Torrentdaten oder lokalen Quellen sind nicht vollständig und sicher prüfbar.',
+                  verified_bytes=0, missing_nfo_count=0, missing_subtitle_count=0,
+                  film_complete=False, complete=False)
+    paths = None
+    try:
+        _check_cancel(cancel)
+        if (not isinstance(raw_movie, dict) or type(raw_movie.get('id')) is not int or raw_movie['id'] <= 0
+                or not isinstance(library, list) or not isinstance(expected_path, str) or not expected_path):
+            return result
+        matches = [row for row in library if isinstance(row, dict) and row.get('id') == raw_movie['id']]
+        if len(matches) != 1 or _path_key(_radarr_file(matches[0])[1]) != _path_key(expected_path):
+            return result
+        metadata = parse_torrent(torrent_bytes)
+        scope = 'sonarr' if series else 'radarr'
+        paths = _Sources(config, scope)
+        if series_scope is not None:
+            from .series_match import match_scoped_sources
+            from .torrent_import_plan import _matched_episodes
+            if not series or not selected_ids or not scanned_series:
+                return result
+            files, missing = match_scoped_sources(paths, metadata, library, series_scope, cancel)
+            matched = _matched_episodes(library, scanned_series, files, series_scope)
+            matched_ids = {row['id'] for row in matched}
+            if not matched_ids.intersection(selected_ids):
+                raise ClientError('Dieses Paket enthält keine der ausgewählten Folgen.')
+        else:
+            from .series_match import match_series_sources
+            match_sources = match_series_sources if series else _match_sources
+            files, missing = match_sources(paths, metadata, raw_movie, library, expected_path, cancel)
+        result.update(missing_nfo_count=sum(item['kind'] == 'nfo' for item in missing),
+                      missing_subtitle_count=sum(item['kind'] == 'subtitle' for item in missing))
+        proof = dict(torrent_bytes=torrent_bytes, infohash=metadata['infohash'], torrent_name=metadata['name'],
+                     tracker_domains=metadata['tracker_domains'], files=files, missing_files=missing, library=scope)
+        if series_scope is not None:
+            proof.update(series_scope=series_scope, series_folder=raw_movie['path'])
+
+        def report(update):
+            if progress:
+                public = {key: value for key, value in update.items() if key != 'detail'}
+                progress(dict(public, phase='candidate_verify', detail='Vorhandene Dateien gegen Torrent-Pieces prüfen.'))
+
+        _verify(config, proof, report, cancel, preparing=True, source_only=True)
+        _check_cancel(cancel)
+        subject = 'Alle vorhandenen Dateien'
+        if series:
+            videos = sum(item['kind'] == 'video' for item in files)
+            result['video_count'] = videos
+            if series_scope is not None:
+                result.update(episode_files=sorted(matched_ids), season_count=len({row['season'] for row in matched}))
+            if videos > 1:
+                subject = f'Alle {videos} Videodateien'
+                if len(files) > videos:
+                    subject += ' und die vorhandenen Begleitdateien'
+        reason = f'{subject} stimmen mit den Torrent-Prüfsummen überein.'
+        if missing:
+            reason += ' Fehlende NFOs oder Untertitel bleiben ungeprüft.'
+        return dict(result, status='matched', film_complete=True, complete=not missing,
+                    verified_bytes=sum(item['length'] for item in files), reason=reason)
+    except _Cancelled:
+        raise
+    except _ContentMismatch as error:
+        # A concurrent modification must not turn a transient read into a
+        # confident mismatch. No positive evidence is returned after any error.
+        try:
+            _check_cancel(cancel)
+            if paths is None or any(paths.source(source.path).signature != source.signature for source in error.sources):
+                return dict(result, reason='Lokale Quelldateien haben sich während der Prüfung verändert. Erneut prüfen.')
+        except _Cancelled:
+            raise
+        except Exception:
+            return result
+        return dict(result, status='mismatch', reason=str(error))
+    except ClientError as error:
+        _check_cancel(cancel)
+        return dict(result, reason=_unverifiable_reason(error, config, result['reason']))
+    except Exception:
+        _check_cancel(cancel)
+        return result
