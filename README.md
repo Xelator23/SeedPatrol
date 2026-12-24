@@ -4,11 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **Xelavie Link Check** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**[Installation](#installation) · [Erster Scan](#erster-scan) · [SeedVault](#seedvault) · [24 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)**
-
-[![Radarr zeigt sechs offene Filme mit Trackerstatus, Auflösung und den jeweils verfügbaren Aktionen](docs/screenshots/dashboard.png)](docs/screenshots/dashboard.png)
-
-Im Beispiel hat der Checker sieben von neun Filmen geprüft. Zwei haben in Radarr noch keine Datei. Ein Film ist bereits verlinkt, sechs bleiben in der Ansicht **Offene Filme**.
+**[Installation](#installation) · [Erster Scan](#erster-scan) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [24 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)**
 
 ## Installation
 
@@ -47,6 +43,20 @@ Der erste Scan lässt deine Medien unverändert. Auch bei unterschiedlichen Date
 | **Unklar** | Öffne die Prüfdetails. Dort siehst du zum Beispiel, ob ein Pfad für den Checker unerreichbar ist. |
 
 **Schreibzugriff ist standardmäßig deaktiviert.** [Reparaturen und Importe](docs/handbuch.md#hardlink-reparatur-und-torrent-import-aktivieren) erfordern zusätzlich Schreibrechte im Dateisystem. Prüfe bei manuellen Vorgängen die Vorschau. Die automatische Übernahme bestätigter Treffer aktivierst du für die jeweilige Suche.
+
+## Radarr
+
+Unter **Offene Filme** siehst du auf jedem Cover, für welchen Tracker ein Hardlink fehlt oder noch geprüft werden muss. Ein Klick auf das Cover öffnet den Film in Radarr. Unter **Prüfdetails** findest du die Dateipfade und den Grund für den angezeigten Status.
+
+[![Radarr zeigt sechs offene Filme mit Trackerstatus, Auflösung und den jeweils verfügbaren Aktionen](docs/screenshots/dashboard.png)](docs/screenshots/dashboard.png)
+
+Im Beispiel hat Radarr neun Filme gelistet. Zwei haben noch keine Filmdatei. Von den sieben geprüften Filmen ist einer bereits verlinkt. Die übrigen sechs erscheinen unter **Offene Filme**.
+
+- Bei **„Echo im Eis“** ist eine Torrent-Datei gleich groß. Mit **SHA-Scan starten** prüfst du nur diesen Film auf identischen Inhalt.
+- Bei **„Der letzte Hafen“** hat der Scan eine identische Kopie bestätigt. Über **Hardlink herstellen** prüfst du die [Vorschau für Film, NFO und Untertitel](docs/screenshots/hardlink-repair.png). Nach deiner Bestätigung ersetzt der Checker die Filmkopie durch einen Hardlink. Pfad und Dateiname in Radarr bleiben erhalten.
+- Bei **„Fernlicht“** fehlt der Link. Du kannst über Qui gezielt nach einem passenden Release suchen oder eine vorhandene `.torrent` importieren. Für mehrere Filme grenzt du die Auswahl über Status und Titelsuche ein und startest die Cross-Seed-Suche oben rechts.
+
+[Hardlink reparieren](docs/handbuch.md#hardlinks-am-einzelnen-film-herstellen) · [Gefilterte Filme prüfen](docs/handbuch.md#gefilterte-treffer-mit-qui-prüfen) · [Bestätigte Treffer automatisch hinzufügen](docs/handbuch.md#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen)
 
 ## Sonarr
 
