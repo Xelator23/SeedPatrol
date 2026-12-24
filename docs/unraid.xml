@@ -7,7 +7,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Xelator23/xelavie-link-check-public/issues</Support>
   <Project>https://github.com/Xelator23/xelavie-link-check-public</Project>
-  <Overview>Prüft Hardlinks von Radarr-Filmen und Sonarr-Folgen über qBittorrent oder Qui. Baue das Image vorab lokal gemäß README. Verbindungen und Ordner unter Settings eintragen. Der Checker arbeitet standardmäßig nur lesend. Für Reparaturen und Importe die Schreibfunktionen aktivieren und /data schreibbar einbinden. /config muss für UID 99 und GID 100 beschreibbar sein.</Overview>
+  <Overview>Finde fehlende Hardlinks und identische Kopien zwischen Radarr, Sonarr und qBittorrent. Mit Qui kannst du Cross-Seeds prüfen. SeedVault vergleicht ausgewählte Torrent-Kategorien mit deiner Bibliothek und zeigt auch Discs an. Baue das Image vorab lokal nach der Anleitung im Repository. Richte Verbindungen und Ordner unter Settings ein. Der erste Scan benötigt nur Lesezugriff auf /data. Aktiviere für Reparaturen und Importe die Schreibfunktionen und binde /data schreibbar ein. /config muss für UID 99 und GID 100 beschreibbar sein.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8090]/</WebUI>
   <Icon>http://unraid.example:8090/icon.png</Icon>

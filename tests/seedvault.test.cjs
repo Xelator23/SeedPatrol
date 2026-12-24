@@ -9,11 +9,11 @@ const source = readFileSync(join(__dirname, '../linkcheck/static/seedvault.js'),
 const { selectSeedVaultSource: select, seedVaultRequest: request, appendSeedVaultFiles, seedVaultRetryLabel,
   seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,
   seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,
-  seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents } =
+  seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution } =
   vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, appendSeedVaultFiles, seedVaultRetryLabel,' +
     'seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,' +
     'seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,' +
-    'seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents})');
+    'seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution})');
 const single = { id: 'a', key: 'series', library: 'sonarr', season: 1, episodes: [2], category: 'A' };
 const anime = { profile_id: 7, root: '/library/anime', series_type: 'anime', name: 'Anime' };
 
@@ -139,6 +139,42 @@ function seasonSource(hash, season, episodes, key = 'series') {
     pack: episodes.length > 1, episodes: [number].flat() }));
   return { items, source: items };
 }
+
+test('resolution filter keeps only matching releases and episodes after deciding which titles have alternatives', () => {
+  const films = ['4K', '1080p'].map((resolution, i) => {
+    const items = [{ hash: 'film' + i, library: 'radarr', key: 'film', resolution }];
+    return { items, source: items };
+  });
+  const [movie] = seedVaultMultiReleaseMovies(films, () => true, '1080p');
+  assert.equal(movie.first.hash, 'film1');
+  assert.equal(movie.parts.length, 1);
+  assert.equal(seedVaultMultiReleaseMovies(films, item => item.hash === 'film0', '1080p').length, 0);
+  const packs = [seasonSource('a', 1, [1, 2]), seasonSource('b', 1, [1, 2])];
+  packs[0].items[0].resolution = '720p';
+  packs[0].items[1].resolution = '1080p';
+  const [season] = seedVaultMultiReleaseSeasons(packs, () => true, '1080p');
+  assert.equal(season.parts.length, 1);
+  assert.deepEqual(season.first.episodes, [2]);
+  assert.equal(season.parts[0].items.length, 1);
+  assert.equal(seedVaultPartsAtResolution(packs, 'unknown')[0].items.length, 2);
+  assert.equal(seedVaultPartsAtResolution(packs, ''), packs);
+  assert.equal(packs[0].items.length, 2);
+});
+
+test('resolutions distinguish scan types, use torrent sources and include discs and unidentified torrents', () => {
+  const disc = { kind: 'iso', path: 'Movie.iso', resolution: '2160p', categories: ['Archiv'] };
+  const items = ['1080i', '1080p', '720p', '4K', 'UHD'].map(resolution => ({ resolution, hash: 'a' }));
+  const torrents = [{ hash: 'a', name: 'Pack', discs: [] }, { hash: 'b', name: 'Movie', discs: [{ path: disc.path }] },
+    { hash: 'c', name: 'Other', discs: [] }];
+  const rows = seedVaultTorrentRows(torrents, items, [disc]);
+  assert.deepEqual([...seedVaultResolutionOptions(items, [disc], rows)], ['2160p', '1080p', '1080i', '720p', 'unknown']);
+  const filter = value => seedVaultFilterTorrents(rows, 'total', '', () => '', () => '', value);
+  assert.equal(filter('2160p').length, 2);
+  assert.equal(filter('720p')[0].torrent.hash, 'a');
+  assert.equal(filter('unknown')[0].torrent.hash, 'c');
+  assert.equal(seedVaultDiscRows([disc], 'discs', '', undefined, '1080p').length, 0);
+  assert.equal(seedVaultDiscRows([disc], 'discs', '', undefined, '2160p').length, 1);
+});
 
 test('only distinct packs of the same identified series and season count as multiple releases', () => {
   const pack = seasonSource('a', 1, [1, 2]);
@@ -307,6 +343,18 @@ test('disc view filters by format, category, label and path independently of ope
   assert.deepEqual(seedVaultDiscRows(discs, 'disc-dvd', 'release'), [dvd]);
   assert.deepEqual(seedVaultDiscRows(discs, 'discs', 'dvd'), [dvd]);
   assert.deepEqual(seedVaultDiscRows(discs, 'disc-unknown', ''), []);
+});
+
+test('disc search includes localized and original titles, release names, year, season and disc number', () => {
+  const first = { kind: 'uhd', path: 'Folder/D1/BDMV', categories: ['Archiv'], title: 'The Example',
+    torrent_name: 'The.Example.2020.S02.COMPLETE', year: 2020, season: 2, disc_number: 1 };
+  const second = { ...first, path: 'Folder/D2/BDMV', disc_number: 2 };
+  const discs = [second, first];
+  for (const search of ['das beispiel', 'the example', '2020', 'staffel 2', 's02.complete']) {
+    assert.deepEqual(seedVaultDiscRows(discs, 'discs', search, () => 'Das Beispiel'), [first, second]);
+  }
+  assert.deepEqual(seedVaultDiscRows(discs, 'disc-uhd', 'disc 2'), [second]);
+  assert.deepEqual(discs, [second, first]);
 });
 
 function preview(files) {

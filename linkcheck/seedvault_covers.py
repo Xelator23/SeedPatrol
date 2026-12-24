@@ -2,25 +2,28 @@
 
 from contextlib import ExitStack, closing
 from hashlib import sha256
+from itertools import chain
 import sqlite3
 import threading
 import time
 
 from . import seedvault_arr as arr, seedvault_metadata
 from .clients import ClientError
+from .seedvault_scan_names import movie_title_variants
 
 
-_LOOKUP_VERSION = 5
+_LOOKUP_VERSION = 6
 
 
 def _cover_items(snapshot):
     """Only keep inputs that affect artwork. File paths and swarm counts can change on each scan."""
     items, hints = {}, {}
-    for row in snapshot['items']:
-        key = row['key'] or row.get('cover_key')
-        if not key or row['status'] == 'linked':
+    # Discs use a separate cover_key and never receive a transfer key.
+    for row in chain(snapshot['items'], snapshot.get('discs', [])):
+        key = row.get('key') or row.get('cover_key')
+        if not key or row.get('status') == 'linked':
             continue
-        if not (arr.identifier(row['arr_id']) or row['status'] == 'unlisted' or row.get('cover_key')):
+        if not (row.get('cover_key') or arr.identifier(row.get('arr_id')) or row.get('status') == 'unlisted'):
             continue
         if key not in items:
             items[key] = {field: row.get(field) for field in (
@@ -48,7 +51,8 @@ def _reusable(entry, item):
             or item['year'] != entry.get('lookup_year', item['year'])):
         return False
     return entry['expires'] > time.time() and (
-        entry.get('lookup_version') == _LOOKUP_VERSION or entry['status'] == 'ambiguous' or
+        entry.get('lookup_version') == _LOOKUP_VERSION or
+        (entry.get('lookup_version') == 5 and not movie_title_variants(item)) or entry['status'] == 'ambiguous' or
         entry['status'] == 'matched' and any(row.get('url') for row in entry['candidates']))
 
 

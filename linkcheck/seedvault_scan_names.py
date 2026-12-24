@@ -14,6 +14,7 @@ from .series_match import _EPISODE, _SEASON, _scope_hint
 _YEAR = re.compile(r'(?<!\w)((?:18|19|20)\d{2})(?!\w)')
 _DBID = re.compile(r'(?<![a-z0-9])(tmdb|tvdb)(?:id)?[ =:_-]+(\d{1,10})(?![a-z0-9])', re.I)
 _RESOLUTION = re.compile(r'(?<![0-9])(?:4320|2160|1080|720|576|480)[pi](?![a-z0-9])', re.I)
+_UHD = re.compile(r'(?<![a-z0-9])(?:4k|uhd|ultra[ ._-]?hd)(?![a-z0-9]|[ ._-]*remaster)', re.I)
 _TECH = re.compile(r'(?<!\w)(?:GERMAN|MULTI|DL|UHD|Blu[ .-]?ray|WEB[ .-]?DL|WEBRIP|'
                    r'DVDRIP|HEVC|[hx]26[45]|(?:4320|2160|1080|720|576|480)[pi])(?!\w)', re.I)
 _SCENE_TAG = re.compile(r'(?<![a-z0-9])(?:\d{2,4}[pi]|[hx]26[45]|hevc|web[ .-]?(?:dl|rip)|hdtv)(?![a-z0-9])', re.I)
@@ -63,6 +64,33 @@ def localized_titles(row):
         for translation in translations:
             if isinstance(translation, dict):
                 yield translation.get('title')
+
+
+def movie_title_variants(item):
+    """Three possible language titles, never a split at a single subtitle or word hyphen."""
+    if (item.get('library') != 'radarr' or item.get('external_id') or not item.get('year')
+            or not isinstance(item.get('title'), str)):
+        return ()
+    parts = re.split(r'\s+[-–—]\s+', item['title'])
+    if len(parts) != 3 or len({umlaut_key(part) for part in parts}) != 3:
+        return ()
+    if any(re.match(r'(?:episode|teil|part|kapitel|chapter|film|movie)\s+(?:\d+|[ivxl]+)\b', part, re.I)
+           for part in parts):
+        return ()
+    if any(len(normalized(part)) < 5 or not any(c.isalpha() for c in part)
+           or _SCENE_TAG.search(part) or _YEAR.search(part) for part in parts):
+        return ()
+    return tuple(parts)
+
+
+def release_resolution(relative, label):
+    """Prefer the actual file over a shared pack label. A 4K master can be released at 1080p."""
+    names = (*reversed(PurePosixPath(relative).parts), label)
+    for name in names:
+        tags = {tag.lower() for tag in _RESOLUTION.findall(name)}
+        if tags:
+            return tags.pop() if len(tags) == 1 else ''
+    return '2160p' if any(_UHD.search(name) for name in names) else ''
 
 
 def release_range(item):
@@ -326,9 +354,6 @@ def release(item, *, single_video=False):
     path = PurePosixPath(item['relative_path'])
     label = item['torrent']
     text = f'{path} {label}'
-    resolution = _RESOLUTION.search(text)
-    if resolution:
-        item['resolution'] = resolution.group().lower()
     ids = {(db.lower(), int(value)) for db, value in _DBID.findall(text)}
     if len(ids) > 1:
         raise ClientError('Widersprüchliche TMDB- oder TVDB-Kennungen.')

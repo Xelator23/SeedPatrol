@@ -4,9 +4,9 @@ import re
 import unicodedata
 
 from .clients import ClientError
-from .seedvault_arr import catalog_matches, catalog_rows, exact_matches, identifier
+from .seedvault_arr import catalog_matches, catalog_rows, exact_matches, identifier, lookup_movie_variants
 from .seedvault_artwork import poster_url
-from .seedvault_scan_names import SPELLED, german_query, localized_titles, normalized
+from .seedvault_scan_names import SPELLED, german_query, localized_titles, movie_title_variants, normalized
 
 
 _SUBTITLE = re.compile(r'\s+[-–—]\s+|:\s+')
@@ -248,20 +248,25 @@ def lookup(client, item):
     if ((external is not None and not identifier(external)) or
             (not external and not normalized(item['title']))):
         return missing
-    rows = list(catalog_rows(client, item))
-    try:
-        exact, retry = catalog_matches(client, item, rows)
-    except ClientError:
-        return dict(status='error', candidates=[])
-    requests = 1 + int(retry is not None)
-    rows.extend(retry or [])
-    matches = {key: row for key, row in exact.items()
-               if item['library'] != 'sonarr' or _season_evidence(row, item) is not False}
     artwork = bool(item.get('cover_key'))
-    if len(matches) == 1 and len(exact) > 1:
-        # Season evidence may decide the cover, never the ID for a transfer.
-        artwork = True
-    if not external and (not matches or artwork and len(matches) > 1):
+    if variants := movie_title_variants(item):
+        rows, exact, matches = lookup_movie_variants(client, item, variants)
+        requests = len(variants)
+        artwork = artwork or not exact
+    else:
+        rows = list(catalog_rows(client, item))
+        try:
+            exact, retry = catalog_matches(client, item, rows)
+        except ClientError:
+            return dict(status='error', candidates=[])
+        requests = 1 + int(retry is not None)
+        rows.extend(retry or [])
+        matches = {key: row for key, row in exact.items()
+                   if item['library'] != 'sonarr' or _season_evidence(row, item) is not False}
+        if len(matches) == 1 and len(exact) > 1:
+            # Season evidence may decide the cover, never the ID for a transfer.
+            artwork = True
+    if not variants and not external and (not matches or artwork and len(matches) > 1):
         artwork = True
         matches = matches or _artwork_matches(rows, item)
         if len(matches) != 1 and (query := _nfo_query(item)):

@@ -199,6 +199,73 @@ class VaultFlow(unittest.TestCase):
         self.assertFalse(result['running'])
         return result
 
+    def test_discs_only_read_artwork_once_per_title_and_keep_category_scope(self):
+        iso = self.add('ex-01.iso')
+        self.torrent_rows[iso]['name'] = 'Example.2020.DVD9'
+        self.add('Example.2020.UHD/BDMV/index.bdmv', 'Example.2020.UHD/BDMV/STREAM/001.m2ts')
+        dvd = self.add('Example.S02/Disc.1/VIDEO_TS/VIDEO_TS.IFO')
+        self.torrent_rows[dvd]['category'] = 'Rare'
+        self.lookup_rows[0].update(posterPath='/demo.jpg')
+        self.open(repair_enabled=False)
+        self.assertEqual(self.scan(), [])
+        report = self.get('results?covers=1')
+        self.assertFalse(report['covers_complete'])
+        self.assertFalse(self.lookups)
+        self.assertEqual(len(report['discs']), 3)
+        self.assertEqual(report['stats']['movies']['total'], 0)
+        self.assertEqual(report['stats']['series']['total'], 0)
+        for disc in report['discs']:
+            self.assertEqual(disc['title'], 'Example')
+            self.assertTrue({'key', 'id', 'ready', 'external_id', 'arr_id'}.isdisjoint(disc))
+        titles = self.covers()['titles']
+        self.assertEqual(self.lookups, [('GET', 'movie', {'term': 'Example'}), ('GET', 'series', {'term': 'Example'})])
+        self.assertEqual(len(titles), 2)
+        for value in titles.values():
+            self.assertEqual(value['status'], 'artwork')
+            self.assertRegex(value['poster'], r'^[0-9a-f]{64}$')
+            self.assertNotIn('external_id', value)
+        self.post('scan')
+        self.wait()
+        self.open(repair_enabled=False)
+        cached = self.get('results?covers=1&category=Rare')
+        self.assertTrue(cached['covers_complete'])
+        series, = cached['discs']
+        self.assertEqual((series['season'], series['disc_number']), (2, 1))
+        self.assertEqual(cached['cover_titles'], {series['cover_key']: titles[series['cover_key']]})
+        self.assertEqual(self.covers()['titles'], titles)
+        self.assertEqual(len(self.lookups), 2)
+        self.assertFalse(self.writes)
+
+    def test_legacy_disc_uses_stored_client_label_without_querying_host_directories(self):
+        film = self.add('private-folder/BDMV/index.bdmv')
+        self.torrent_rows[film]['name'] = 'Example.2020.BLURAY'
+        self.add('Collection/Disc1.iso', 'Collection/Disc2.iso')
+        self.scan()
+        vault = self.app.extensions['linkcheck_seedvault']
+        snapshot = vault._get('snapshot')
+        snapshot['discs'] = [{k: d[k] for k in ('category', 'path', 'kind')} for d in snapshot['discs']]
+        vault._save('snapshot', snapshot)
+        self.lookup_rows[0].update(posterPath='/demo.jpg')
+        self.assertEqual(self.get('results?covers=1')['cover_titles'], {})
+        self.assertFalse(self.lookups)
+        self.assertEqual(self.covers()['total'], 1)
+        self.assertEqual(self.lookups, [('GET', 'movie', {'term': 'Example'})])
+        report = self.get('results?covers=1')
+        named, = [d for d in report['discs'] if d.get('cover_key')]
+        self.assertEqual((named['title'], named['year']), ('Example', 2020))
+        self.assertIn(named['cover_key'], report['cover_titles'])
+        self.assertEqual(vault._get('snapshot'), snapshot)
+
+    def test_disc_without_clear_match_cannot_be_chosen_for_transfer(self):
+        self.add('Example.2020.iso')
+        self.lookup_rows.append(dict(title='Example', year=2020, tmdbId=33, posterPath='/other.jpg'))
+        self.assertEqual(self.scan(), [])
+        data = self.covers()
+        key, = data['titles']
+        self.assertEqual(data['titles'][key], dict(status='missing'))
+        self.post('match', dict(scanned_at=data['scanned_at'], key=key, external_id=33), 400)
+        self.assertFalse(self.writes)
+
     def test_cover_lookup_reads_once_per_title_and_works_on_old_snapshots(self):
         self.add('Example.2020.DV.HDR10.1080p.mkv')
         self.add('Example.S01/Example.S01E01.DV.1080p.mkv', 'Example.S01/Example.S01E02.1080p.mkv')
@@ -571,6 +638,35 @@ class VaultFlow(unittest.TestCase):
         entry, = plan['entries']
         self.assertFalse(entry['error'], plan)
         self.assertEqual(entry['files'][0]['source'], str(self.torrents / name))
+        self.assertFalse(self.writes)
+
+    def test_multilingual_movie_keeps_all_names_searchable_but_has_one_display_title(self):
+        release = ('Die.Jaeger.der.Wolken.-.Cloud.Hunters.-.I.cacciatori.di.nuvole.'
+                   '1985.4K.Remastered.German.1080p.BluRay-MAMA')
+        self.add(release + '.mkv')
+        image = self.add('disc.iso')
+        self.torrent_rows[image]['name'] = release
+        self.lookup_rows = [dict(id=0, tmdbId=123, title='Cloud Hunters', year=1985,
+                                 originalTitle='I cacciatori di nuvole',
+                                 translations=[dict(title='Die Jäger der Wolken')], posterPath='/demo.jpg')]
+        item, = self.scan()
+        disc, = self.get('results')['discs']
+        for row in (item, disc):
+            self.assertEqual(row['display_title'], 'Die Jäger der Wolken')
+            self.assertIn('Cloud Hunters', row['title'])
+            self.assertEqual(row['year'], 1985)
+        self.assertEqual(item['relative_path'], release + '.mkv')
+        vault = self.app.extensions['linkcheck_seedvault']
+        vault._save('metadata', {item['key']: dict(status='missing', candidates=[], lookup_version=5, expires=9999999999)})
+        titles = self.covers()['titles']
+        self.assertEqual(titles[item['key']]['status'], 'matched')
+        self.assertEqual(titles[disc['cover_key']]['status'], 'artwork')
+        self.assertEqual(titles[item['key']]['poster'], titles[disc['cover_key']]['poster'])
+        self.assertTrue(titles[item['key']]['poster'])
+        self.assertEqual([params['term'] for _, _, params in self.lookups],
+                         ['Die Jäger der Wolken', 'Cloud Hunters', 'I cacciatori di nuvole'] * 2)
+        plan = self.preview([dict(id=item['id'], profile_id=4, root=str(self.movies))])
+        self.assertEqual(plan['entries'][0]['external_id'], 123)
         self.assertFalse(self.writes)
 
     def test_german_movie_transfer_checks_id_again_before_writing(self):

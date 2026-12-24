@@ -7,7 +7,9 @@ from pathlib import Path
 
 from .clients import ClientError, RadarrClient
 from .scanner import _radarr_file, _has_movie_file
-from .seedvault_scan_names import catalog_titles, german_query, localized_titles, normalized, umlaut_key
+from .seedvault_scan_names import (
+    catalog_titles, german_query, localized_titles, movie_title_variants, normalized, umlaut_key,
+)
 from .sonarr import SonarrClient
 
 
@@ -106,8 +108,40 @@ def catalog_matches(client, item, rows):
     return matches, retry
 
 
+def lookup_movie_variants(client, item, variants):
+    """Return all responses, verified import matches, and display-only rows separately."""
+    rows = []
+    for term in (german_query(variants[0]), *variants[1:]):
+        rows.extend(catalog_rows(client, dict(item, title=term)))
+    # A genuine, complete multi-part title still takes precedence.
+    exact = exact_matches(rows, item)
+    if exact:
+        return rows, exact, exact
+    names = {umlaut_key(title) for title in variants}
+    hits, records = {}, {}
+    for key, row in rows:
+        if row.get('year') != item['year']:
+            continue
+        for name in localized_titles(row):
+            if isinstance(name, str) and (token := umlaut_key(name)) in names:
+                hits.setdefault(key, {})[token] = name
+                if key not in records or row.get('id'):
+                    records[key] = row
+    if len(hits) != 1:
+        return rows, {}, {}
+    key, aliases = next(iter(hits.items()))
+    # The same result in three queries is still just one spelling. Two distinct
+    # titles must be documented for this ID and year before a transfer is allowed.
+    verified = records if len(aliases) >= 2 else {}
+    title = aliases.get(umlaut_key(variants[0]), german_query(variants[0]))
+    return rows, verified, {key: dict(records[key], title=title)}
+
+
 def _lookup(client, item):
-    matches, _ = catalog_matches(client, item, list(catalog_rows(client, item)))
+    if variants := movie_title_variants(item):
+        _, matches, _ = lookup_movie_variants(client, item, variants)
+    else:
+        matches, _ = catalog_matches(client, item, list(catalog_rows(client, item)))
     service = 'Radarr' if item['library'] == 'radarr' else 'Sonarr'
     if item.get('chosen_id'):
         # A manual SeedVault choice still has to match the live lookup at preview and apply.

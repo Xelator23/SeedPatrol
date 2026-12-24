@@ -142,6 +142,7 @@ class SeedVault:
         snapshot = self._get('snapshot') if settings['enabled'] else None
         if not snapshot or sorted(settings['categories']) != snapshot.get('categories'):
             return dict(scanned_at=None, items=[], discs=[], warnings=[])
+        inventory.restore_disc_names(snapshot)
         return snapshot
 
     def results(self, category, *, with_covers=False):
@@ -160,6 +161,7 @@ class SeedVault:
         result['scanned_at'] = snapshot['scanned_at']
         if covers:
             keys = {item['key'] or item.get('cover_key') for item in result['items'] if item['status'] != 'linked'}
+            keys.update(disc.get('cover_key') for disc in result['discs'])
             result['cover_titles'] = {k: v for k, v in covers['titles'].items() if k in keys}
             result['covers_complete'] = covers['current'] == covers['total']
         for item in result['items']:

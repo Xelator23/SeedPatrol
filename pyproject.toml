@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "xelavie-link-check"
 dynamic = ["version"]
-description = "Radarr and Sonarr hardlink dashboard for qBittorrent and Qui with optional SHA verification"
+description = "Check Radarr and Sonarr hardlinks against qBittorrent, verify cross-seeds with Qui and compare torrent categories in SeedVault."
 readme = "README.md"
 requires-python = ">=3.12"
 classifiers = ["Private :: Do Not Upload"]

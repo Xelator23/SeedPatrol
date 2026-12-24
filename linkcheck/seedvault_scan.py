@@ -13,9 +13,13 @@ from .scanner import (
     _path_key, _radarr_file, _torrent_path,
 )
 from .seedvault_artwork import poster_revision
+from .seedvault_disc_names import disc_identity
 from .seedvault_nfo_hint import movie_hint
 from .seedvault_paths import VIDEO_EXTENSIONS
-from .seedvault_scan_names import catalog_titles, localized_titles, normalized, release, release_range, umlaut_key
+from .seedvault_scan_names import (
+    catalog_titles, german_query, localized_titles, movie_title_variants, normalized, release, release_range,
+    release_resolution, umlaut_key,
+)
 from .sonarr import SonarrClient
 
 
@@ -57,6 +61,22 @@ def _valid_name(value):
     return isinstance(value, str) and bool(value.strip()) and not re.search(r'[\0\ud800-\udfff]', value)
 
 
+def restore_disc_names(snapshot):
+    """Use stored client names for older, single-disc torrents without inspecting local folders."""
+    legacy = {(d['category'], d['path']): d for d in snapshot['discs'] if 'torrent_name' not in d}
+    if not legacy:
+        return
+    for torrent in snapshot.get('torrents') or ():
+        roots = torrent.get('discs', [])
+        if len(roots) != 1 or not _valid_name(torrent.get('name')):
+            continue
+        path = roots[0]['path']
+        disc = legacy.pop((torrent['category'], path), None)
+        if disc is not None:
+            relative = PurePosixPath(Path(path).name)
+            disc.update(torrent_name=torrent['name'], **disc_identity(relative, torrent['name']))
+
+
 def _torrent_record(torrent):
     """Keep only inventory fields, even when no media files can be inspected."""
     infohash, name = torrent.get('hash'), torrent.get('name')
@@ -78,7 +98,7 @@ def _item(torrent, row, source, relative):
         # Both values belong to the torrent, even for multi-file season packs.
         seeders=torrent['seeders'], connected_seeders=torrent['connected_seeders'],
         source=str(source), relative_path=str(relative), size=_size(row.get('size')),
-        title=relative.stem, year=None, resolution='', quality='', library='unknown',
+        title=relative.stem, year=None, resolution=release_resolution(relative, torrent['name']), quality='', library='unknown',
         key='', arr_id=None, movie_id=None, external_id=None, folder='', profile_id=None, series_type='',
         season=None, episodes=[], pack=False, status='unknown', ready=False, reason='',
         target='', source_signature='', target_signature='', sha256='',
@@ -149,7 +169,15 @@ def _collect(config, categories, warnings, emit, cancel):
                             continue
                         disc_roots.add(unit)
                         record['discs'].append(dict(path=str(root), kind=kind))
-                        discs.setdefault(unit, dict(category=torrent['category'], path=str(root), kind=kind))
+                        if unit not in discs:
+                            # Only names inside the torrent may contribute to a catalog query.
+                            save = Path(torrent['save_path'])
+                            parts = root.relative_to(save).parts if root.is_relative_to(save) else ()
+                            relative = PurePosixPath(*parts)
+                            discs[unit] = dict(category=record['category'], path=str(root), kind=kind,
+                                               torrent_name=record['name'],
+                                               resolution=release_resolution(relative, record['name']),
+                                               **disc_identity(relative, record['name']))
                     continue
                 relative = PurePosixPath(str(row['name']).replace('\\', '/'))
                 extension = relative.suffix.casefold()
@@ -301,6 +329,12 @@ class _Catalog:
             matches = {i for i in matches if _id(self.records[i].get('year')) in (None, year)}
             if not matches:
                 matches = self.by_localized_year.get((umlaut_key(item['title']), year), set())
+            if not matches and (variants := movie_title_variants(item)):
+                hits = Counter(i for title in variants
+                               for i in self.by_localized_year.get((umlaut_key(title), year), ()))
+                if len(hits) > 1:
+                    raise ClientError('Die Titelvarianten passen zu unterschiedlichen Filmen in Radarr.')
+                matches = {i for i, count in hits.items() if count >= 2}
         if not matches:
             if ext and titles:
                 raise ClientError('Externe Kennung und vorhandener Titel widersprechen einander.')
@@ -451,8 +485,10 @@ def scan(config, store, categories, progress, cancel):
 def summarize(snapshot, category=None):
     """A linked version counts once, but never hides the other sources."""
     items = [item.copy() for item in snapshot['items'] if not category or item['category'] == category]
-    movies, seasons, discs = {}, defaultdict(dict), {}
+    movies, seasons, discs = {}, defaultdict(dict), defaultdict(list)
     for item in items:
+        # Older scans may have used the pack resolution for all episodes.
+        item['resolution'] = release_resolution(item['relative_path'], item['torrent'])
         key = item['key']
         if not key:
             continue
@@ -467,13 +503,30 @@ def summarize(snapshot, category=None):
     for disc in snapshot['discs']:
         if category and disc['category'] != category:
             continue
-        path, kind = disc['path'], disc['kind']
-        row = discs.setdefault(_path_key(path), dict(path=path, kind=kind, categories=set()))
-        row['categories'].add(disc['category'])
-        if row['kind'] != kind:
-            row['kind'] = 'unknown'
+        discs[_path_key(disc['path'])].append(disc)
     # Keep read-only disc roots out of the media items used for transfers.
-    disc_rows = [dict(row, categories=sorted(row['categories'])) for _, row in sorted(discs.items())]
+    disc_rows = []
+    for _, sources in sorted(discs.items()):
+        formats = {d['kind'] for d in sources}
+        row = dict(path=sources[0]['path'], kind=formats.pop() if len(formats) == 1 else 'unknown',
+                   categories=sorted({d['category'] for d in sources}))
+        resolutions = {d['resolution'] if 'resolution' in d else release_resolution(
+            Path(d['path']).name, d.get('torrent_name', '')) for d in sources}
+        if len(resolutions) == 1 and (resolution := resolutions.pop()):
+            row['resolution'] = resolution
+        # If two categories disagree about the same disc, don't guess a cover.
+        named = {d['cover_key']: d for d in sources if d.get('cover_key')}
+        if len(named) == 1:
+            source = next(iter(named.values()))
+            row.update({field: source[field] for field in (
+                'title', 'year', 'library', 'season', 'disc_number', 'cover_key', 'torrent_name') if field in source})
+        disc_rows.append(row)
+    # MAMA releases put the German title first. Keep the full title for identity
+    # and search, even if the catalog is unavailable or has no German alias.
+    for row in (*items, *disc_rows):
+        label = row.get('torrent') or row.get('torrent_name') or ''
+        if re.search(r'-MAMA(?:\.(?:mkv|mp4|iso))?$', label, re.I) and (variants := movie_title_variants(row)):
+            row['display_title'] = german_query(variants[0])
     by_type = Counter(row['kind'] for row in disc_rows)
     full = sum(all(episodes.values()) for episodes in seasons.values())
     partial = sum(any(episodes.values()) for episodes in seasons.values()) - full

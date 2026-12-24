@@ -24,7 +24,7 @@ RUN python -m unittest discover -s tests -v
 FROM base AS runtime
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="Xelavie Link Check" \
-    org.opencontainers.image.description="Radarr and Sonarr hardlink audit for qBittorrent and Qui with optional SHA-256 verification" \
+    org.opencontainers.image.description="Check Radarr and Sonarr hardlinks against qBittorrent, verify cross-seeds with Qui and compare torrent categories in SeedVault." \
     org.opencontainers.image.source="https://github.com/Xelator23/xelavie-link-check-public" \
     org.opencontainers.image.revision="${VCS_REF}"
 

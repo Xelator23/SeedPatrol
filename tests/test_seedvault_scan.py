@@ -91,6 +91,22 @@ class SeedVaultScan(unittest.TestCase):
         self.assertEqual([row['status'] for row in result['torrents']], ['recognized', 'recognized'])
         self.assertFalse(self.digests)
 
+    def test_resolution_uses_each_file_before_pack_and_library_and_does_not_guess_from_remaster(self):
+        release = 'Series.S01.2160p'
+        self.add(f'{release}/Series.S01E01.720p.mkv', f'{release}/Series.S01E02.1080i.mp4',
+                 f'{release}/Series.S01E03.mkv')
+        self.add('Example.1985.4K.Remastered.German.Dubbed.1080p.BluRay.mkv')
+        self.add('Film.2021.4K.Remastered.mkv')
+        self.add('Demo.2018.4K.mkv')
+        self.add('Old.2020.DVD.mkv')
+        self.add('Unclear.2021.1080p.720p.mkv')
+        result = self.scan()
+        expected = ['720p', '1080i', '2160p', '1080p', '', '2160p', '', '']
+        self.assertEqual([item['resolution'] for item in result['items']], expected)
+        result['items'][0]['resolution'] = '2160p'  # Cached pack from an older scan.
+        self.assertEqual([item['resolution'] for item in vault.summarize(result)['items']], expected)
+        self.assertEqual(result['items'][0]['resolution'], '2160p')
+
     def test_inventory_counts_one_per_torrent_before_file_and_title_filters(self):
         self.add('Film.2020.1080p.mkv')
         self.add('Film.2020.2160p.mkv')
@@ -367,6 +383,18 @@ class SeedVaultScan(unittest.TestCase):
         for item in self.scan()['items']:
             with self.subTest(path=item['relative_path']):
                 self.assertEqual((item['status'], item['ready'], item['key']), ('unknown', False, ''))
+
+    def test_library_movie_can_confirm_two_translated_titles_of_a_dated_release(self):
+        name = 'Der.blaue.Himmel.-.Blue.Skies.-.Il.cielo.blu.2020.German.1080p-DEMO'
+        self.add('feature.mp4', label=name)
+        movie = self.movie('Blue Skies')
+        movie['originalTitle'] = 'Il cielo blu'
+        item, = self.scan()['items']
+        self.assertEqual((item['arr_id'], item['status']), (movie['id'], 'missing'))
+        self.movie('Der blaue Himmel')
+        item, = self.scan()['items']
+        self.assertEqual(item['status'], 'unknown')
+        self.assertFalse(item['ready'])
 
     def test_qbit_name_has_priority_over_matching_filenames_and_release_folders(self):
         self.add('nordlicht.2022.mkv', label='Nord.Licht.2022.German.1080p-GRP')
@@ -696,16 +724,20 @@ class SeedVaultScan(unittest.TestCase):
         self.assertEqual([len(t['discs']) for t in report['torrents']], [5, 1])
         self.assertEqual(report['torrents'][1]['discs'], [dict(path=str(self.torrents / 'Disc.2160p.iso'), kind='iso')])
         self.assertEqual(report['stats']['discs'], dict(iso=1, bluray=1, uhd=1, dvd=1, unknown=1))
-        self.assertEqual(report['discs'], [
+        self.assertEqual([{k: row[k] for k in ('path', 'kind', 'categories')} for row in report['discs']], [
             dict(path=str(self.torrents / 'Disc.2160p.iso'), kind='iso', categories=['A', 'B']),
             dict(path=str(self.torrents / 'Film.1080p/BDMV'), kind='bluray', categories=['A']),
             dict(path=str(self.torrents / 'Film.UHD/BDMV'), kind='uhd', categories=['A']),
             dict(path=str(self.torrents / 'Old/VIDEO_TS'), kind='dvd', categories=['A']),
             dict(path=str(self.torrents / 'Unknown/BDMV'), kind='unknown', categories=['A']),
         ])
+        self.assertEqual([row.get('title') for row in report['discs']], [None, 'Film', 'Film', 'Old', None])
+        self.assertEqual(report['discs'][1]['cover_key'], report['discs'][2]['cover_key'])
+        self.assertEqual([row.get('resolution') for row in report['discs']], ['2160p', '1080p', '2160p', None, None])
         scoped = vault.summarize(result, 'B')
         self.assertEqual(scoped['stats']['discs']['iso'], 1)
-        self.assertEqual(scoped['discs'], [dict(path=str(self.torrents / 'Disc.2160p.iso'), kind='iso', categories=['B'])])
+        self.assertEqual(scoped['discs'], [dict(path=str(self.torrents / 'Disc.2160p.iso'), kind='iso',
+                                                categories=['B'], resolution='2160p')])
         self.radarr.movies.assert_not_called()
         self.sonarr._list.assert_not_called()
         self.assertFalse(self.digests)
@@ -731,6 +763,16 @@ class SeedVaultScan(unittest.TestCase):
         self.assertEqual(len(result['discs']), 1)
         self.assertEqual(len(result['items']), 1)
         self.assertEqual(result['items'][0]['status'], 'unlisted')
+        self.assertNotEqual(result['discs'][0]['cover_key'], result['items'][0]['key'])
+
+    def test_disc_name_conflicts_are_scoped_to_the_selected_categories(self):
+        self.add('disc.iso', label='First.Movie.1998.DVD9')
+        self.add('disc.iso', label='Other.Movie.2010.DVD5', category='B')
+        snapshot = self.scan()
+        disc, = vault.summarize(snapshot)['discs']
+        self.assertEqual(disc['categories'], ['A', 'B'])
+        self.assertNotIn('cover_key', disc)
+        self.assertEqual(vault.summarize(snapshot, 'B')['discs'][0]['title'], 'Other Movie')
 
     def test_partial_failure_does_not_invent_new_titles(self):
         self.add('Film.2020.mkv')

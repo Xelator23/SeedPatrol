@@ -220,6 +220,37 @@ class SeedVaultMetadataTests(unittest.TestCase):
         self.assertEqual(lookup(self.client, item), dict(status='missing', candidates=[]))
         self.assertLessEqual(self.client._list.call_count, 3)
 
+    def test_three_titles_only_authorize_a_movie_when_two_names_confirm_the_same_id_and_year(self):
+        item = dict(self.movie, title='Der blaue Himmel - Blue Skies - Il cielo blu')
+        english = dict(tmdbId=14, title='Blue Skies', year=2012, posterPath='/example.jpg')
+        italian = dict(english, title='Il cielo blu')
+        self.client._list.return_value = [english, dict(italian, year=2013)]
+        result = lookup(self.client, item)
+        self.assertEqual(result['status'], 'artwork')
+        self.assertEqual(self.client._list.call_count, 3)
+        with self.assertRaisesRegex(ClientError, 'keinen passenden Treffer'):
+            _lookup(self.client, item)
+        self.client._list.return_value = [english, dict(italian, tmdbId=17)]
+        self.assertEqual(lookup(self.client, item)['status'], 'missing')
+        with self.assertRaisesRegex(ClientError, 'keinen passenden Treffer'):
+            _lookup(self.client, item)
+        self.client._list.side_effect = lambda route, params: {
+            'Blue Skies': [english], 'Il cielo blu': [italian]}.get(params['term'], [])
+        self.assertEqual(lookup(self.client, item)['status'], 'matched')
+        self.assertEqual(_lookup(self.client, item)['tmdbId'], 14)
+
+    def test_multiple_title_search_respects_supplied_id_and_single_subtitles(self):
+        item = dict(self.movie, title='Der blaue Himmel - Blue Skies - Il cielo blu', external_id=43)
+        row = dict(tmdbId=43, title='Blue Skies', year=2012, posterPath='/demo.jpg')
+        self.client._list.return_value = [row]
+        self.assertEqual(lookup(self.client, item)['status'], 'matched')
+        self.client._list.assert_called_once_with('api/v3/movie/lookup', params={'term': 'tmdb:43'})
+        for subtitle in ('Spider-Man - Ein neuer Anfang', 'Die Reise - Kapitel VIII - Die Rückkehr'):
+            self.client._list.reset_mock()
+            self.client._list.return_value = [dict(row, title=subtitle)]
+            self.assertEqual(lookup(self.client, dict(self.movie, title=subtitle))['status'], 'matched')
+            self.client._list.assert_called_once_with('api/v3/movie/lookup', params={'term': subtitle})
+
     def test_cover_movie_subtitle_requires_year_and_cannot_authorize_import(self):
         item = dict(self.movie, title='Das Biest', year=1959)
         self.client._list.return_value = [dict(tmdbId=8, title='Das Biest - The Bat', year=1959,
