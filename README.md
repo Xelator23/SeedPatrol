@@ -4,7 +4,7 @@
 
 Mit Xelavie Link Check findest du **Filme in Radarr und Serienfolgen in Sonarr**, denen ein Hardlink zu einem ausgewählten Tracker fehlt. Der Checker gleicht deine Dateien mit qBittorrent ab, direkt oder über Qui.
 
-**Version 0.16.0** bringt den [automatischen Cross-Seed-Import für Sonarr](#sonarr-treffer-automatisch-hinzufügen). Der Checker übernimmt zuerst bestätigte Staffel- und Serienpacks. Danach ergänzt er für jeden ausgewählten Tracker die noch fehlenden Einzelfolgen.
+**Version 0.19.11** zeigt in [SeedVault](#seedvault) alle gefilterten Einträge auf einmal. Wie bei Radarr und Sonarr kannst du direkt bis zum letzten Treffer scrollen. Der Browser lädt die Cover beim Scrollen nach.
 
 Der Checker arbeitet standardmäßig nur lesend. Für Reparaturen und Importe musst du die Schreibfunktionen aktivieren und den Datenordner schreibbar einbinden. In Radarr und Sonarr entscheidest du bei jeder Suche, ob der Checker die bestätigten Treffer automatisch übernehmen darf.
 
@@ -17,10 +17,12 @@ Starte den Checker mit [Python und uv](#ohne-docker-mit-pythonuv-starten) oder [
 | Funktion | Was sie bietet |
 | --- | --- |
 | **Dateiabgleich** | Hardlinks, gemeinsam genutzte Dateien, separate Kopien und unklare Zuordnungen pro Videodatei und Tracker erkennen – auch bei unterschiedlichen Dateinamen. |
-| **SHA-Prüfung** | Gleiche Dateigrößen per SHA-256 überprüfen, einzeln oder für die ausgewählte Bibliothek. |
+| **SHA-Prüfung** | Gleich große Dateien per SHA-256 vergleichen. Du kannst eine Datei, eine Staffel, eine Serie oder die ganze Bibliothek prüfen. |
 | **Tracker-Verwaltung** | Tracker auswählen und lokal ausblenden. Bei direktem qBittorrent Namen und Adressen selbst gruppieren; über Qui dessen Namen, Symbole und Gruppen übernehmen. |
 | **Radarr** | Filmcover mit Statusfilter, Suche, fünf Covergrößen, Medienangaben und Direktlinks zu Radarr. |
 | **Sonarr** | Offene Folgen auf dem Cover sehen. Cross-Seeds suchen oder eine .torrent-Datei für eine Serie, eine Staffel oder eine einzelne Episode hinzufügen. |
+| **[Release ersetzen](#release-in-sonarr-oder-radarr-ersetzen)** | Einen vorhandenen Film oder eine Folge mit einer anderen Version in qBittorrent vergleichen und nach Bestätigung über die Bibliothek austauschen. Auch für ganze Staffeln und Serien. |
+| **[SeedVault](#seedvault)** | Mehrere Kategorien direkt über qBittorrent oder über Qui abgleichen. Filmversionen und Staffelpacks vergleichen, MKV- und MP4-Dateien nach Bestätigung verlinken. |
 | **Themes** | Zehn Farbthemen aus Xelavie Encoder und die bisherige Checker-Darstellung, mit Glas-Deckkraft, OLED-Abdunklung und optionalen Hintergrundmustern. |
 | **History** | Dauerhafte Übersicht über Scans, Reparaturen, Importe und Qui-Aufträge; einzelne Einträge oder den gesamten Verlauf löschen. |
 | **Settings** | Zwischen qBittorrent direkt und Qui wählen, Dienstadressen und Datenpfade speichern und Verbindungen mit dem aktuellen Entwurf testen. |
@@ -33,7 +35,76 @@ Starte den Checker mit [Python und uv](#ohne-docker-mit-pythonuv-starten) oder [
 
 Beim Import merkt sich der Checker deine **zuletzt gewählte Kategorie je Torrent-Verbindung**. Beim nächsten Import wird sie wieder ausgewählt und ihr aktueller Speicherpfad übernommen. Ist ihr Pfad leer, kann der Qui-Modus den Basisordner und die Einstellung **By Tracker** der gewählten Instanz nutzen: beispielsweise `/data/torrents/cross-seed/BeispielTracker`. Tags wählst du je Import. Ohne eindeutige Pfadzuordnung bleibt das Pfadfeld leer. Normale Bibliotheks- und SHA-Scans verlinken keine Dateien automatisch.
 
+## SeedVault
+
+1. Öffne **Settings → SeedVault**, aktiviere den Bereich und wähle eine oder mehrere bestehende Quellkategorien aus. Die Auswahl wird für die jeweilige Torrent-Verbindung gespeichert. Nach dem Speichern erscheint **SeedVault** direkt unter **Sonarr**.
+2. Klicke auf **Abgleichen**. Für diesen ersten Test reichen Leserechte. Weder Tracker-Auswahl noch Seederzahl schränken den Bestand ein. Der Checker liest die Dateilisten im Client und die Bibliotheken, ohne eine Indexersuche oder einen Download auszulösen. Gleich große Kopien vergleicht er per SHA-256. Der Vorgang läuft beim Schließen des Tabs weiter, solange der Checker läuft.
+3. Vergleiche alle Kategorien gemeinsam oder wähle eine davon aus. **Torrents** zeigt den Bestand beim letzten Abgleich. Die Medienübersicht zählt jeden erkannten Film, jede Serie, jede Staffel und jede Episode einmal. Eine Staffel zählt ab der ersten vorhandenen Folge. Nach dem Wechsel in die Zielkategorie entfällt der Torrent beim nächsten Abgleich.
+4. Klicke auf **Filme**, **Serien**, **Staffeln** oder **Episoden**, um die offenen Einträge zu filtern. Ein zweiter Klick hebt den Filter auf. Die Bestandszahlen bleiben dabei gleich. Die Staffelansicht fasst Staffelpacks und Einzelfolgen zusammen. In der Episodenansicht kannst du auch einzelne Dateien aus einem Pack auswählen. Doppelfolgen in einer Datei werden gemeinsam übernommen.
+5. **Disc-Bestand** zeigt die Pfade und Quellkategorien aller erkannten Discs. Klicke auf ein Format, um die Liste einzugrenzen. ISO-Dateien, Blu-ray und UHD Blu-ray mit BDMV sowie DVDs mit VIDEO_TS bleiben vom Bibliotheksabgleich und von der Übernahme ausgenommen.
+
+### Torrent-Bestand
+
+Klicke auf **Torrents**, um alle Torrents der gewählten Quellkategorien zu sehen, einschließlich bereits verlinkter Releases. Wenn die Kachel nach dem Update einen Strich zeigt, klicke einmal auf **Abgleichen**. Ältere Abgleiche enthalten noch keine vollständige Torrent-Liste.
+
+Suche nach Torrentname, Titel oder Hash. Klappe einen Eintrag auf, um die zugehörigen Dateien, Episoden, Disc-Pfade und Hinweise zu prüfen. Die Liste dient nur zur Anzeige. Ein zweiter Klick auf **Torrents** führt zurück zu den offenen Einträgen.
+
+Jeder Torrent gehört zu genau einer Gruppe. Ein Lesefehler hat Vorrang, auch wenn andere Dateien desselben Torrents erkannt wurden.
+
+| Filter | Bedeutung |
+|---|---|
+| **Erkannt** | SeedVault konnte die MKV- und MP4-Dateien zuordnen oder eine Disc erfassen. Der Titel darf in der Bibliothek noch fehlen. |
+| **Unklar** | Mindestens eine Videodatei ist unvollständig, abgewählt oder noch nicht eindeutig zugeordnet. |
+| **Übersprungen** | Der Torrent enthält beispielsweise nur Samples oder ein anderes Videoformat ohne unterstützte Disc-Struktur. |
+| **Lesefehler** | Torrent-Angaben, Dateiliste, Dateipfad oder Dateigröße konnten nicht zuverlässig geprüft werden. |
+
+Zwei Releases desselben Films ergeben zwei Torrents und einen Film. Ein Staffelpack mit zehn Folgen zählt als ein Torrent und kann gleichzeitig eine Serie, eine Staffel und zehn Episoden zur Übersicht beitragen.
+
+### Cover und Liste
+
+SeedVault öffnet standardmäßig die **Cover**. Unter **Liste** findest du die Ansicht nach Torrent. Beide Ansichten zeigen alle passenden Einträge ohne weiteren Klick. Beim Umschalten bleiben Filter und markierte Dateien erhalten. Der Browser merkt sich die Ansicht und die Covergröße. Discs erscheinen immer als Liste.
+
+- Aktiviere **Nur Filme mit mehreren Releases** in der Gesamtansicht oder unter **Filme**. Ein Film erscheint, wenn nach Kategorie- und Statusauswahl mindestens zwei verschiedene offene Torrents zu ihm gehören. Mehrere Videodateien im selben Torrent zählen einmal. Findet die Suche einen der Torrentnamen, bleiben die anderen Releases des Films zum Vergleichen sichtbar.
+- **Nur Staffeln mit mehreren Releases** zeigt in der Gesamtansicht sowie unter **Serien** und **Staffeln** nur Staffeln mit mindestens zwei verschiedenen offenen Pack-Torrents derselben Serie. Jedes Pack muss mehrere Folgen dieser Staffel enthalten. Einzelfolgen und andere Staffeln zählen dabei nicht mit. Die Suche nach einem Pack zeigt auch die übrigen Packs der passenden Staffel.
+- Aktivierst du in der Gesamtansicht beide Filter, siehst du Filme und Staffeln mit mehreren Releases zusammen.
+- Klicke auf ein Cover, um die Quellen und bei Serien die Staffeln und Episoden zu öffnen. Die Staffel- und Episodenfilter zeigen je eine Karte pro Staffel oder Folge. Bei mehreren offenen Releases desselben Films steht die Anzahl auf dem Cover. Verschiedene Versionen lassen sich getrennt auswählen. Die Zahlen auf einem gemeinsamen Cover geben die Spanne der gemeldeten Seeder pro Quelle an.
+- Beim Öffnen des Bestands lädt der Checker fehlende Metadaten im Hintergrund. Für vorhandene Titel nutzt er die Cover der eingerichteten Bibliothek. Für fehlende Titel sucht er über Radarr oder Sonarr mit der vorhandenen TMDB- bzw. TVDB-ID oder dem Titel und gegebenenfalls dem Jahr. Dafür sind keine weiteren API-Keys erforderlich. Die Dienste können externe Metadaten abfragen. Der Checker lädt Cover für neue Titel bei Bedarf von den Bildservern von TMDB oder TVDB.
+- Bei einem neuen Abgleich verwendet SeedVault bereits geladene Cover weiter. Eine andere Seeder-Zahl löst keine neue Bildanfrage aus. Meldet Radarr oder Sonarr ein anderes Poster, lädt SeedVault das neue Bild. Der Browser darf erfolgreiche Bildantworten eine Stunde privat speichern. Der Server speichert die Bilder bis zu sieben Tage unter `CONFIG_DIR/seedvault-posters` (bis 256 MiB). Das funktioniert automatisch.
+- Für Cover berücksichtigt SeedVault auch Umlaute, Akzente, übersetzte Serientitel und Jahreszahlen im Titel. Bei Bedarf fragt es Sonarr auf Deutsch ab. Ein eindeutiger Bildtreffer kann auch bei einem Film ohne Jahr erscheinen. Im Detailfenster kennzeichnet **Nur zur Anzeige** solche Treffer. Der Status und die Prüfung vor einer Übernahme bleiben unverändert.
+- Bei Filmen sucht SeedVault bei Bedarf zusätzlich mit dem Erscheinungsjahr. Bei Filmreihen kann ein Zusatz wie `Film 08` im Katalog fehlen, wenn Reihenname, Untertitel und Jahr übereinstimmen. Fehlt das Poster in der Trefferliste, prüft SeedVault auch die Detaildaten derselben Film-ID.
+- Bei einem einzelnen Film kann SeedVault eine vollständige NFO neben der Videodatei auswerten, wenn sie die einzige NFO im Torrent und höchstens 512 KiB groß ist. Für die Coversuche übermittelt der Checker nur die aus den Links gelesene IMDb- oder TMDB-Kennung an Radarr. Er öffnet keine Links aus der NFO. Widersprüchliche Kennungen werden verworfen. Die Kennung aus der NFO gibt keine Übernahme frei.
+- Bei langen Serientiteln sucht SeedVault zusätzlich mit einem kürzeren Titel. Wenn Sonarr Staffeldaten liefert, müssen die Staffeln im Bestand zum Treffer passen. Ein um ein Jahr abweichender Serienstart ist für das Cover nur bei übereinstimmendem Titel und bestätigten Staffeln zulässig. Fehlt das Serienposter und umfasst der Bestand nur eine Staffel, kann deren Poster einspringen.
+- **Zuordnung prüfen** öffnet die Auswahl bei mehreren passenden Treffern. Du kannst die Zuordnung auch wieder aufheben. Die Übernahmevorschau prüft die gewählte Kennung erneut. Ein Cover allein ändert weder den Bibliotheksstatus noch Dateien oder Kategorien. Ohne Cover bleiben die Titel und Torrent-Angaben verfügbar.
+
+SeedVault nutzt für **MKV und MP4** vorrangig den Torrentnamen aus qBittorrent, auch über Qui. Bei Serien prüft es Staffel und Folge anhand der Dateipfade. Beispielsweise wird `grp.nord.licht.s02e01.mp4` im Staffelpack `Nord.Licht.Am.Hafen.S02.1080p-GRP` als **Nord Licht Am Hafen · S02E01** erkannt. Stimmen die Angaben zum Torrent nicht überein, bleibt ein eindeutiger Dateititel erhalten. Widersprüche bei Staffel, Folge oder Erscheinungsjahr verhindern die Übernahme.
+
+Bei einem einzelnen Film kann der Torrentname auch einen gekürzten Dateinamen ergänzen. So erkennt SeedVault `grp-gringo-1080p.mkv` im Torrent `El.Gringo.2012.German.1080p-GRP` als **El Gringo (2012)**. Dazu müssen bei diesem Kürzel Release-Gruppe und Auflösung übereinstimmen. Bei mehreren Filmen prüft SeedVault jede Datei einzeln. Reichen die Angaben nur für ein Cover, bleibt die Übernahme gesperrt.
+
+Die offenen Einträge zeigen die vom Client beim letzten Abgleich gemeldeten **Seeder im Schwarm**. In den Dateidetails steht zusätzlich die Zahl der verbundenen Seeder, sofern der Client sie meldet. Bei Staffelpacks gilt die Angabe für den ganzen Torrent. Fehlt die Gesamtzahl, erscheint „Seeder unbekannt“. **Abgleichen** liest die Werte erneut aus qBittorrent oder Qui. Dazu ist keine zusätzliche Tracker-Abfrage erforderlich.
+
+### Aus SeedVault übernehmen
+
+Wenn die gewöhnliche Titelsuche keinen exakten Treffer liefert, prüft SeedVault auch vollständige Alternativtitel und Übersetzungen mit genau demselben Erscheinungsjahr. Dabei gelten **ae/ä**, **oe/ö** und **ue/ü** als gleichwertig. So kann etwa „Fahrstuhl zur Hoelle“ auch „Fahrstuhl zur Hölle“ finden. Bei mehreren passenden Kennungen wählst du den Titel über **Zuordnung prüfen** aus. SeedVault kontrolliert die Zuordnung vor dem Schreiben erneut. Ein ähnlicher Titel oder ein passendes Cover allein reicht für die Übernahme nicht aus.
+
+Für eine Übernahme aktiviere die Schreibfunktionen, binde den gemeinsamen Datenpfad schreibbar ein und wähle in **Settings → SeedVault** für den jeweiligen Dienst eine Zielkategorie außerhalb der Quellkategorien. Für den Wechsel über Qui benötigt der API-Key Schreibrechte für Torrents.
+
+- Markiere die gewünschte Version und öffne **Übernahme vorbereiten**. Für neue Filme und Serien wählst du Qualitätsprofil und Bibliotheksordner aus der jeweiligen Instanz. Für Sonarr wählst du zusätzlich den Serientyp. Vorlagen wie „Anime“ kannst du in den Settings speichern und im Dialog je Titel anpassen. Alle Staffeln derselben Serie teilen sich diese Auswahl. Bestehende Titel behalten ihren Pfad und ihr Profil.
+- Die Vorschau zeigt Quellen, Ziele, Begleitdateien und den vorgesehenen Kategoriewechsel. Sie gilt 15 Minuten und kann einmal bestätigt werden. Neue Titel werden ohne automatische Suche und zunächst ohne Überwachung angelegt. Eine bereits gelistete, identische Kopie kann der Checker nach erneuter SHA-Prüfung am bisherigen Pfad durch einen Hardlink ersetzen. Andere Versionen bleiben erhalten.
+- **Videodateien** erhalten ihren Namen nach den Regeln von Radarr bzw. Sonarr. Die ursprüngliche Dateiendung bleibt auch in gemischten Staffelpacks erhalten. Die Vorschau zeigt das Schema und einen vorläufigen Dateinamen. „…“ steht für Angaben, die erst nach dem Einlesen verfügbar sind. Ist die Umbenennung im jeweiligen Dienst ausgeschaltet, bleibt der Torrent-Dateiname erhalten.
+- Nach der Bestätigung legt SeedVault zunächst den Hardlink unter dem Originalnamen an. Nach dem Scan fragt es den endgültigen Dateinamen beim Dienst ab und passt nur den neu angelegten Bibliothekslink im gewählten Ordner an. Unter **Letzter Vorgang** siehst du den bestätigten Dateinamen. Torrent-Dateinamen und bestehende Bibliotheksnamen bleiben unverändert.
+- Bei genau einem Film im Torrent übernimmt SeedVault vollständige NFOs und Untertitel als Hardlinks mit ihren Originalnamen, auch wenn sie anders heißen als die Videodatei. Der Checker legt einen vorhandenen Untertitelordner wie `Subs/de/` im Radarr-Filmordner mit derselben Schreibweise an. Bei aktiver Umbenennung verlinkt er die Begleitdateien erst, wenn Radarr den endgültigen Dateinamen bestätigt hat.
+- Bei mehreren Filmen oder bei Serien prüft SeedVault weiterhin, zu welchem Video jede Begleitdatei gehört. NFOs behalten ihren Namen. Neue Untertitel folgen dem Namen der Videodatei und behalten Sprach- und Forced-Kennzeichen. In der Vorschau siehst du, welche Dateien der Checker auslässt. Belegte Dateien bleiben erhalten. IDX und SUB übernimmt SeedVault nur als vollständiges Paar.
+- Bei einem belegten endgültigen Namen oder fehlender Scanbestätigung bleibt die Kategorie unverändert. Prüfe den Hinweis unter **Offene Übernahmen** und wähle nach der Klärung **Benennung fortsetzen**. SeedVault überschreibt keine fremden Dateien.
+- Nach der Übernahme fordert der Checker einen neuen Bibliotheksscan für den Titel an. Erst wenn die Bibliothek alle zugehörigen Videos und der Checker die Hardlinks zur konkreten Torrent-Quelle bestätigen, darf der einzelne Torrent die Kategorie wechseln. Teilweise übernommene Staffelpacks behalten ihre Quellkategorie.
+- Bei manueller Verwaltung bleibt der Speicherort gleich. Bei automatischer Verwaltung muss qBittorrent für den Kategoriewechsel auf **Torrent verschieben** eingestellt sein. Die Vorschau zeigt den erwarteten Zielordner. Der Checker setzt ausschließlich die Kategorie des einzelnen Torrents. qBittorrent übernimmt die Verschiebung und die automatische Verwaltung bleibt aktiv.
+- Der Zielordner muss innerhalb des freigegebenen Torrent-Ordners auf demselben Dateisystem liegen. Bei belegten Dateizielen oder einem von mehreren Torrents derselben Instanz gemeinsam genutzten Dateipfad bleibt der Wechsel offen. Nach dem Wechsel prüft SeedVault die Hardlinks am neuen Ort, einschließlich verlinkter NFOs und Untertitel. Die Bibliotheksdateien bleiben an ihrem Platz.
+- Bei unklaren Einstellungen oder ausstehender Bestätigung findest du den Grund unter **SeedVault → Offene Kategoriewechsel**. Dort oder im zugehörigen **History**-Eintrag kannst du den Vorgang fortsetzen. Wähle bei älteren Übernahmen **Kategoriewechsel erlauben**, damit qBittorrent die Dateien bei Bedarf verschieben darf. Ein erneuter Import ist dafür nicht nötig.
+
 ## Screenshots
+
+**SeedVault mit Beispielkategorie, Bestandszahlen und Filtern für mehrere Releases**
+
+[![SeedVault mit Filmen und Staffelpacks in der Coveransicht](docs/screenshots/seedvault.png)](docs/screenshots/seedvault.png)
 
 **Automatischer Import für eine Sonarr-Staffel**
 
@@ -95,13 +166,24 @@ Die Darstellung wird wie die Covergröße **in diesem Browser** gespeichert und 
 
 ## Sonarr einrichten
 
-1. Unter **Settings → Sonarr** die API-Adresse (z. B. `http://sonarr:8989`), den Sonarr-API-Key und den Serienordner des Checkers eintragen. Das Feld für Serienlinks kann leer bleiben, wenn dein Browser dieselbe Adresse erreicht.
+1. Trage unter **Settings → Verbindungen → Sonarr** die API-Adresse (z. B. `http://sonarr:8989`) und den Sonarr-API-Key ein. Das Feld für Serienlinks kann leer bleiben, wenn dein Browser dieselbe Adresse erreicht. Den Serienordner legst du unter **Ordner & Rechte** fest.
 2. Der Ordner muss unter dem gemeinsamen Datenpfad liegen, z. B. `/data/media/series`. Er darf sich weder mit dem Filmordner noch mit dem Torrent-Ordner überschneiden. Sonarr und Checker müssen die Serien unter denselben Pfaden sehen. Bei einem bereits passenden `/data`-Mount genügt die Einstellung im Checker.
 3. Verbindung testen, speichern und unter **Sonarr → Scan starten** die Serien einlesen. Die Ergebnisse von Radarr bleiben getrennt. Die Auswahl unter **Tracker** gilt für beide Bibliotheken. Über den Bibliotheksfilter in **History** kannst du ihre Vorgänge getrennt anzeigen.
 
 Das Seriencover zeigt jede bekannte Auflösung einmal, zum Beispiel **4K**, **1080p** und **720p**. Auch bereits verknüpfte Folgen zählen mit. Bei mehr als drei Formaten zeigt **+N** an, wie viele hinzukommen. Die ganze Liste siehst du beim Aufklappen. Fehlt die Auflösung, verwendet der Checker die Qualitätsangabe von Sonarr. So steht bei einer DVD je nach verfügbaren Daten etwa **576i**, **720×480** oder einfach **DVD**.
 
-Ein Klick aufs Seriencover öffnet die Staffeln. **Nur offene Folgen** blendet bereits verknüpfte Folgen und Einträge ohne Datei aus. Doppelfolgen haben eine gemeinsame Zeile und eine gemeinsame SHA-Prüfung. Specials stehen unter Staffel 0. **In Sonarr öffnen** führt zur Serie.
+Ein Klick aufs Seriencover öffnet die Staffeln. **Nur offene Folgen** blendet bereits verknüpfte Folgen und Einträge ohne Datei aus. Staffel 0 heißt **Specials**. **In Sonarr öffnen** führt zur Serie.
+
+### SHA-Scan und Hardlinks für Serien und Staffeln
+
+![Sonarr mit Aktionen für die ganze Serie und die ausgewählte Staffel](docs/screenshots/sonarr-repair.png)
+
+1. Öffne das Seriencover. Nutze die Zeile **Ganze Serie** oder wähle eine Staffel und verwende die Aktionen neben ihrer Dateizahl.
+2. **SHA-Scan** vergleicht die vorhandenen Videodateien der Auswahl mit gleich großen Torrent-Dateien. Der Scan ändert keine Mediendateien. **Nur offene Folgen** beeinflusst nur die Anzeige. Eine Doppelfolge in einer Datei zählt einmal.
+3. **Hardlinks erstellen** wird mit aktivierter Reparatur und bestätigten **SHA-Kopien** verfügbar. Kommen mehrere ausgewählte Tracker als Quelle infrage, wählst du einen davon. Klappe in der Vorschau die Dateien auf, um die vollständigen Quell- und Zielpfade zu prüfen.
+4. Mit **Hardlinks jetzt herstellen** bestätigst du den Plan. Der Checker prüft ihn erneut und ersetzt jede bestätigte Sonarr-Kopie einzeln durch einen Hardlink zur passenden Torrent-Datei. Sonarr-Ordner, Dateinamen, NFOs und Untertitel bleiben erhalten.
+
+Ändert sich die Zuordnung zwischen Vorschau und Bestätigung, musst du den Plan neu erstellen. Brichst du eine laufende Reparatur ab, bleiben bereits fertiggestellte und geprüfte Hardlinks bestehen. Den Stand findest du in der **History**.
 
 ### Fehlende NFOs in Serien-Torrents ergänzen
 
@@ -152,6 +234,21 @@ Der Checker ordnet jedes enthaltene Video einer vorhandenen Sonarr-Datei zu und 
 
 Sonarr ist optional. Deine vorhandene Radarr-Konfiguration funktioniert auch ohne Sonarr-Zugang.
 
+## Release in Sonarr oder Radarr ersetzen
+
+Wenn deine Bibliothek eine andere Fassung als der fertige Torrent enthält, öffne **Release ersetzen** beim Film, bei der Serie, der Staffel oder der einzelnen Episodendatei. Für inhaltlich identische Kopien gibt es weiterhin **Hardlinks erstellen**.
+
+Der Checker und die jeweilige Bibliothek müssen die Download- und Medienordner unter denselben Pfaden sehen. Aktiviere in Sonarr bzw. Radarr unter **Media Management** die Option **Use Hardlinks instead of Copy**. Für den Wechsel braucht der Checker aktivierte Schreibfunktionen und Schreibzugriff auf `DATA_ROOT`. Sicherung, Bibliothek und Torrent müssen auf demselben Dateisystem liegen.
+
+1. Die Vorschau berücksichtigt vollständige, stabile Downloads der ausgewählten Tracker über qBittorrent oder Qui. Sonarr oder Radarr muss den Film bzw. die Folgen eindeutig zuordnen. Bei einer Doppelfolge müssen beide Dateien genau dieselben Folgen enthalten. Dateien, die qBittorrent direkt aus der Bibliothek seedet, sind geschützt.
+2. Vergleiche Gruppe, Qualität, Auflösung, Video, Audio, Größe und den verfügbaren Custom Format Score. **Eindeutige auswählen** markiert Dateien mit jeweils genau einer Alternative. Der Score ist eine Entscheidungshilfe. Die Auswahl kann auch eine niedrigere Qualität enthalten. Bei mehreren Alternativen wählst du die Quelle selbst.
+3. Öffne **Auswahl prüfen** und bestätige den Wechsel und das Löschen der Sicherungen nach erfolgreicher Prüfung. Die Vorschau gilt 15 Minuten. Der Checker prüft die Auswahl erneut, sichert die bisherige Datei und übergibt die neue Quelle an Sonarr oder Radarr. Die Bibliothek verwendet ihre eigenen Einstellungen zur Dateibenennung. Die Torrent-Quelle bleibt am bisherigen Ort.
+4. Der Checker prüft nach dem Import die Zuordnung und den tatsächlichen Hardlink. In Sonarr scannt er nur die betroffene Serie oder Staffel erneut, in Radarr nur den betroffenen Film. Dieser Nachscan kommt ohne SHA-Tiefenscan aus. Der Vorgang läuft bei geschlossenem Browser weiter. Die **History** zeigt das Ergebnis für jede bearbeitete Datei.
+
+**Temporäre Sicherung** — Vor dem Wechsel sichert der Checker das bisherige Video sowie NFOs und Untertitel mit gleichem Namensstamm als Hardlinks unter `DATA_ROOT/.linkcheck-backups/<Vorgang>/<Datei-ID>/`. Die Datei `backup.json` nennt den ursprünglichen Pfad und die gesicherten Dateien. Sobald der Nachscan den Wechsel für eine Datei bestätigt, löscht der Checker ihre Sicherung. Frühere Sicherungen, Torrent-Quellen und die Papierkörbe von Sonarr und Radarr bleiben unberührt. Weitere Hardlinks oder Kopien im Papierkorb können weiterhin Speicherplatz belegen.
+
+Bei fehlender Bestätigung behält der Checker die jeweilige Sicherung. Bleibt ein Importauftrag unbestätigt, hält er weitere Wechsel dieser Auswahl an. Prüfe in diesem Fall die Bibliothek und den angezeigten Sicherungspfad. Der Checker wiederholt den Auftrag weder automatisch noch macht er ihn selbstständig rückgängig.
+
 ## Fehlende NFOs aus Torrents in Radarr und Sonarr verlinken
 
 Liegt die NFO bereits in einem vollständigen Torrent, kann der Checker sie als Hardlink neben die zugehörige Videodatei legen. Der Dateiname bleibt exakt erhalten, einschließlich Groß- und Kleinschreibung. So kann neben einem umbenannten Video wie `Nordlicht (2025) - S02E01 - Ankunft.mkv` die originale `nordlicht.s02e01-gruppe.nfo` liegen.
@@ -184,14 +281,14 @@ Der Coverregler entspricht der bisherigen Ansicht: **Klein (120 px)**, **Kompakt
 
 ## Torrent-Verbindung wählen
 
-Unter **Settings → Torrent-Verbindung** stehen zwei Zugriffsarten zur Verfügung:
+Unter **Settings → Verbindungen** wählst du bei **Torrents** die Zugriffsart.
 
 | Verbindung | Einrichtung | Verfügbare Funktionen |
 | --- | --- | --- |
 | **qBittorrent direkt** · Standard | WebUI-Adresse und gegebenenfalls Benutzername/Passwort | Bibliotheks- und SHA-Scan, bestätigte Hardlink-Reparatur und manueller `.torrent`-Import. Qui Cross-Seed kann zusätzlich eingerichtet werden. |
 | **Qui** | Qui-URL, API-Key und eine ausdrücklich gewählte qBittorrent-Instanz | Bibliotheks- und SHA-Scan, bestätigte Hardlink-Reparatur, manueller `.torrent`-Import und Qui Cross-Seed. |
 
-Für Qui dieselben Felder unter **Settings → Qui · Verbindung & Cross-Seed** verwenden, die auch für Cross-Seed gelten. **Qui prüfen & Instanzen laden** liest die Instanzen und Verzeichnisse mit dem aktuellen Entwurf. Die passende Instanz auswählen, **Speichern** und danach einen normalen Scan starten. Radarr, Qui und Checker müssen die Medien unter denselben Dateipfaden sehen; eine Pfadübersetzung findet nicht statt.
+Unter **Settings → Verbindungen → Qui** verwendest du denselben Zugang für Torrents und Cross-Seed. **Qui prüfen & Instanzen laden** liest die Instanzen und Verzeichnisse mit dem aktuellen Entwurf. Wähle die passende Instanz, klicke auf **Speichern** und starte einen normalen Scan. Radarr, Qui und Checker müssen die Medien unter denselben Dateipfaden sehen.
 
 Der reine Torrent-Zugriff benötigt einen Qui-API-Key mit **Instances → Read**, **Torrents → Read** und **Settings → Read**. `Settings → Read` umfasst auch die Tracker-Anpassungen; eine weitere Berechtigung für Symbole ist nicht erforderlich. Für die gezielte Cross-Seed-Suche zusätzlich **Indexer → Read** vergeben. Für übernehmbare Suchtreffer muss Qui Downloadreferenzen an diesen Key ausgeben dürfen; in 1.37.0 setzt dies **Torrents → Write** voraus. Die frühere Ordnersuche benötigt weiterhin `Dir Scan → Read/Run`, wenn alte Aufträge überwacht oder fortgesetzt werden. [Qui-Routen und Berechtigungen](https://github.com/autobrr/qui/blob/v1.37.0/internal/api/server.go#L612)
 
@@ -261,7 +358,7 @@ Die gezielte Suche verwendet die **Torznab-Such-API von Qui**. Für jede Anfrage
 **Qui 1.38.0** kann ungeeignete Indexer schon vor der Suche aussortieren. Der Checker wertet die von Qui gemeldeten Kategorien und Suchfunktionen für Filme (2000) und Serien (5000) aus. Meldet Qui einen ausgelassenen oder nicht antwortenden Indexer oder kann der Checker ihn anhand dieser Angaben erkennen, erscheint **Suche unvollständig** mit dem Grund. Treffer der übrigen Indexer bleiben sichtbar. Ein unvollständiger Durchlauf startet keinen automatischen Import. Wenn kein Indexer geeignet ist, wird keine Suchanfrage gesendet. Ohne Angaben zu Kategorien und Suchfunktionen kann der Checker nur die Rückmeldung von Qui auswerten.
 
 1. In Qui die Such-Indexer aus Prowlarr oder Jackett hinterlegen und aktivieren.
-2. Unter **Settings → Qui** im Checker URL (zum Beispiel `http://qui.example:7476`), API-Key und Zielinstanz speichern. Der Key benötigt **Indexer → Read**, zusätzlich die oben beschriebenen Rechte für Torrent-Zugriff und Import.
+2. Unter **Settings → Verbindungen → Qui** im Checker URL (zum Beispiel `http://qui.example:7476`), API-Key und Zielinstanz speichern. Der Key benötigt **Indexer → Read**, zusätzlich die oben beschriebenen Rechte für Torrent-Zugriff und Import.
 3. Auf **Tracker** die Such-Indexer laden und jeder gewünschten Trackergruppe ihre passenden Qui-Indexer zuordnen. Diese Zuordnung wird lokal gespeichert und verändert Qui nicht. Die API liefert Trackergruppen und Such-Indexer getrennt; ähnliche Namen werden deshalb nicht ungeprüft gleichgesetzt.
 4. Die gewünschten Tracker auswählen. Fehlende Zuordnungen oder nicht mehr verfügbare beziehungsweise deaktivierte Indexer verhindern den Start; der Checker weicht niemals auf alle Indexer aus.
 5. **Cross-seed Prüfung** am Film oder den Sammelbutton anklicken. Die Suche übernimmt die gewählten Tracker und gespeicherten Zuordnungen direkt. Es gibt keine zweite Trackerwahl oder Startbestätigung. Nur bei fehlender Zuordnung ist einmalig die Einrichtung erforderlich.
@@ -481,7 +578,16 @@ Auch klassisches Python ist möglich: in einer Python-3.12+-Umgebung `python -m 
 
 ## Konfiguration
 
-**Settings** speichert die Torrent-Verbindungsart, Dienstadressen, Radarr- und Sonarr-API-Keys, den direkten qBittorrent-Zugang und den gemeinsam für Torrent-Zugriff und Cross-Seed verwendeten Qui-Zugang samt Zielinstanz, Daten-, Film-, Serien- und Torrentpfad und den Schalter für Schreibfunktionen dauerhaft im Konfigurationsordner. Die Werte werden ohne Neustart übernommen. Ein Verbindungstest verwendet die gerade eingegebenen Werte, speichert sie aber nicht. Auch **Qui-Verbindung prüfen** verwendet den aktuellen Entwurf ohne ihn zu speichern. Leere Geheimnisfelder behalten vorhandene Zugangsdaten; zum Entfernen gibt es einen ausdrücklichen Löschschalter. Gespeicherte Geheimnisse werden nicht an den Browser zurückgegeben.
+Die **Settings** sind in vier Bereiche aufgeteilt.
+
+| Bereich | Was du hier einstellst |
+| --- | --- |
+| **Verbindungen** | Radarr, Sonarr, qBittorrent und Qui. Klappe einen Dienst auf, um Adressen und Zugangsdaten zu ändern. „Eingerichtet“ beschreibt die gespeicherten Angaben. Mit **Verbindungen testen** prüfst du die Erreichbarkeit. |
+| **Ordner & Rechte** | Gemeinsamer Datenordner, Film-, Serien- und Torrentpfade sowie Schreibzugriff für Hardlinks und Importe. |
+| **SeedVault** | Quellkategorien, Zielkategorien und Vorlagen. Übernimm Änderungen mit **SeedVault speichern**. |
+| **Darstellung** | Farbschema und Anzeigeoptionen. Änderungen gelten sofort im aktuellen Browser. |
+
+**Speichern** übernimmt Verbindungen und Ordner gemeinsam ohne Neustart. **Verbindungen testen** und **Qui prüfen & Instanzen laden** verwenden den Entwurf, ohne ihn zu speichern. Leere Passwort- und API-Key-Felder behalten gespeicherte Werte. Zum Entfernen gibt es einen eigenen Löschschalter. Gespeicherte Zugangsschlüssel und Passwörter werden nicht an den Browser zurückgegeben.
 
 Bestehende Umgebungsvariablen bleiben beim Upgrade erhalten und dienen als Ausgangswerte. **Nach dem Speichern in Settings haben die gespeicherten Werte Vorrang.** Während eines laufenden Scans, einer Reparatur oder eines Imports sind Änderungen gesperrt. Änderungen an Verbindungen, Zugangsdaten oder Datenpfaden verwerfen die bisherige Auswertung und offene Pläne, damit Nachweise verschiedener Quellen nicht vermischt werden. Danach einen neuen Scan starten. Der Verlauf und Wiederherstellungsjournale bleiben erhalten.
 

@@ -11,7 +11,8 @@ import time
 from .clients import ClientError
 from .history import record_history, worker_event
 from .repair_fs import execute_repair, recover_repairs
-from .repair_plan import prepare_repair
+from .repair_plan import prepare_repair, series_copies
+from .series_scope import series_scope_title, validate_series_scope
 from .tracker_groups import project_snapshot
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,8 @@ class RepairManager:
                             title=raw.get('movie_title', ''), torrent_name=raw.get('torrent_name', ''),
                             created_at=raw['created_at'], expires_at=raw['expires_at'],
                             warnings=deepcopy(raw.get('warnings', [])), files=[])
+                if 'series_scope' in raw:
+                    plan['series_scope'] = dict(raw['series_scope'])
                 for item in raw['files']:
                     action = ('already_linked' if item.get('already_linked') else
                               'replace' if item.get('target_signature') else 'link')
@@ -88,17 +91,19 @@ class RepairManager:
             return dict(plan=plan, result=deepcopy(self._result), error=self._error,
                         blocked=self._blocked, recovery_warnings=list(self._recovery_warnings))
 
-    def _begin(self, kind, movie_id, title, library, worker, *args):
+    def _begin(self, kind, movie_id, title, library, worker, *args, series_scope=None):
         self.scans.cancel.clear()
         self.scans.state = dict(running=True, phase=kind, kind=kind, current=0, total=0,
                                 detail='Hardlink-Reparatur wird vorbereitet.', error=None,
                                 cancel_requested=False, cancellable=True, bytes_done=0, bytes_total=0,
                                 movie_id=movie_id, movie_title=title, library=library)
+        if series_scope:
+            self.scans.state['series_scope'] = dict(series_scope)
         self.scans.thread = threading.Thread(target=self._run, args=(worker, *args), daemon=True,
                                              name='linkcheck-repair')
         self.scans.thread.start()
 
-    def start_plan(self, movie_id, tracker_id, library='radarr'):
+    def start_plan(self, movie_id, tracker_id, library='radarr', *, series_scope=None):
         with self.scans.lock:
             self._check_enabled()
             if self.scans.state['running']:
@@ -107,15 +112,26 @@ class RepairManager:
                 raise ClientError('Ungültige Bibliothek.')
             trackers = self.store.list_trackers()
             tracker = next((row for row in trackers if row['id'] == tracker_id and not row['ignored']), None)
-            snapshot = project_snapshot(self.store.snapshot(library), trackers)
-            movie = next((row for row in (snapshot or {}).get('movies', []) if row.get('id') == movie_id), None)
-            if tracker is None or movie is None:
-                raise KeyError('Mediendatei oder Tracker fehlt in der Auswertung.')
-            status = (movie.get('statuses') or {}).get(tracker_id, {}).get('status')
-            if status not in {'copy', 'linked', 'shared'}:
-                raise ClientError('Zuerst den SHA-Scan für diese Datei abschließen.')
+            if tracker is None:
+                raise KeyError('Tracker fehlt in der Auswertung.')
+            if series_scope is not None:
+                if library != 'sonarr' or movie_id is not None:
+                    raise ClientError('Genau eine Serie oder Staffel in Sonarr auswählen.')
+                series_scope = validate_series_scope(series_scope)
+                copies = series_copies(self.store.snapshot(library), tracker, series_scope)
+                title = series_scope_title(copies[0], series_scope)
+            else:
+                snapshot = project_snapshot(self.store.snapshot(library), [tracker])
+                movie = next((row for row in (snapshot or {}).get('movies', []) if row.get('id') == movie_id), None)
+                if movie is None:
+                    raise KeyError('Mediendatei fehlt in der Auswertung.')
+                status = (movie.get('statuses') or {}).get(tracker_id, {}).get('status')
+                if status not in {'copy', 'linked', 'shared'}:
+                    raise ClientError('Zuerst den SHA-Scan für diese Datei abschließen.')
+                title = movie.get('title')
             self._plan = self._result = self._error = None
-            self._begin('repair_plan', movie_id, movie.get('title'), library, self._prepare, movie_id, tracker_id, library)
+            self._begin('repair_plan', movie_id, title, library, self._prepare, movie_id, tracker_id,
+                        library, series_scope, series_scope=series_scope)
             return True
 
     def start_apply(self, plan_id):
@@ -130,7 +146,8 @@ class RepairManager:
                 raise ClientError('Reparaturplan nicht gefunden. Bitte erneut prüfen.')
             plan = self._plan
             self._plan = self._result = self._error = None
-            self._begin('repair_apply', plan['movie_id'], plan.get('movie_title'), plan['library'], self._apply, plan)
+            self._begin('repair_apply', plan['movie_id'], plan.get('movie_title'), plan['library'], self._apply,
+                        plan, series_scope=plan.get('series_scope'))
             return True
 
     def _progress(self, data):
@@ -139,9 +156,12 @@ class RepairManager:
             update['cancellable'] = False
         self.scans.progress(update)
 
-    def _prepare(self, movie_id, tracker_id, library):
-        plan = prepare_repair(self.config, self.store, movie_id, tracker_id,
-                              self._progress, self.scans.cancel, library)
+    def _live_plan(self, movie_id, tracker_id, library, scope):
+        return prepare_repair(self.config, self.store, movie_id, tracker_id,
+                              self._progress, self.scans.cancel, library, **(dict(series_scope=scope) if scope else {}))
+
+    def _prepare(self, movie_id, tracker_id, library, scope):
+        plan = self._live_plan(movie_id, tracker_id, library, scope)
         with self.scans.lock:
             if self.scans.cancel.is_set():
                 return False
@@ -155,8 +175,7 @@ class RepairManager:
             return True
 
     def _apply(self, plan):
-        fresh = prepare_repair(self.config, self.store, plan['movie_id'], plan['tracker_id'],
-                               self._progress, self.scans.cancel, plan['library'])
+        fresh = self._live_plan(plan['movie_id'], plan['tracker_id'], plan['library'], plan.get('series_scope'))
         keys = ('source', 'target', 'kind', 'source_signature', 'target_signature', 'sha256', 'already_linked')
         def file_claims(value):
             return sorted(tuple(item.get(key) for key in keys) for item in value.get('files', []))
@@ -164,12 +183,17 @@ class RepairManager:
             fields = ('target', 'kind', 'target_signature', 'sha256', 'replacement_target')
             return sorted(tuple(item.get(key) for key in fields) for item in value.get('remove_files', []))
         if (fresh.get('library', 'radarr') != plan['library']
+                or fresh.get('series_scope') != plan.get('series_scope')
+                or fresh.get('tracker_hosts') != plan.get('tracker_hosts')
+                or fresh.get('episodes') != plan.get('episodes')
                 or fresh.get('episode_claim') != plan.get('episode_claim')
                 or fresh.get('torrent_hash') != plan.get('torrent_hash')
                 or sorted(fresh.get('source_domains', [])) != sorted(plan.get('source_domains', []))
                 or file_claims(fresh) != file_claims(plan)
                 or removal_claims(fresh) != removal_claims(plan)):
             raise ClientError('Dateien oder Torrent-Zuordnung haben sich seit der Vorschau geändert. Bitte erneut prüfen.')
+        if 'series_scope' in plan:
+            return self._apply_series(plan)
         result = execute_repair(self.config, plan, self._progress, self.scans.cancel)
         if result.get('cancelled'):
             return False
@@ -183,7 +207,7 @@ class RepairManager:
         if public['removed_count']:
             public['message'] += ' Alte NFO-Dateien wurden nach Prüfung der neuen Hardlinks entfernt.'
         try:
-            self._update_movie(plan)
+            self._update_movies([plan])
         except Exception as error:
             logger.error('Repair snapshot refresh failed (%s)', type(error).__name__)
             public['message'] = 'Hardlinks hergestellt und geprüft. Bitte einen normalen Scan zum Aktualisieren der Anzeige starten.'
@@ -191,27 +215,67 @@ class RepairManager:
             self._result = public
         return True
 
-    def _update_movie(self, plan):
+    def _apply_series(self, plan):
+        """One reviewed selection, one recoverable transaction per episode file."""
+        completed = []
+        total = len(plan['episodes'])
+
+        def progress(data):
+            self._progress(dict(data, current=len(completed), total=total))
+
+        try:
+            for entry in plan['episodes']:
+                if self.scans.cancel.is_set():
+                    return False
+                result = execute_repair(self.config, entry, progress, self.scans.cancel)
+                if result.get('cancelled'):
+                    return False
+                if result.get('verified') is not True or result.get('linked_count') != 1:
+                    raise ClientError('Die Hardlink-Reparatur konnte nicht bestätigt werden.')
+                completed.append(entry)
+            return True
+        finally:
+            if completed:
+                count = len(completed)
+                message = f'{count} von {total} Videodateien verknüpft und geprüft.'
+                try:
+                    self._update_movies(completed)
+                except Exception as error:
+                    logger.error('Series repair snapshot refresh failed (%s)', type(error).__name__)
+                    message += ' Bitte einen normalen Scan zum Aktualisieren der Anzeige starten.'
+                with self.scans.lock:
+                    self._result = dict(movie_id=None, library='sonarr', series_scope=plan['series_scope'],
+                                        title=plan['movie_title'], message=message, linked_count=count,
+                                        already_linked_count=0, removed_count=0, verified=count == total)
+                    self.scans.state.update(current=count, total=total)
+
+    def _update_movies(self, plans):
+        library = plans[0]['library']
+        with self.store.lock:
+            snapshot = self.store.snapshot(library)
+            movies = {row['id']: row for row in snapshot['movies']}
+            for plan in plans:
+                self._mark_linked(movies[plan['movie_id']], plan)
+            self.store.set_snapshot(snapshot, library)
+
+    @staticmethod
+    def _mark_linked(movie, plan):
         # The engine verified each source/target inode. Only source torrent's
         # observed raw tracker hosts receive a positive; all other evidence stays.
-        with self.store.lock:
-            snapshot = self.store.snapshot(plan['library'])
-            movie = next(row for row in snapshot['movies'] if row.get('id') == plan['movie_id'])
-            video = next(row for row in plan['files'] if row['kind'] == 'video')
-            if movie.get('path') != video['target']:
-                raise ValueError('Snapshot path changed')
-            if not video.get('already_linked'):
-                for domain, status in movie.get('statuses', {}).items():
-                    if domain not in plan.get('source_domains', []) and status.get('status') in {'linked', 'shared'}:
-                        movie['statuses'][domain] = dict(status='unknown',
-                            reason='Datei nach Reparatur ersetzt. Verbindung mit einem normalen Scan erneut prüfen.',
-                            torrent_names=status.get('torrent_names', []))
-            for domain in plan.get('source_domains', []):
-                movie.setdefault('statuses', {})[domain] = dict(
-                    status='linked', reason='Hardlink zur Torrent-Datei nach Reparatur bestätigt.',
-                    torrent_names=[plan.get('torrent_name') or 'Torrent'])
-            movie['repaired_at'] = datetime.now(timezone.utc).isoformat()
-            self.store.set_snapshot(snapshot, plan['library'])
+        video = next(row for row in plan['files'] if row['kind'] == 'video')
+        if movie.get('path') != video['target']:
+            raise ValueError('Snapshot path changed')
+        if not video.get('already_linked'):
+            for domain, status in movie.get('statuses', {}).items():
+                if domain not in plan.get('source_domains', []) and status.get('status') in {'linked', 'shared'}:
+                    movie['statuses'][domain] = dict(status='unknown',
+                        reason='Datei nach Reparatur ersetzt. Verbindung mit einem normalen Scan erneut prüfen.',
+                        torrent_names=status.get('torrent_names', []))
+        for domain in plan.get('source_domains', []):
+            movie.setdefault('statuses', {})[domain] = dict(
+                status='linked', reason='Hardlink zur Torrent-Datei nach Reparatur bestätigt.',
+                torrent_names=[plan.get('torrent_name') or 'Torrent'])
+        movie['repaired_at'] = datetime.now(timezone.utc).isoformat()
 
     def _run(self, worker, *args):
         started = time.monotonic()
@@ -229,13 +293,13 @@ class RepairManager:
                     self.scans.progress(dict(phase='complete', detail='Reparaturplan bereit.' if self._plan else 'Hardlink-Reparatur abgeschlossen.'))
                 else:
                     status = 'cancelled'
-                    self.scans.progress(dict(phase='cancelled', detail='Abgebrochen. Keine Reparatur übernommen.'))
+                    self._cancelled()
         except Exception as error:
             with self.scans.lock:
                 if (self.scans.cancel.is_set() and self.scans.state.get('cancellable', True)
                         and not getattr(error, 'blocked', False)):
                     status = 'cancelled'
-                    self.scans.progress(dict(phase='cancelled', detail='Abgebrochen. Keine Reparatur übernommen.'))
+                    self._cancelled()
                 else:
                     self._error = str(error) if isinstance(error, ClientError) else 'Hardlink-Reparatur fehlgeschlagen. Zugriffsrechte und Pfade prüfen.'
                     if getattr(error, 'blocked', False):
@@ -251,3 +315,7 @@ class RepairManager:
                 event['details']['blocked'] = self._blocked
                 record_history(self.store, event, self.config)
                 self.scans.state['running'] = False
+
+    def _cancelled(self):
+        detail = self._result['message'] if self._result else 'Keine Reparatur übernommen.'
+        self.scans.progress(dict(phase='cancelled', detail='Abgebrochen. ' + detail))

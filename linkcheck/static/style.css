@@ -118,6 +118,9 @@ select{font:inherit;color:var(--text)}select:focus-visible{outline:2px solid var
 .history-toolbar { flex-wrap: wrap }
 .settings-torrent { grid-column: 1/-1 }
 .settings-path-grid { grid-template-columns: repeat(2,minmax(0,1fr)) }
+.repair-episode summary { cursor: pointer; overflow-wrap: anywhere; font-size: 13px; font-weight: 600 }
+.repair-episode summary:hover, .repair-episode[open] summary { color: var(--cyan) }
+.repair-episode .repair-file-heading { margin-top: 10px }
 .series-controls { align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 16px }
 .series-controls .search { flex: 1 1 165px; min-width: 0 }
 #series-cover-size { display: block; width: 100%; min-width: 0; height: 24px; padding: 0; margin: 0; accent-color: var(--cyan); cursor: pointer }
@@ -137,10 +140,11 @@ select{font:inherit;color:var(--text)}select:focus-visible{outline:2px solid var
 .series-scope-row { border-block: 1px solid var(--line); background: color-mix(in srgb, var(--panel-raised) 40%, transparent) }
 .series-seasons { flex: 1 1 225px }
 .scope-count { color: var(--muted); font-size: 12px }
-.scope-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0 }
-[data-scope=series] .scope-buttons { grid-template-columns: repeat(4, minmax(0, auto)) }
+.scope-buttons { display: grid; grid-template-columns: repeat(5, minmax(0, auto)); gap: 6px; min-width: 0 }
+[data-scope=series] .scope-buttons { grid-template-columns: repeat(7, minmax(0, auto)) }
 .movie-nfo-button { width: 100%; margin-top: 9px; white-space: normal }
-.scope-buttons .button { min-width: 0; white-space: normal; text-align: center; justify-content: center }
+.scope-buttons .button { min-width: 0; padding-inline: 10px; white-space: normal; text-align: center; justify-content: center }
+.scope-buttons [data-scope-action=repair]:not(:disabled) { color: var(--green); border-color: color-mix(in srgb, currentColor 42%, var(--line)); background: color-mix(in srgb, currentColor 8%, var(--panel)) }
 .scope-buttons [data-scope-action=search] { color: var(--cyan); border-color: color-mix(in srgb, var(--cyan) 42%, var(--line)); background: color-mix(in srgb, var(--cyan) 8%, var(--panel)) }
 .scope-buttons [data-scope-action=search]:hover:not(:disabled) { border-color: var(--cyan) }
 .series-title { gap: 14px }
@@ -184,6 +188,8 @@ select{font:inherit;color:var(--text)}select:focus-visible{outline:2px solid var
 #nfo-hint { margin-top: 10px }
 @media (max-width: 1000px) {
   .episode-file { flex-direction: column; align-items: flex-start; gap: 0 }
+  [data-scope=series] { width: 100% }
+  [data-scope=series] .scope-buttons { width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)) }
 }
 @media (max-width: 760px) {
   .series-controls .search, .classic-main .series-controls .cover-size-control { flex-basis: auto; width: 100% }
@@ -191,7 +197,7 @@ select{font:inherit;color:var(--text)}select:focus-visible{outline:2px solid var
   .series-controls { gap: 8px }
   .series-head, .series-scope-row, .series-sub { padding-inline: 12px }
   .series-scope, .scope-buttons { width: 100% }
-  [data-scope=series] .scope-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  [data-scope] .scope-buttons { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .series-scope { gap: 6px }
   .scope-buttons .button { padding-inline: 6px }
   .series-title { gap: 4px 12px }

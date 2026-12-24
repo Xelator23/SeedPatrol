@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from .clients import _export_torrent
+from .clients import _CATEGORY_PREFERENCES, _category_preferences, _export_torrent
 from .config import optional_instance_id
 from .qui import QuiClient, QuiError, _path
 
@@ -162,6 +162,9 @@ class QuiTorrentClient(QuiClient):
                 if type(row[key]) is not int or not 0 <= row[key] <= (1 << 63) - 1:
                     raise QuiError('Qui: ungültige Torrent-Dateigröße.')
                 result[key] = row[key]
+        for key in ('num_complete', 'num_seeds'):
+            if type(row.get(key)) is int:
+                result[key] = row[key]
         if type(row.get('auto_tmm')) is bool:
             result['auto_tmm'] = row['auto_tmm']
         if row.get('tracker'):
@@ -257,6 +260,37 @@ class QuiTorrentClient(QuiClient):
                 result.append({'url': origin})
         return result
 
+    def _category_data(self):
+        values = self._read('categories')
+        if not isinstance(values, dict) or len(values) > 10000:
+            raise QuiError('Qui: Kategorien konnten nicht gelesen werden.')
+        return values
+
+    def categories(self):
+        return sorted(_string(name, 200) for name in self._category_data())
+
+    def _preference_values(self, keys):
+        values = {}
+        for field in _array(self._read('preferences'), 2000):
+            key = field.get('key')
+            if not isinstance(key, str):
+                raise QuiError('Qui: qBittorrent-Einstellungen konnten nicht sicher gelesen werden.')
+            if key in keys:
+                if key in values:
+                    raise QuiError('Qui: qBittorrent-Einstellungen sind nicht eindeutig.')
+                values[key] = field.get('value')
+        return values
+
+    def category_target(self, destination):
+        from .seedvault_paths import resolve_category_path
+
+        categories = self._category_data()
+        preferences = _category_preferences(self._preference_values(_CATEGORY_PREFERENCES), self.service)
+        return resolve_category_path(categories, preferences, destination)
+
+    def set_category(self, torrent_hash, category):
+        self._bulk('setCategory', torrent_hash, category=category)
+
     def import_options(self):
         categories, tags = self._read('categories'), self._read('tags')
         if (not isinstance(categories, dict) or len(categories) > 10000 or not isinstance(tags, list)
@@ -285,15 +319,7 @@ class QuiTorrentClient(QuiClient):
             raise QuiError('Qui: für den sicheren Import ist die qBittorrent-WebAPI ab 2.11 erforderlich.')
 
         required = {'incomplete_files_ext', 'autorun_enabled', 'autorun_on_torrent_added_enabled'}
-        preferences = {}
-        for field in _array(self._read('preferences'), 2000):
-            key = field.get('key')
-            if not isinstance(key, str):
-                raise QuiError('Qui: qBittorrent-Einstellungen konnten nicht sicher gelesen werden.')
-            if key in required:
-                if key in preferences:
-                    raise QuiError('Qui: qBittorrent-Einstellungen sind nicht eindeutig.')
-                preferences[key] = field.get('value')
+        preferences = self._preference_values(required)
         if preferences.get('incomplete_files_ext') is not False:
             raise QuiError('Qui: die Dateiendung für unvollständige Downloads muss in qBittorrent deaktiviert sein.')
         if any(preferences.get(key) is not False for key in required - {'incomplete_files_ext'}):
@@ -326,9 +352,12 @@ class QuiTorrentClient(QuiClient):
                 or value.get('failedFiles') or value.get('failedURLs')):
             raise QuiError('Qui: Torrent-Import wurde nicht eindeutig bestätigt. Zustand direkt in Qui prüfen.', uncertain=True)
 
-    def _bulk(self, action, torrent_hash):
+    def _bulk(self, action, torrent_hash, *, category=None):
+        payload = {'action': action, 'hashes': [_hash(torrent_hash)]}
+        if category is not None:
+            payload['category'] = category
         value, _ = self._json_request('POST', self.prefix + '/torrents/bulk-action',
-            payload={'action': action, 'hashes': [_hash(torrent_hash)]})
+            payload=payload)
         if value != {'message': 'Bulk action completed successfully'}:
             raise QuiError('Qui: Aktion wurde nicht eindeutig bestätigt. Zustand direkt in Qui prüfen.', uncertain=True)
 

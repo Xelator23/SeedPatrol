@@ -8,7 +8,7 @@ import stat
 import time
 
 from .clients import ClientError, RadarrClient
-from .series_scope import in_scope, validate_series_scope
+from .series_scope import in_scope, series_scope_title, validate_series_scope
 from .sonarr import SonarrClient
 from .repair_fs import _Directory
 from .repair_plan import _Planner, _SUBTITLE, _VIDEO, _sample, _sidecar_suffix
@@ -440,11 +440,6 @@ def _match_sources(paths, metadata, movie, library, expected_path, cancel):
                           length=item['length'], kind=kind, source_signature=candidate.signature,
                           sha256=''))
     return files, missing_files
-
-
-def series_scope_title(row, scope):
-    part = f"Staffel {scope['season']}" if 'season' in scope else 'Serie'
-    return f"{row.get('series_title') or 'Sonarr'} · {part}"
 
 
 def _matched_episodes(live, saved, files, scope):

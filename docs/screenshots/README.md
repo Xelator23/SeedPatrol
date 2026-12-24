@@ -4,8 +4,10 @@ Die PNG-Dateien zeigen Xelavie Link Check mit **Beispieldaten**. Die Aufnahmen d
 
 | Bild | Ansicht |
 | --- | --- |
+| [seedvault.png](seedvault.png) | SeedVault in Version 0.19.11 mit Beispielkategorie, Verfügbarkeitsstatus und Filtern für Filme und Staffelpacks |
 | [dashboard.png](dashboard.png) | Filmcover, Statusfilter, getrennte Bibliothekszähler und Cross-Seed-Button mit der aktuellen Trefferzahl |
 | [sonarr.png](sonarr.png) | Seriencover mit gemischten Auflösungen und geöffneter Staffel in Version 0.13.1 |
+| [sonarr-repair.png](sonarr-repair.png) | SHA-Scan und Hardlinks für die ganze Serie oder die ausgewählte Staffel in Version 0.17.0 |
 | [sonarr-auto.png](sonarr-auto.png) | Automatischer Import bestätigter Staffelpakete und fehlender Einzelfolgen in Version 0.16.0 |
 | [sonarr-nfo.png](sonarr-nfo.png) | Gezielte NFO-Prüfung für eine Serie in Version 0.15.0 |
 | [radarr-nfo-repair.png](radarr-nfo-repair.png) | Original-NFO aus dem Torrent im Radarr-Filmordner verlinken |

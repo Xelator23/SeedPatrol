@@ -14,3 +14,8 @@ def validate_series_scope(scope):
 def in_scope(row, scope):
     return row.get('series_id') == scope['series_id'] and (
         'season' not in scope or row.get('season') == scope['season'])
+
+
+def series_scope_title(row, scope):
+    part = f"Staffel {scope['season']}" if 'season' in scope else 'Serie'
+    return f"{row.get('series_title') or 'Sonarr'} · {part}"

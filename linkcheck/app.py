@@ -17,12 +17,14 @@ from .qui_manager import QuiManager
 from .qui_search_manager import QuiSearchManager
 from .settings import apply_settings, public_settings, proof_changed, settings_values, sonarr_proof_changed
 from .scanner import enrich_media_info
-from .series_scope import validate_series_scope
+from .series_scope import in_scope, series_scope_title, validate_series_scope
 from .repair_manager import RepairManager
+from .release_manager import register_releases
 from .nfo_manager import NfoManager
 from .torrent_import_manager import TorrentImportManager
 from .store import Store
 from .tracker_groups import project_snapshot
+from .seedvault_manager import register_seedvault
 
 logger = logging.getLogger(__name__)
 
@@ -48,12 +50,22 @@ class ScanManager:
                 update['detail'] = f"{self.state['movie_title']}: {update['detail']}"
             self.state.update(update)
 
-    def start(self, deep=False, movie_id=None, library='radarr'):
+    def start(self, deep=False, movie_id=None, library='radarr', series_scope=None):
         with self.lock:
             if self.state['running']:
                 return False
             movie_title = None
-            if movie_id is not None:
+            if series_scope is not None:
+                from .clients import ClientError
+                if library != 'sonarr' or movie_id is not None or deep is not True:
+                    raise ClientError('Für die Serien- oder Staffelprüfung Sonarr und SHA ohne Einzeldatei auswählen.')
+                series_scope = validate_series_scope(series_scope)
+                previous = self.store.snapshot(library)
+                first = next((row for row in (previous or {}).get('movies', []) if in_scope(row, series_scope)), None)
+                if first is None:
+                    raise KeyError(series_scope['series_id'])
+                movie_title = series_scope_title(first, series_scope)
+            elif movie_id is not None:
                 previous = self.store.snapshot(library)
                 movie = next((item for item in (previous or {}).get('movies', [])
                               if item.get('id') == movie_id), None)
@@ -66,35 +78,43 @@ class ScanManager:
                               error=None, cancel_requested=False, bytes_done=0, bytes_total=0,
                               movie_id=movie_id, movie_title=movie_title, kind='scan', cancellable=True)
             self.state['library'] = library
-            self.thread = threading.Thread(target=self._run, args=(deep, movie_id, library), daemon=True,
+            if series_scope is not None:
+                self.state['series_scope'] = dict(series_scope)
+            self.thread = threading.Thread(target=self._run, args=(deep, movie_id, library, series_scope), daemon=True,
                                            name='linkcheck-scan')
             self.thread.start()
             return True
 
     @staticmethod
-    def _merge_movie(previous, result, movie_id):
-        """Keep full-scan evidence and timestamps; replace only the requested movie."""
+    def _merge_partial(previous, result, movie_id, series_scope, title):
+        """Only merge a complete set of rows for the original selection."""
         from .clients import ClientError
         movies = result.get('movies')
         timestamp = result.get('scanned_at')
         if (result.get('partial') is not True or result.get('movie_id') != movie_id
-                or not isinstance(movies, list) or len(movies) != 1
-                or not isinstance(movies[0], dict) or movies[0].get('id') != movie_id
+                or result.get('series_scope') != series_scope
+                or series_scope is not None and result.get('library') != 'sonarr'
+                or not isinstance(movies, list) or not movies
+                or any(not isinstance(row, dict) or type(row.get('id')) is not int for row in movies)
                 or not isinstance(timestamp, str) or not timestamp.strip()):
-            raise ClientError('Die Einzelprüfung lieferte kein eindeutiges Filmergebnis. Die letzte Auswertung bleibt erhalten.')
-        matches = [index for index, item in enumerate((previous or {}).get('movies', []))
-                   if item.get('id') == movie_id]
-        if len(matches) != 1:
-            raise ClientError('Der Film ist in der gespeicherten Auswertung nicht mehr eindeutig vorhanden.')
+            raise ClientError('Die SHA-Prüfung lieferte kein eindeutiges Ergebnis. Die letzte Auswertung bleibt erhalten.')
+        matches = {i: row for i, row in enumerate((previous or {}).get('movies', []))
+                   if (in_scope(row, series_scope) if series_scope is not None else row.get('id') == movie_id)}
+        by_id = {row['id']: row for row in movies}
+        if (len(matches) != len(movies) or len(by_id) != len(movies)
+                or by_id.keys() != {row['id'] for row in matches.values()}):
+            raise ClientError('Die Auswahl ist in der gespeicherten Auswertung nicht mehr eindeutig vorhanden.')
         merged = deepcopy(previous)
-        updated = merged['movies'][matches[0]]
-        updated.update(deepcopy(movies[0]))
-        updated['sha_scanned_at'] = timestamp
-        # A successful single-movie scan cannot make a partial library complete.
+        for index, saved in matches.items():
+            row = by_id[saved['id']]
+            if series_scope is not None and any(row.get(k) != saved.get(k)
+                    for k in ('series_id', 'tvdb_id', 'season', 'episodes', 'path')):
+                raise ClientError('Die Folgenzuordnung hat sich geändert. Bitte Sonarr erneut scannen.')
+            merged['movies'][index].update(deepcopy(row), sha_scanned_at=timestamp)
+        # A successful targeted scan cannot make a partial library complete.
         if result.get('complete') is not True:
             merged['complete'] = False
         warnings = list(merged.get('warnings') or [])
-        title = updated.get('title') or f'Film {movie_id}'
         for warning in result.get('warnings') or []:
             if isinstance(warning, str) and warning.strip():
                 scoped = f'SHA-Prüfung {title}: {warning}'
@@ -104,7 +124,7 @@ class ScanManager:
             merged['warnings'] = warnings
         return merged
 
-    def _run(self, deep, movie_id=None, library='radarr'):
+    def _run(self, deep, movie_id=None, library='radarr', series_scope=None):
         from .clients import ClientError
         from .history import record_history
         started = time.monotonic()
@@ -115,6 +135,8 @@ class ScanManager:
                 options['library'] = library
             if movie_id is not None:
                 options['movie_id'] = movie_id
+            if series_scope is not None:
+                options['series_scope'] = dict(series_scope)
             snapshot = self.scanner(self.config, self.store, self.progress, self.cancel, **options)
             result = snapshot
             # Serialize cancellation with committing the result.
@@ -123,12 +145,13 @@ class ScanManager:
                     self.progress(dict(phase='cancelled', detail='Abgebrochen. Der vorherige Scan bleibt erhalten.'))
                 else:
                     with self.store.lock:
-                        if movie_id is not None:
-                            snapshot = self._merge_movie(self.store.snapshot(library), snapshot, movie_id)
+                        if movie_id is not None or series_scope is not None:
+                            snapshot = self._merge_partial(self.store.snapshot(library), snapshot, movie_id,
+                                                           series_scope, self.state['movie_title'])
                         elif snapshot.get('partial'):
                             raise ClientError('Unvollständiger Prüfumfang. Die letzte Auswertung bleibt erhalten.')
                         self.store.set_snapshot(snapshot, library)
-                    self.progress(dict(phase='complete', detail='SHA-Prüfung abgeschlossen' if movie_id is not None else 'Scan abgeschlossen'))
+                    self.progress(dict(phase='complete', detail='SHA-Prüfung abgeschlossen' if deep else 'Scan abgeschlossen'))
         except ClientError as error:
             with self.lock:
                 self.state.update(phase='error', error=str(error))
@@ -144,7 +167,8 @@ class ScanManager:
                 self.state['running'] = False
                 phase = self.state.get('phase')
                 status = 'success' if phase == 'complete' else 'cancelled' if phase == 'cancelled' else 'error'
-                details = dict(stage='scan', scope='movie' if movie_id is not None else 'library',
+                scope = 'series' if series_scope is not None else 'movie' if movie_id is not None else 'library'
+                details = dict(stage='scan', scope=scope,
                                deep=bool(deep), duration_seconds=round(time.monotonic() - started, 2))
                 if status == 'error':
                     details['error'] = self.state.get('error')
@@ -188,6 +212,8 @@ def create_app(config=None, store=None, scanner=None):
     nfo_repairs = NfoManager(manager, imports, to_library=True)
     qui = QuiManager(config, store, manager)
     qui_search = QuiSearchManager(config, store, manager, imports=imports)
+    vault = register_seedvault(app, manager, imports)
+    releases = register_releases(app, manager, imports)
     qui.resume()
     app.extensions.update(linkcheck_store=store, linkcheck_manager=manager, linkcheck_config=config,
                           linkcheck_repairs=repairs, linkcheck_imports=imports, linkcheck_qui=qui,
@@ -219,6 +245,8 @@ def create_app(config=None, store=None, scanner=None):
                     return jsonify(error='Eine .torrent-Datei als Formular hochladen.'), 415
             elif not request.is_json:
                 return jsonify(error='JSON-Anfrage erforderlich.'), 415
+            elif request.path in ('/api/seedvault/preview', '/api/releases/apply'):
+                request.max_content_length = 1024 * 1024
 
     @app.errorhandler(413)
     def too_large(error):
@@ -232,9 +260,11 @@ def create_app(config=None, store=None, scanner=None):
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; img-src 'self' data:; style-src 'self'; "
             "script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
-        if request.path.startswith('/api/') and not request.path.startswith('/api/posters/'):
-            response.headers['Cache-Control'] = 'no-store'
-        if request.path.startswith('/api/posters/') and response.status_code != 200:
+        cacheable_poster = (
+            request.path.startswith('/api/posters/') and response.status_code == 200
+            or request.endpoint == 'seedvault_poster' and response.status_code in (200, 304)
+        )
+        if request.path.startswith('/api/') and not cacheable_poster:
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -266,6 +296,7 @@ def create_app(config=None, store=None, scanner=None):
             public_config = config.public()
             scan_state, repair_state, import_state = manager.status(), repairs.public(), imports.public()
             nfo_state, nfo_repair_state = nfos.public(), nfo_repairs.public()
+            release_state = releases.public()
         snapshot = project_snapshot(snapshot, trackers)
         if snapshot is not None:
             # Display-only enrichment of the copied snapshot: no rescans or writes.
@@ -275,7 +306,8 @@ def create_app(config=None, store=None, scanner=None):
         return jsonify(version=__version__, config=public_config, trackers=trackers,
                        sonarr_snapshot=project_snapshot(series, trackers), sonarr_summary=summary,
                        preferences=preferences, snapshot=snapshot, scan=scan_state, repair=repair_state,
-                       torrent_import=import_state, qui=qui.public(), nfo=nfo_state, nfo_repair=nfo_repair_state)
+                       torrent_import=import_state, qui=qui.public(), nfo=nfo_state, nfo_repair=nfo_repair_state,
+                       release=release_state)
 
     @app.get('/api/settings')
     def get_settings():
@@ -305,6 +337,8 @@ def create_app(config=None, store=None, scanner=None):
             config = updated
             store.configure_torrent_backend(updated)
             manager.config = updated
+            vault.reset()
+            releases.reset()
             repairs.reconfigure(updated)
             imports.reconfigure(updated)
             nfos.reset()
@@ -370,7 +404,7 @@ def create_app(config=None, store=None, scanner=None):
         if (set(request.args) - {'limit', 'offset', 'kind', 'library'} or library not in (None, 'radarr', 'sonarr')
                 or not limit.isascii() or not limit.isdigit() or len(limit) > 3 or not 1 <= int(limit) <= 200
                 or not offset.isascii() or not offset.isdigit() or len(offset) > 9
-                or kind is not None and kind not in {'scan', 'sha', 'repair', 'import', 'qui'}):
+                or kind is not None and kind not in {'scan', 'sha', 'repair', 'import', 'qui', 'seedvault', 'release'}):
             return jsonify(error='Ungültige History-Auswahl.'), 400
         return jsonify(store.list_history(limit=int(limit), offset=int(offset), kind=kind, library=library))
 
@@ -900,21 +934,28 @@ def create_app(config=None, store=None, scanner=None):
     def repair_plan():
         from .clients import ClientError
         data = request.get_json(silent=True)
-        if (not isinstance(data, dict) or set(data) - {'library'} != {'movie_id', 'tracker_id'}
+        scoped = isinstance(data, dict) and 'series_scope' in data
+        selector = 'series_scope' if scoped else 'movie_id'
+        if (not isinstance(data, dict) or set(data) - {'library'} != {selector, 'tracker_id'}
                 or data.get('library', 'radarr') not in ('radarr', 'sonarr')
-                or type(data.get('movie_id')) is not int or data['movie_id'] <= 0
+                or scoped and data.get('library') != 'sonarr'
+                or not scoped and (type(data.get('movie_id')) is not int or data['movie_id'] <= 0)
                 or not isinstance(data.get('tracker_id'), str) or not 1 <= len(data['tracker_id']) <= 253):
-            return jsonify(error='Film und Tracker für die Reparatur auswählen.'), 400
+            return jsonify(error='Eine Datei, Serie oder Staffel und einen Tracker für die Reparatur auswählen.'), 400
         library = data.get('library', 'radarr')
+        try:
+            options = dict(series_scope=validate_series_scope(data['series_scope'])) if scoped else {}
+        except ClientError as error:
+            return jsonify(error=str(error)), 400
         if not config.public()['sonarr_configured' if library == 'sonarr' else 'configured']:
             return jsonify(error='Konfiguration unvollständig. Einstellungen prüfen.'), 400
         try:
-            if not repairs.start_plan(data['movie_id'], data['tracker_id'], library=library):
+            if not repairs.start_plan(data.get('movie_id'), data['tracker_id'], library=library, **options):
                 return jsonify(error='Es läuft bereits ein Scan oder eine Reparatur.'), 409
         except PermissionError as error:
             return jsonify(error=str(error)), 403
         except KeyError:
-            return jsonify(error='Film oder Tracker nicht in der Auswertung gefunden.'), 404
+            return jsonify(error='Auswahl oder Tracker nicht in der Auswertung gefunden.'), 404
         except ClientError as error:
             return jsonify(error=str(error)), 409
         return jsonify(started=True), 202
@@ -937,8 +978,9 @@ def create_app(config=None, store=None, scanner=None):
 
     @app.post('/api/scan')
     def start_scan():
+        from .clients import ClientError
         data = request.get_json(silent=True)
-        if (not isinstance(data, dict) or set(data) - {'deep', 'movie_id', 'library'}
+        if (not isinstance(data, dict) or set(data) - {'deep', 'movie_id', 'library', 'series_scope'}
                 or data.get('library', 'radarr') not in ('radarr', 'sonarr')):
             return jsonify(error='Ungültige Scan-Einstellungen.'), 400
         if not isinstance(data.get('deep', False), bool):
@@ -947,12 +989,19 @@ def create_app(config=None, store=None, scanner=None):
         if 'movie_id' in data and (type(movie_id) is not int or movie_id <= 0 or data.get('deep') is not True):
             return jsonify(error='Eine Einzelprüfung benötigt deep=true und eine positive ganzzahlige movie_id.'), 400
         library = data.get('library', 'radarr')
+        if 'series_scope' in data and data['series_scope'] is None:
+            return jsonify(error='Eine Sonarr-Serie oder Staffel auswählen.'), 400
         if not config.public()['sonarr_configured' if library == 'sonarr' else 'configured']:
             return jsonify(error='Konfiguration unvollständig. Einstellungen prüfen.'), 400
         try:
-            if not manager.start(data.get('deep', False), movie_id=movie_id, library=library):
+            if not manager.start(data.get('deep', False), movie_id=movie_id, library=library,
+                                 series_scope=data.get('series_scope')):
                 return jsonify(error='Es läuft bereits ein Scan.'), 409
+        except ClientError as error:
+            return jsonify(error=str(error)), 400
         except KeyError:
+            if library == 'sonarr':
+                return jsonify(error='Keine Episodendateien in der Auswahl gefunden. Zuerst Sonarr normal scannen.'), 404
             return jsonify(error='Film nicht in der gespeicherten Auswertung gefunden. Zuerst normal scannen.'), 404
         return jsonify(started=True), 202
 

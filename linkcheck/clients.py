@@ -11,6 +11,18 @@ class ClientError(RuntimeError):
     """An upstream error safe to display in the dashboard."""
 
 
+_CATEGORY_PREFERENCES = ("torrent_changed_tmm_enabled", "save_path", "use_subcategories")
+
+
+def _category_preferences(values, service):
+    """Keep only the path and management settings needed by SeedVault."""
+    if (not isinstance(values, dict) or type(values.get("torrent_changed_tmm_enabled")) is not bool
+            or "save_path" in values and not isinstance(values["save_path"], str)
+            or "use_subcategories" in values and type(values["use_subcategories"]) is not bool):
+        raise ClientError(f"{service}: Einstellungen für den Kategoriewechsel fehlen oder sind ungültig.")
+    return {key: values[key] for key in _CATEGORY_PREFERENCES if key in values}
+
+
 def _export_torrent(client, route, *, params=None, error=ClientError):
     """Fetch raw metainfo without relaying the upstream filename, URL or error body."""
     from .torrent_meta import MAX_TORRENT_BYTES
@@ -165,6 +177,26 @@ class QbitClient(_Client):
         except ValueError:
             raise ClientError("qBittorrent: ungültige API-Antwort.") from None
 
+    def _category_data(self):
+        values = self._json("api/v2/torrents/categories")
+        if not isinstance(values, dict) or not all(isinstance(name, str) and name for name in values):
+            raise ClientError("qBittorrent: Kategorien konnten nicht gelesen werden.")
+        return values
+
+    def categories(self):
+        return sorted(self._category_data())
+
+    def category_target(self, destination):
+        from .seedvault_paths import resolve_category_path
+
+        categories = self._category_data()
+        preferences = _category_preferences(self._json("api/v2/app/preferences"), self.service)
+        return resolve_category_path(categories, preferences, destination)
+
+    def set_category(self, torrent_hash, category):
+        self._request("POST", "api/v2/torrents/setCategory",
+                      data={"hashes": self._existing_hash(torrent_hash), "category": category})
+
     def import_options(self):
         categories = self._json("api/v2/torrents/categories")
         tags = self._json("api/v2/torrents/tags")
@@ -198,8 +230,15 @@ class QbitClient(_Client):
             raise ClientError("qBittorrent: ungültiger Torrent-Hash.")
         return torrent_hash
 
+    @staticmethod
+    def _existing_hash(torrent_hash):
+        # Existing v2 torrents can be inspected and recategorized independently of v1 imports.
+        if not isinstance(torrent_hash, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", torrent_hash):
+            raise ClientError("qBittorrent: ungültiger Torrent-Hash.")
+        return torrent_hash
+
     def torrent_by_hash(self, torrent_hash):
-        torrent_hash = self._import_hash(torrent_hash)
+        torrent_hash = self._existing_hash(torrent_hash)
         rows = self._list("api/v2/torrents/info", params={"hashes": torrent_hash})
         if not rows:
             return None

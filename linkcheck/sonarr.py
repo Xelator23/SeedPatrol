@@ -102,20 +102,25 @@ class SonarrClient(_Client):
             raise ClientError('Sonarr: Seriencover ist leer oder zu groß.')
         return response.content, mime
 
-    def _episodes(self, series):
+    def _episodes(self, series, *, season=None):
         series_id = _integer(series.get('id'))
         folder = _path(series.get('path'))
         if not folder or not folder.is_absolute() or folder == self.root or not folder.is_relative_to(self.root):
             folder = None
-        episodes = self._list('api/v3/episode', params={'seriesId': series_id, 'includeEpisodeFile': 'true'})
+        params = {'seriesId': series_id, 'includeEpisodeFile': 'true'}
+        if season is not None:
+            params['seasonNumber'] = _integer(season, 0)
+        episodes = self._list('api/v3/episode', params=params)
         groups, missing, seen = {}, [], set()
         for row in episodes:
+            if season is not None and row.get('seasonNumber') != season:
+                continue
             episode_id = _integer(row.get('id'))
             if episode_id in seen or _integer(row.get('seriesId')) != series_id:
                 raise ClientError('Sonarr: Episode doppelt oder einer anderen Serie zugeordnet.')
             seen.add(episode_id)
-            season, number = _integer(row.get('seasonNumber'), 0), _integer(row.get('episodeNumber'), 0)
-            member = dict(id=episode_id, number=number, season=season, title=_text(row.get('title'), f'Folge {number}'))
+            season_number, number = _integer(row.get('seasonNumber'), 0), _integer(row.get('episodeNumber'), 0)
+            member = dict(id=episode_id, number=number, season=season_number, title=_text(row.get('title'), f'Folge {number}'))
             file = row.get('episodeFile')
             if file is None:
                 file = {}
@@ -133,12 +138,12 @@ class SonarrClient(_Client):
             data = _file_data(file, file_id, folder)
             if file_id in groups:
                 group = groups[file_id]
-                if group['movieFile'] != data or group['season'] != season:
+                if group['movieFile'] != data or group['season'] != season_number:
                     raise ClientError('Sonarr: widersprüchliche Angaben zu einer gemeinsamen Episodendatei.')
                 group['episodes'].append(member)
             else:
                 groups[file_id] = dict(id=file_id, movieFile=data, hasFile=True,
-                                       season=season, episodes=[member])
+                                       season=season_number, episodes=[member])
 
         title = _text(series.get('title'), f'Serie {series_id}')
         year, tvdb = series.get('year'), series.get('tvdbId')

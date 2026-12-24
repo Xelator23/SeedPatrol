@@ -27,8 +27,8 @@ function seriesCoverFormats(files, mediaLabels) {
 // a season or series, independent of filters and the first visible episode.
 function createSonarrBrowser({
   $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels,
-  safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch, isBusy,
-  search, scan, repair, openImport, canImport, openNfo, openNfoRepair, selectionChanged
+  safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch, isBusy, phaseLabel,
+  search, scan, repair, release, openImport, canImport, openNfo, openNfoRepair, selectionChanged
 }) {
 
   const grid = $('series-grid');
@@ -192,6 +192,10 @@ function createSonarrBrowser({
       });
       actions.append(toggle);
     }
+    if (canCheck(file)) {
+      operation('Release ersetzen', 'release', trigger =>
+        release({ id: file.id, title: file.series_title + ' · ' + code }, trigger), extra);
+    }
     const more = el('div', 'episode-extra');
     more.append(info, extra);
     row.append(details, actions, more);
@@ -212,6 +216,7 @@ function createSonarrBrowser({
     const label = series ? 'Ganze Serie' : seasonName(seasonNumber);
     const title = info.series_title + ' · ' + label;
     const available = files.filter(canCheck);
+    const sources = trackers.filter(tracker => available.some(file => statusFor(file, tracker.id).status === 'copy'));
     const actions = el('div', 'series-scope');
     actions.setAttribute('role', 'group');
     actions.setAttribute('aria-label', title);
@@ -223,11 +228,15 @@ function createSonarrBrowser({
       const control = button(text, 'button secondary compact', callback);
       control.dataset.scopeAction = type;
       control.setAttribute('aria-label', text + ' · ' + title);
-      control.setAttribute('aria-haspopup', 'dialog');
+      if (type !== 'sha') control.setAttribute('aria-haspopup', 'dialog');
       control.disabled = true;
       if (!type.startsWith('nfo') && !available.length) control.dataset.empty = 'true';
+      if (type === 'repair' && !sources.length) control.dataset.noCopies = 'true';
       buttons.append(control);
     };
+    action('sha', 'SHA-Scan', () => scan(null, scope));
+    action('repair', 'Hardlinks erstellen', trigger => repair({ title, series_scope: scope }, sources, trigger));
+    action('release', 'Release ersetzen', trigger => release({ title, series_scope: scope }, trigger));
     action('search', 'Cross-Seed suchen', trigger => search(trigger, available.map(file => file.id), scope));
     action('import', '.torrent hinzufügen', trigger => openImport({ title, series_scope: scope }, trigger));
     if (series) {
@@ -278,7 +287,7 @@ function createSonarrBrowser({
       ? count(numberOfEpisodes(relevant), 'offene Folge', 'offene Folgen') + ' · ' + count(relevant.length, 'Datei', 'Dateien')
       : numberOfEpisodes(linked) + ' von ' + numberOfEpisodes(all) + ' verknüpft';
     controls.append(el('span', 'small muted', summary));
-    controls.append(el('span', 'small muted', 'Serie und Staffel umfassen alle Dateien. Die Suche prüft zuerst Staffelpacks, dann übrige Folgen.'));
+    controls.append(el('span', 'small muted', 'Der SHA-Scan umfasst alle Dateien der Serie oder Staffel. Hardlinks sind für bestätigte SHA-Kopien möglich.'));
     const toggle = el('label', 'episode-toggle');
     const check = el('input');
     check.type = 'checkbox';
@@ -303,9 +312,13 @@ function createSonarrBrowser({
     if (!activePanel) return;
     const notes = new Set();
     const busy = isBusy(), searchEnabled = canSearch(), importEnabled = canImport(null);
+    const job = data?.scan;
+    const busyHint = job?.running && job.library === 'sonarr' && job.series_scope
+      ? [job.movie_title, job.cancel_requested ? 'Abbruch läuft …' : phaseLabel(job.phase),
+         job.total > 0 && (job.current || 0) + ' / ' + job.total].filter(Boolean).join(' · ')
+      : 'Ein anderer Vorgang läuft.';
     let searchHint = '', importHint = '';
-    if (busy) searchHint = importHint = 'Ein anderer Vorgang läuft.';
-    else {
+    if (!busy) {
       if (!searchEnabled) searchHint = data?.config?.qui_configured || data?.qui?.configured
         ? 'Die Cross-Seed-Suche ist gerade belegt.' : 'Für Cross-Seeds Qui und die Instanz in Settings einrichten.';
       if (!importEnabled) importHint = data?.config?.repair_enabled
@@ -318,10 +331,19 @@ function createSonarrBrowser({
         node.title = node.dataset.scopeAction === 'nfo' ? 'Sonarr → qBittorrent' : 'qBittorrent → Sonarr';
         return;
       }
-      const reason = node.dataset.scopeAction === 'search' ? searchHint : importHint;
-      node.disabled = !!node.dataset.empty || !!reason;
-      node.title = node.dataset.empty ? 'Keine prüfbaren Dateien vorhanden.' : reason;
-      if (reason && !node.dataset.empty) notes.add(reason);
+      const type = node.dataset.scopeAction;
+      let reason = '';
+      if (node.dataset.empty) reason = 'Keine prüfbaren Dateien vorhanden.';
+      else if (busy) reason = busyHint;
+      else if (type === 'repair') {
+        if (node.dataset.noCopies) reason = 'Keine bestätigten SHA-Kopien für die ausgewählten Tracker. Bei ungeprüften Dateien zuerst den SHA-Scan starten.';
+        else if (!data.config.repair_enabled) reason = 'Schreibfunktionen in Settings aktivieren, um Hardlinks herzustellen.';
+        else if (data.repair?.blocked) reason = 'Reparatur gesperrt. Bitte Sicherung prüfen.';
+      } else if (type === 'search') reason = searchHint;
+      else if (type === 'import') reason = importHint;
+      node.disabled = !!reason;
+      node.title = reason;
+      if (reason && !node.dataset.empty && !node.dataset.noCopies) notes.add(reason);
     });
     activePanel.querySelectorAll('[data-episode-action]').forEach(node => {
       const type = node.dataset.episodeAction;

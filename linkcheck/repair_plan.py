@@ -1,5 +1,6 @@
 """Read-only, live-verified plans for replacing copies with hardlinks."""
 
+from collections import defaultdict
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -8,6 +9,8 @@ import stat
 from .clients import ClientError, create_torrent_client as QbitClient, RadarrClient
 from .config import validate_series_root
 from .sonarr import SonarrClient
+from .series_scope import in_scope, series_scope_title, validate_series_scope
+from .tracker_groups import project_snapshot
 from .scanner import (_Cancelled, _FileError, _check_cancel, _complete, _domain,
                       _has_movie_file, _hash_file, _inspect, _number, _path_key,
                       _radarr_file, _torrent_path, _under)
@@ -153,13 +156,187 @@ class _Planner:
                 raise ClientError(f'Zielkonflikt: {target.path.name} besitzt bereits andere Hardlinks.')
 
 
-def prepare_repair(config, store, movie_id, tracker_id, progress, cancel, library='radarr'):
-    """Verify one video. Only Radarr's single-movie folder permits sidecar repair."""
+def series_copies(snapshot, tracker, scope):
+    """Select SHA-confirmed files, using the same logical tracker as the UI."""
+    rows = [row for row in (snapshot or {}).get('movies', []) if in_scope(row, scope)]
+    if not rows:
+        raise KeyError('Serie oder Staffel fehlt in der Auswertung.')
+    projected = project_snapshot(dict(movies=rows), [tracker])
+    copies = [row for row in projected['movies']
+              if row['statuses'][tracker['id']]['status'] == 'copy']
+    if not copies:
+        raise ClientError('Keine SHA-bestätigten Kopien für diesen Tracker. Zuerst einen SHA-Scan starten.')
+    ids = {row.get('id') for row in copies}
+    if (any(type(i) is not int or i <= 0 for i in ids) or len(ids) != len(copies)
+            or sum(row.get('id') in ids for row in snapshot['movies']) != len(ids)):
+        raise ClientError('Die Episodendateien sind nicht eindeutig. Bitte Sonarr erneut scannen.')
+    return copies
+
+
+def _live_target(planner, old, rows, series):
+    movie_id = old['id']
+    if not isinstance(old.get('path'), str) or not old['path']:
+        raise ClientError('Datei fehlt in der gespeicherten Auswertung. Zuerst normal scannen.')
+    matches = [item for item in rows if item.get('id') == movie_id]
+    if len(matches) != 1:
+        raise ClientError('Mediendatei wurde nicht eindeutig gefunden.')
+    movie = matches[0]
+    episode_claim = None
+    if series:
+        episode_claim = {key: movie.get(key) for key in ('series_id', 'tvdb_id', 'season', 'episodes')}
+        if not episode_claim['episodes'] or any(old.get(key) != value for key, value in episode_claim.items()):
+            raise ClientError('Die Episodenzuordnung hat sich geändert. Bitte Sonarr erneut scannen.')
+    movie_file, path = _radarr_file(movie)
+    if not path or not _has_movie_file(movie, movie_file):
+        raise ClientError('Sonarr meldet keine aktuelle Episodendatei.' if series else 'Radarr meldet keine aktuelle Filmdatei.')
+    if _path_key(path) != _path_key(old['path']):
+        raise ClientError('Der Dateipfad hat sich geändert. Zuerst normal scannen.')
+    if series and (Path(path).suffix.casefold() not in _VIDEO or
+                   sum(_path_key(_radarr_file(row)[1]) == _path_key(path) for row in rows) != 1):
+        raise ClientError('Sonarr meldet keinen eindeutigen Videopfad für diese Folge.')
+    target = planner.inspect(path)
+    if target.st.st_size <= 0:
+        raise ClientError('Die Videodatei ist leer.')
+    return movie, episode_claim, target
+
+
+def _sources(qbit, hosts, cancel, failures, names=None):
+    """Read each matching torrent once, even for an entire series."""
+    for torrent in sorted(qbit.torrents(), key=lambda item: (str(item.get('hash', '')), str(item.get('name', '')))):
+        _check_cancel(cancel)
+        torrent_hash = torrent.get('hash')
+        if not torrent_hash:
+            continue
+        if names is not None and str(torrent.get('name') or 'Torrent').strip() not in names:
+            continue
+        try:
+            domains = sorted({host for item in qbit.trackers(torrent_hash) if (host := _domain(item.get('url')))})
+        except ClientError as error:
+            failures.append(str(error))
+            continue
+        if not hosts.intersection(domains):
+            continue
+        if torrent.get('state') not in _STABLE_STATES or not _complete(torrent, {'progress': 1}):
+            failures.append('Ein zugehöriger Torrent ist unvollständig, wird verschoben oder geprüft.')
+            continue
+        try:
+            items = qbit.files(torrent_hash)
+            named = [(item, PurePosixPath(str(item.get('name', '')).replace('\\', '/'))) for item in items]
+            videos = [name for _, name in named if name.suffix.casefold() in _VIDEO and not _sample(name)]
+            video_names = set(videos)
+            for item, name in named:
+                if name in video_names:
+                    yield torrent, domains, named, videos, item, name
+        except ClientError as error:
+            failures.append(str(error))
+
+
+def _plan_video(planner, old, rows, tracker_id, library, sources, failures):
+    series = library == 'sonarr'
+    movie, episode_claim, target = _live_target(planner, old, rows, series)
+    target_digest = planner.digest(target)
+    candidates = []
+    for torrent, domains, named, videos, item, name in sources(target.st.st_size) or ():
+        _check_cancel(planner.cancel)
+        if _number(item.get('size'), -1) != target.st.st_size:
+            continue
+        if not _complete(torrent, item):
+            failures.append('Eine zugehörige Videodatei ist nicht vollständig heruntergeladen.')
+            continue
+        try:
+            source = planner.inspect(_torrent_path(torrent.get('save_path', ''), item.get('name', '')), True)
+            if source.st.st_size != target.st.st_size or planner.digest(source) != target_digest:
+                continue
+            files = [planner.pair(source, target.path, 'video', target_digest)]
+            destinations = {_path_key(target.path)}
+            # A season directory may also contain series-wide NFOs and
+            # subtitles belonging to entirely different episodes.
+            for sidecar_item, sidecar_name in (() if series else named):
+                extension = sidecar_name.suffix.casefold()
+                if extension not in _SUBTITLE | {'.nfo'}:
+                    continue
+                suffix = _sidecar_suffix(sidecar_name, name, videos)
+                if suffix is None:
+                    continue
+                if not _complete(torrent, sidecar_item):
+                    raise ClientError(f'Begleitdatei ist nicht vollständig: {sidecar_name.name}')
+                sidecar_source = planner.inspect(_torrent_path(torrent.get('save_path', ''), sidecar_item.get('name', '')), True)
+                if sidecar_source.st.st_size != _number(sidecar_item.get('size'), -1):
+                    raise ClientError(f'Dateigröße der Begleitdatei hat sich geändert: {sidecar_name.name}')
+                destination = (target.path.parent / sidecar_name.name if extension == '.nfo' else
+                               target.path.with_name(target.path.stem + suffix + extension))
+                if _path_key(destination) in destinations:
+                    raise ClientError(f'Mehrere Begleitdateien würden dasselbe Ziel belegen: {destination.name}')
+                destinations.add(_path_key(destination))
+                pair = planner.pair(sidecar_source, destination, 'nfo' if extension == '.nfo' else 'subtitle')
+                files.append(pair)
+            files[1:] = sorted(files[1:], key=lambda entry: (entry['target'], entry['source']))
+            candidates.append(dict(movie_id=old['id'], tracker_id=tracker_id, library=library,
+                episode_claim=episode_claim,
+                movie_title=movie.get('title') or old.get('title') or f"Datei {old['id']}",
+                torrent_hash=str(torrent['hash']), torrent_name=str(torrent.get('name') or ''),
+                source_domains=domains, files=files, remove_files=[],
+                warnings=['Nur die Episodendatei wird verknüpft. NFOs und Untertitel im Serienordner bleiben unverändert.']
+                if series else []))
+        except (ClientError, _FileError, OSError) as error:
+            failures.append(str(error) if isinstance(error, (ClientError, _FileError)) else 'Datei nicht sicher erreichbar.')
+    if not candidates:
+        raise ClientError(failures[0] if failures else 'Keine vollständige, inhaltsgleiche Torrent-Datei für diesen Tracker gefunden.')
+    candidates.sort(key=lambda plan: (-len(plan['files']), not plan['files'][0]['already_linked'],
+                                      plan['torrent_hash'], plan['files'][0]['source']))
+    plan = candidates[0]
+    planner.validate(plan['files'])
+    return plan
+
+
+def _plan_scope(planner, rows, tracker, scope, copies, qbit, hosts):
+    # Names narrow the client inventory only. All candidates still need a live
+    # tracker match, complete download, safe paths and an identical SHA-256.
+    tracker_id = tracker['id']
+    lists = [row['statuses'][tracker_id].get('torrent_names') for row in copies]
+    names = {name.strip() for group in lists for name in group} if all(lists) else None
+    inventory = defaultdict(list)
+    failures = []
+    progress, cancel = planner.progress, planner.cancel
+    progress(dict(phase='repair_plan', current=0, total=len(copies), detail='Torrent-Dateien werden zugeordnet.'))
+    for entry in _sources(qbit, hosts, cancel, failures, names):
+        item = entry[-2]
+        inventory[_number(item.get('size'), -1)].append(entry)
+    plans = []
+    warnings = []
+    for index, old in enumerate(copies):
+        _check_cancel(cancel)
+        planner.progress = lambda data, i=index: progress(dict(data, current=i, total=len(copies)))
+        try:
+            plan = _plan_video(planner, old, rows, tracker_id, 'sonarr', inventory.get, [])
+            if plan['files'][0]['already_linked']:
+                raise ClientError('Hardlink bereits vorhanden.')
+            plans.append(plan)
+        except (ClientError, _FileError, OSError) as exc:
+            reason = str(exc) if isinstance(exc, (ClientError, _FileError)) else 'Datei nicht erreichbar.'
+            warnings.append(f"{old.get('title') or old['id']} übersprungen. {reason}")
+    if not plans:
+        raise ClientError(failures[0] if failures else warnings[0])
+    files = [plan['files'][0] for plan in plans]
+    planner.validate(files)
+    return dict(library='sonarr', movie_id=None, tracker_id=tracker_id, series_scope=scope,
+                movie_title=series_scope_title(copies[0], scope), files=files, warnings=warnings,
+                tracker_hosts=sorted(hosts), episodes=plans)
+
+
+def prepare_repair(config, store, movie_id, tracker_id, progress, cancel, library='radarr', *, series_scope=None):
+    """Verify one video or a set of independently journalled Sonarr files."""
     if library not in ('radarr', 'sonarr'):
         raise ClientError('Ungültige Bibliothek.')
     series = library == 'sonarr'
-    if type(movie_id) is not int or movie_id <= 0 or not isinstance(tracker_id, str) or not tracker_id:
-        raise ClientError('Gültige Datei-ID und einen Tracker auswählen.')
+    if series_scope is not None:
+        if not series or movie_id is not None:
+            raise ClientError('Genau eine Serie oder Staffel in Sonarr auswählen.')
+        series_scope = validate_series_scope(series_scope)
+    elif type(movie_id) is not int or movie_id <= 0:
+        raise ClientError('Gültige Datei-ID auswählen.')
+    if not isinstance(tracker_id, str) or not tracker_id:
+        raise ClientError('Gültigen Tracker auswählen.')
     radarr = qbit = None
     try:
         _check_cancel(cancel)
@@ -168,107 +345,28 @@ def prepare_repair(config, store, movie_id, tracker_id, progress, cancel, librar
             raise ClientError('Der ausgewählte Tracker ist nicht mehr verfügbar.')
         hosts = set(groups[0].get('hosts', [tracker_id]))
         previous = (store.snapshot('sonarr') if series else store.snapshot()) or {}
-        old = [item for item in previous.get('movies', []) if item.get('id') == movie_id]
-        if len(old) != 1 or not isinstance(old[0].get('path'), str) or not old[0]['path']:
-            raise ClientError('Datei fehlt in der gespeicherten Auswertung. Zuerst normal scannen.')
+        if series_scope:
+            copies = series_copies(previous, groups[0], series_scope)
+            series_id = series_scope['series_id']
+        else:
+            old = [item for item in previous.get('movies', []) if item.get('id') == movie_id]
+            if len(old) != 1 or not old[0].get('path'):
+                raise ClientError('Datei fehlt in der gespeicherten Auswertung. Zuerst normal scannen.')
+            series_id = old[0].get('series_id')
         planner = _Planner(config, store, progress, cancel, library)
         radarr = SonarrClient(config) if series else RadarrClient(config)
-        rows = radarr.series_files(old[0].get('series_id')) if series else radarr.movies()
-        matches = [item for item in rows if item.get('id') == movie_id]
-        if len(matches) != 1:
-            raise ClientError('Mediendatei wurde nicht eindeutig gefunden.')
-        movie = matches[0]
-        episode_claim = None
-        if series:
-            episode_claim = {key: movie.get(key) for key in ('series_id', 'tvdb_id', 'season', 'episodes')}
-            if not episode_claim['episodes'] or any(old[0].get(key) != value for key, value in episode_claim.items()):
-                raise ClientError('Die Episodenzuordnung hat sich geändert. Bitte Sonarr erneut scannen.')
-        movie_file, path = _radarr_file(movie)
-        if not path or not _has_movie_file(movie, movie_file):
-            raise ClientError('Sonarr meldet keine aktuelle Episodendatei.' if series else 'Radarr meldet keine aktuelle Filmdatei.')
-        if _path_key(path) != _path_key(old[0]['path']):
-            raise ClientError('Der Dateipfad hat sich geändert. Zuerst normal scannen.')
-        if series and (Path(path).suffix.casefold() not in _VIDEO or
-                       sum(_path_key(_radarr_file(row)[1]) == _path_key(path) for row in rows) != 1):
-            raise ClientError('Sonarr meldet keinen eindeutigen Videopfad für diese Folge.')
-        target = planner.inspect(path)
-        if target.st.st_size <= 0:
-            raise ClientError('Die Videodatei ist leer.')
-        target_digest = planner.digest(target)
+        rows = radarr.series_files(series_id) if series else radarr.movies()
         qbit = QbitClient(config)
-        qbit.login()
-        candidates, failures = [], []
-        for torrent in sorted(qbit.torrents(), key=lambda item: (str(item.get('hash', '')), str(item.get('name', '')))):
-            _check_cancel(cancel)
-            torrent_hash = torrent.get('hash')
-            if not torrent_hash:
-                continue
-            try:
-                domains = sorted({host for item in qbit.trackers(torrent_hash) if (host := _domain(item.get('url')))})
-            except ClientError as error:
-                failures.append(str(error))
-                continue
-            if not hosts.intersection(domains):
-                continue
-            if torrent.get('state') not in _STABLE_STATES or not _complete(torrent, {'progress': 1}):
-                failures.append('Ein zugehöriger Torrent ist unvollständig, wird verschoben oder geprüft.')
-                continue
-            try:
-                items = qbit.files(torrent_hash)
-                named = [(item, PurePosixPath(str(item.get('name', '')).replace('\\', '/'))) for item in items]
-                videos = [name for _, name in named if name.suffix.casefold() in _VIDEO and not _sample(name)]
-                for item, name in named:
-                    if name not in videos or _number(item.get('size'), -1) != target.st.st_size:
-                        continue
-                    if not _complete(torrent, item):
-                        failures.append('Eine zugehörige Filmdatei ist nicht vollständig heruntergeladen.')
-                        continue
-                    try:
-                        source = planner.inspect(_torrent_path(torrent.get('save_path', ''), item.get('name', '')), True)
-                        if source.st.st_size != target.st.st_size or planner.digest(source) != target_digest:
-                            continue
-                        files = [planner.pair(source, target.path, 'video', target_digest)]
-                        destinations = {_path_key(target.path)}
-                        # A season directory may also contain series-wide NFOs and
-                        # subtitles belonging to entirely different episodes.
-                        for sidecar_item, sidecar_name in (() if series else named):
-                            extension = sidecar_name.suffix.casefold()
-                            if extension not in _SUBTITLE | {'.nfo'}:
-                                continue
-                            suffix = _sidecar_suffix(sidecar_name, name, videos)
-                            if suffix is None:
-                                continue
-                            if not _complete(torrent, sidecar_item):
-                                raise ClientError(f'Begleitdatei ist nicht vollständig: {sidecar_name.name}')
-                            sidecar_source = planner.inspect(_torrent_path(torrent.get('save_path', ''), sidecar_item.get('name', '')), True)
-                            if sidecar_source.st.st_size != _number(sidecar_item.get('size'), -1):
-                                raise ClientError(f'Dateigröße der Begleitdatei hat sich geändert: {sidecar_name.name}')
-                            destination = (target.path.parent / sidecar_name.name if extension == '.nfo' else
-                                           target.path.with_name(target.path.stem + suffix + extension))
-                            if _path_key(destination) in destinations:
-                                raise ClientError(f'Mehrere Begleitdateien würden dasselbe Ziel belegen: {destination.name}')
-                            destinations.add(_path_key(destination))
-                            pair = planner.pair(sidecar_source, destination, 'nfo' if extension == '.nfo' else 'subtitle')
-                            files.append(pair)
-                        files[1:] = sorted(files[1:], key=lambda entry: (entry['target'], entry['source']))
-                        candidates.append(dict(movie_id=movie_id, tracker_id=tracker_id, library=library,
-                            episode_claim=episode_claim,
-                            movie_title=movie.get('title') or old[0].get('title') or f'Film {movie_id}',
-                            torrent_hash=str(torrent_hash), torrent_name=str(torrent.get('name') or ''),
-                            source_domains=domains, files=files, remove_files=[],
-                            warnings=['Nur die Episodendatei wird verknüpft. NFOs und Untertitel im Serienordner bleiben unverändert.']
-                            if series else []))
-                    except (ClientError, _FileError, OSError) as error:
-                        failures.append(str(error) if isinstance(error, (ClientError, _FileError)) else 'Datei nicht sicher erreichbar.')
-            except ClientError as error:
-                failures.append(str(error))
-        if not candidates:
-            raise ClientError(failures[0] if failures else 'Keine vollständige, inhaltsgleiche Torrent-Datei für diesen Tracker gefunden.')
-        candidates.sort(key=lambda plan: (-len(plan['files']), not plan['files'][0]['already_linked'],
-                                          plan['torrent_hash'], plan['files'][0]['source']))
-        plan = candidates[0]
-        planner.validate(plan['files'])
-        return plan
+        if series_scope:
+            qbit.login()
+            return _plan_scope(planner, rows, groups[0], series_scope, copies, qbit, hosts)
+        failures = []
+
+        def sources(size):
+            qbit.login()
+            return _sources(qbit, hosts, cancel, failures)
+
+        return _plan_video(planner, old[0], rows, tracker_id, library, sources, failures)
     except _Cancelled:
         raise ClientError('Vorbereitung abgebrochen; keine Dateien geändert.') from None
     except (_FileError, OSError, RuntimeError) as error:

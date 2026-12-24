@@ -8,7 +8,7 @@ import re
 
 logger = logging.getLogger(__name__)
 _KINDS = {'scan': 'Bibliotheksscan', 'sha': 'SHA-Prüfung', 'repair': 'Hardlink-Reparatur',
-          'import': 'Torrent-Import', 'qui': 'Qui Cross-Seed'}
+          'import': 'Torrent-Import', 'qui': 'Qui Cross-Seed', 'seedvault': 'SeedVault', 'release': 'Release ersetzen'}
 _STATUSES = {'success', 'error', 'cancelled'}
 _COUNTS = {'movie_count', 'library_count', 'series_count', 'episode_count', 'excluded_no_file', 'warning_count', 'file_count', 'tracker_count',
            'linked_count', 'already_linked_count', 'removed_count', 'missing_nfo_count', 'missing_subtitle_count', 'bytes_done', 'bytes_total',
@@ -173,7 +173,12 @@ def sanitize_event(event, secrets=()):
     details = {}
     supplied = event.get('details')
     if isinstance(supplied, dict):
-        if event['status'] == 'error' and event['kind'] in {'scan', 'sha', 'import', 'repair'}:
+        if event['kind'] == 'seedvault' and re.fullmatch('[a-f0-9]{32}', str(supplied.get('retry_id'))):
+            details['retry_id'] = supplied['retry_id']
+        if event['kind'] == 'release' and re.fullmatch(r'\.linkcheck-backups/[a-f0-9]{32}/[1-9][0-9]{0,9}',
+                                                      str(supplied.get('backup_id'))):
+            details['backup_id'] = supplied['backup_id']
+        if event['status'] == 'error' and event['kind'] in {'scan', 'sha', 'import', 'repair', 'seedvault', 'release'}:
             message = _text(supplied.get('error'), 600, secrets)
             if message:
                 details['error'] = message
@@ -238,6 +243,11 @@ def worker_event(kind, state, status, duration, plan=None, result=None, error=No
                    if result.get('already_started') is True else
                    'Vorhandener Torrent erneut vollständig geprüft und gestartet. Importsperre aufgehoben.')
     details = dict(stage=stage, scope='movie', duration_seconds=duration)
+    if kind == 'repair' and state.get('series_scope'):
+        details['scope'] = 'series'
+        if isinstance(result, dict):
+            details['linked_count'] = result['linked_count']
+            summary = ('' if status == 'success' else summary + ' ') + result['message']
     if status == 'error' and isinstance(error, str):
         details['error'] = error
     if isinstance(plan, dict) and isinstance(plan.get('files'), list):

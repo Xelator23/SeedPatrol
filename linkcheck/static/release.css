@@ -1,0 +1,74 @@
+.movie-release-button {
+  width: 100%; margin-top: 9px; white-space: normal;
+}
+#release-summary {
+  margin-bottom: 18px; overflow-wrap: anywhere;
+}
+#release-dialog {
+  max-width: 930px; width: min(930px, calc(100% - 24px));
+  overflow-wrap: anywhere; font-size: 13px;
+}
+#release-dialog .button { white-space: normal }
+#release-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px }
+#release-progress { width: 100%; margin: 10px 0; height: 7px; accent-color: var(--cyan) }
+#release-error { margin-bottom: 12px }
+.release-toolbar, .release-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.release-toolbar > strong, .release-actions > strong { margin-right: auto }
+.release-row, .release-skipped {
+  padding: 14px; border: 1px solid var(--line); border-radius: 9px; min-width: 0;
+}
+.release-row:has(input:checked) {
+  border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 4%, transparent);
+}
+.release-row > label, .release-consent {
+  display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px;
+}
+#release-dialog input[type=checkbox] {
+  width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--cyan);
+}
+.release-source {
+  margin: 6px 0; font-size: 12px; color: var(--muted);
+}
+select.release-source {
+  width: 100%; min-width: 0; padding: 8px;
+  background: var(--background); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.release-compare {
+  width: 100%; table-layout: fixed; border-collapse: collapse;
+  font-variant-numeric: tabular-nums; font-size: 12px; text-align: left;
+}
+.release-compare :is(th,td) { padding: 3px 6px 3px 0; vertical-align: top }
+.release-compare thead { border-block: 1px solid var(--line) }
+.release-compare th:first-child { width: 27% }
+.release-compare tbody th { color: var(--muted); font-weight: normal }
+.release-compare .release-diff { color: var(--cyan) }
+.release-paths {
+  display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 5fr);
+  font-size: 12px; gap: 6px 10px; margin: 10px 0 0;
+}
+.release-paths:empty { display: none }
+.release-paths dt, .release-skipped p { color: var(--muted) }
+.release-paths dd { margin: 0 }
+#release-dialog summary { cursor: pointer; color: var(--cyan); font-size: 12px }
+#release-dialog details p, .release-row details, .release-row > p { margin-top: 7px }
+.release-warning { color: var(--amber) }
+.release-ok { color: var(--green) }
+.release-consent { padding-block: 10px }
+#release-footer {
+  position: sticky; bottom: -22px; background: var(--panel); border-top: 1px solid var(--line);
+  margin: 16px -22px -22px; padding: 14px 22px;
+}
+#release-hint { color: var(--amber); margin-bottom: 8px }
+@media (max-width: 760px) {
+  #release-dialog { padding: 16px }
+  #release-dialog .repair-header { top: -16px; margin: -16px -16px 14px; padding: 14px 16px }
+  #release-footer { bottom: -16px; margin: 14px -16px -16px; padding: 12px 16px }
+  .release-row { padding: 10px }
+  .release-actions strong { flex-basis: 100% }
+  .release-actions .button { flex: 1 }
+  .release-paths { grid-template-columns: minmax(0, 1fr); gap: 2px }
+}

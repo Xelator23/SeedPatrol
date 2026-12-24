@@ -10,7 +10,12 @@
   <script src="/static/appearance.js"></script>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/themes.css">
+  <link rel="stylesheet" href="/static/seedvault.css">
+  <link rel="stylesheet" href="/static/settings.css">
+  <link rel="stylesheet" href="/static/release.css">
   <script src="/static/sonarr.js" defer></script>
+  <script src="/static/seedvault.js" defer></script>
+  <script src="/static/release.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -21,6 +26,7 @@
       <nav class="app-nav" aria-label="Hauptnavigation">
         <a href="#movies" data-page-link="movies" aria-controls="page-movies" aria-current="page"><span class="nav-symbol" aria-hidden="true">▦</span><span>Radarr</span><span id="nav-movie-count" class="nav-count"></span></a>
         <a href="#sonarr" data-page-link="sonarr" aria-controls="page-sonarr"><span class="nav-symbol" aria-hidden="true">▣</span><span>Sonarr</span><span id="nav-series-count" class="nav-count"></span></a>
+        <a id="nav-seedvault" href="#seedvault" data-page-link="seedvault" aria-controls="page-seedvault" hidden><span class="nav-symbol" aria-hidden="true">▤</span><span>SeedVault</span><span id="sv-busy" class="nav-count" hidden>…</span></a>
         <a href="#trackers" data-page-link="trackers" aria-controls="page-trackers"><span class="nav-symbol" aria-hidden="true">◈</span><span>Tracker</span></a>
         <a href="#history" data-page-link="history" aria-controls="page-history"><span class="nav-symbol" aria-hidden="true">↶</span><span>History</span></a>
         <a href="#settings" data-page-link="settings" aria-controls="page-settings"><span class="nav-symbol" aria-hidden="true">⚙</span><span>Settings</span></a>
@@ -34,6 +40,10 @@
       <section id="scan-panel" class="scan-panel" aria-label="Scan-Fortschritt" hidden><div class="scan-top"><div><span class="scan-indicator" aria-hidden="true"></span><strong id="scan-phase">Scan läuft</strong></div><button id="scan-cancel" class="button compact secondary" type="button">Abbrechen</button></div><div class="scan-track"><progress id="scan-progress" max="100" aria-label="Scan-Fortschritt"></progress></div><div class="scan-bottom"><span id="scan-detail">Dateien werden geprüft.</span><span id="scan-count" class="tabular"></span></div></section>
       <section id="qui-batch-summary" class="operation-row qui-batch-summary" aria-label="Qui-Warteschlange" hidden><div><strong>Bestehende Qui-Warteschlange</strong><p id="qui-batch-summary-text" class="small muted"></p></div><button id="qui-batch-review" class="button secondary compact" type="button" aria-haspopup="dialog">Warteschlange ansehen</button></section>
       <section id="qui-search-summary" class="operation-row qui-batch-summary" aria-label="Gezielte Cross-Seed-Suche" hidden><div><strong>Cross-Seed-Suche</strong><p id="qui-search-summary-text" class="small muted"></p></div><button id="qui-search-review" class="button secondary compact" type="button" aria-haspopup="dialog">Suchergebnisse ansehen</button></section>
+      <div id="release-summary" class="operation-row" hidden>
+        <p id="release-summary-text"></p>
+        <button id="release-review" type="button" class="button secondary compact" aria-haspopup="dialog">Release-Wechsel ansehen</button>
+      </div>
       <p id="scan-announcement" class="sr-only" aria-live="polite"></p>
       <section id="page-movies" class="app-page" data-page="movies" aria-labelledby="movies-heading">
         <h2 id="movies-heading" class="sr-only">Radarr</h2>
@@ -60,6 +70,81 @@
         <div id="series-empty" class="empty-state" hidden></div>
         <details id="series-warnings" class="warnings" hidden><summary></summary><ul></ul></details>
       </section>
+      <section id="page-seedvault" class="app-page" data-page="seedvault" aria-label="SeedVault" hidden>
+        <div class="sv-row">
+          <div class="sv-grow"><p id="sv-summary" role="status">SeedVault wird geladen …</p><a id="sv-configure" href="#settings" hidden>SeedVault einrichten</a></div>
+          <select id="sv-category" aria-label="Quellkategorie anzeigen" hidden></select>
+          <button id="sv-scan" class="button primary" type="button" disabled>Abgleichen</button>
+        </div>
+        <div id="sv-error" class="notice" role="alert" hidden></div>
+        <div id="sv-operation" class="sv-panel" hidden>
+          <div class="sv-row"><div class="sv-grow"><strong id="sv-phase" role="status"></strong><p id="sv-detail" class="small muted"></p></div><button id="sv-cancel" type="button" class="button secondary compact">Abbrechen</button></div>
+          <progress id="sv-progress" aria-labelledby="sv-phase"></progress>
+        </div>
+        <div id="sv-outcome"></div>
+        <div id="sv-pending"></div>
+        <div id="sv-report" hidden>
+          <div id="sv-warnings"></div>
+          <div class="sv-inventory sv-panel" id="sv-inventory" role="group" aria-label="Torrent- und Medienbestand">
+            <div id="sv-stats">
+              <button type="button" data-kind="torrents" aria-pressed="false" aria-controls="sv-list">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 5a2 2 0 0 1 2-1h8a2 2 0 0 1 2 1l3 8"/><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M6 16h.1M10 16h.1M15 16h3"/></svg>
+                <span>Torrents</span><strong id="sv-torrents"></strong>
+              </button>
+              <button type="button" data-kind="movie" aria-pressed="false" aria-controls="sv-list">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7.5 3v18m9-18v18M3 8h4.5M3 16h4.5m9-8H21m-4.5 8H21M3 12h18"/></svg>
+                <span>Filme</span><strong id="sv-movies"></strong>
+              </button>
+              <button type="button" data-kind="series" aria-pressed="false" aria-controls="sv-list">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2.5"/><path d="M8 21h8M12 18v3"/></svg>
+                <span>Serien</span><strong id="sv-series"></strong>
+              </button>
+              <button type="button" data-kind="season" aria-pressed="false" aria-controls="sv-list">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
+                <span>Staffeln</span><strong id="sv-seasons"></strong>
+              </button>
+              <button type="button" data-kind="episodes" aria-pressed="false" aria-controls="sv-list">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10M5 6h14"/><rect x="2.5" y="9" width="19" height="12" rx="2"/><path d="m10 12.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke-width="1"/></svg>
+                <span>Episoden</span><strong id="sv-episodes"></strong>
+              </button>
+            </div>
+            <section class="sv-discs" aria-label="Disc-Bestand">
+              <button type="button" id="sv-disc-heading" data-kind="discs" aria-pressed="false" aria-controls="sv-list"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2"/><path d="M6 11a6 6 0 0 1 5-5m7 7a6 6 0 0 1-5 5"/></svg><span>Disc-Bestand</span><strong id="sv-disc-total"></strong></button>
+              <div id="sv-disc-stats"></div>
+            </section>
+          </div>
+          <div class="sv-row sv-toolbar">
+            <h2 id="sv-list-heading" class="sv-grow">Offene Einträge</h2>
+            <div id="sv-torrent-filters" role="group" aria-label="Ergebnis des Torrent-Abgleichs" hidden></div>
+            <div class="sv-release-filters" role="group" aria-label="Mehrere Releases">
+              <label class="sv-release-filter"><input type="checkbox" id="sv-multiple-releases" aria-controls="sv-list">Nur Filme mit mehreren Releases</label>
+              <label class="sv-release-filter"><input type="checkbox" id="sv-multiple-packs" aria-controls="sv-list">Nur Staffeln mit mehreren Releases</label>
+            </div>
+            <select id="sv-status" aria-label="Status"><option value="">Alle offenen</option><option value="unlisted">Nicht gelistet</option><option value="missing">Datei fehlt</option><option value="copy">Kopie</option><option value="other">Andere Version</option><option value="unknown">Unklar</option></select>
+            <input id="sv-search" type="search" aria-label="Titel oder Torrent suchen" placeholder="Titel oder Torrent suchen …">
+            <div class="cover-size-control" id="sv-size">
+              <div class="cover-size-heading"><label for="sv-cover-size">Covergröße</label><output id="sv-cover-size-label" for="sv-cover-size">Standard</output></div>
+              <input id="sv-cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard">
+            </div>
+            <div class="sv-view" id="sv-view" role="group" aria-label="Ansicht">
+              <button type="button" id="sv-covers" aria-pressed="true" aria-controls="sv-list">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>
+                Cover
+              </button>
+              <button type="button" id="sv-rows" aria-pressed="false" aria-controls="sv-list">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 4h1m4 0h11M2 10h1m4 0h11M2 16h1m4 0h11"/></svg>
+                Liste
+              </button>
+            </div>
+          </div>
+          <div class="sv-row sv-selection">
+            <div class="sv-grow small muted"><p id="sv-count" role="status"></p><p id="sv-metadata" hidden></p></div>
+            <button id="sv-clear" class="button quiet compact" type="button" hidden>Auswahl aufheben</button>
+            <button id="sv-prepare" class="button secondary compact" type="button" aria-haspopup="dialog" disabled>Übernahme vorbereiten</button>
+          </div>
+          <div id="sv-list"></div>
+        </div>
+      </section>
       <section id="page-trackers" class="app-page" data-page="trackers" aria-label="Tracker" hidden>
         <div class="page-section-heading"><h2>Deine Tracker <span id="tracker-count" class="count-badge">0</span></h2><button id="qui-trackers-sync" class="button secondary" type="button" hidden>Qui-Tracker aktualisieren</button><button id="manage-trackers" class="button secondary" type="button" aria-haspopup="dialog" disabled>Tracker verwalten</button></div><p id="selection-hint" class="small muted"></p>
         <p id="tracker-source-note" class="tracker-source-note" hidden>Namen, Symbole und zusammengehörige Adressen werden aus Qui übernommen. Auswahl und Ausblenden gelten nur im Checker.</p><p id="tracker-sync-feedback" class="small muted" role="status"></p><div id="tracker-list" class="tracker-list"><p class="muted">Tracker werden geladen …</p></div>
@@ -70,17 +155,173 @@
       <section id="page-history" class="app-page" data-page="history" aria-label="History" hidden>
         <div id="repair-summary" class="operation-row" hidden><p id="repair-summary-text"></p><button id="repair-review" class="button secondary compact" type="button" aria-haspopup="dialog">Details</button></div><div id="torrent-import-summary" class="operation-row" hidden><p id="torrent-import-summary-text"></p><button id="torrent-import-review" class="button secondary compact" type="button" aria-haspopup="dialog">Details</button></div>
         <div id="qui-summary" class="operation-row" hidden><p id="qui-summary-text"></p><button id="qui-review" class="button secondary compact" type="button" aria-haspopup="dialog">Qui-Vorgang ansehen</button></div>
-        <div class="history-toolbar"><label class="field-inline" for="history-library">Bibliothek<select id="history-library"><option value="">Alle Bereiche</option><option value="radarr">Radarr</option><option value="sonarr">Sonarr</option></select></label><label class="field-inline" for="history-kind">Vorgang<select id="history-kind"><option value="">Alle Vorgänge</option><option value="scan">Scan</option><option value="sha">SHA-Prüfung</option><option value="repair">Hardlink-Reparatur</option><option value="import">Torrent-Import</option><option value="qui">Qui · Cross-Seed</option></select></label><button id="history-clear" class="button secondary" type="button">History leeren</button></div>
+        <div class="history-toolbar"><label class="field-inline" for="history-library">Bibliothek<select id="history-library"><option value="">Alle Bereiche</option><option value="radarr">Radarr</option><option value="sonarr">Sonarr</option></select></label><label class="field-inline" for="history-kind">Vorgang<select id="history-kind"><option value="">Alle Vorgänge</option><option value="scan">Scan</option><option value="sha">SHA-Prüfung</option><option value="repair">Hardlink-Reparatur</option><option value="release">Release-Wechsel</option><option value="import">Torrent-Import</option><option value="qui">Qui · Cross-Seed</option><option value="seedvault">SeedVault</option></select></label><button id="history-clear" class="button secondary" type="button">History leeren</button></div>
         <div id="history-error" class="notice" role="alert" hidden></div><p id="history-feedback" class="small muted" role="status"></p><p id="history-count" class="small muted"></p><div id="history-list" class="history-list"></div><p id="history-empty" class="empty-state" hidden>Noch keine gespeicherten Vorgänge.</p><div class="history-pagination"><button id="history-prev" class="button secondary compact" type="button">Zurück</button><span id="history-page" class="small muted"></span><button id="history-next" class="button secondary compact" type="button">Weiter</button></div>
       </section>
       <section id="page-settings" class="app-page" data-page="settings" aria-label="Settings" hidden>
-        <section class="appearance-panel" aria-labelledby="appearance-heading">
-          <h2 id="appearance-heading">Darstellung</h2>
-          <p class="small muted">Wähle dein Farbschema. Die Auswahl wirkt sofort und gilt nur für diesen Browser.</p>
+        <div class="settings-tabs" role="tablist" aria-label="Einstellungsbereiche">
+          <button type="button" role="tab" id="settings-tab-connections" aria-controls="settings-connections" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v4m8-4v4M5 7h14v3a7 7 0 0 1-14 0zm7 10v4"/></svg>Verbindungen</button>
+          <button type="button" role="tab" id="settings-tab-paths" aria-controls="settings-paths" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Ordner &amp; Rechte</button>
+          <button type="button" role="tab" id="settings-tab-vault" aria-controls="settings-vault" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="11" cy="12" r="3.5"/><path d="M18 10v4m-7-8v2.5m0 7V18m-6-6h2.5m7 0H16"/></svg>SeedVault</button>
+          <button type="button" role="tab" id="settings-tab-appearance" aria-controls="settings-appearance" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 2-2.7l-.5-1.6a2 2 0 0 1 1.9-2.7H18a3 3 0 0 0 3-3c0-4-4-8-9-8Z"/><path stroke-width="2.8" d="M7.5 10.5h.01M11 7h.01M16 8.5h.01M8 15h.01"/></svg>Darstellung</button>
+        </div>
+        <form id="settings-form" autocomplete="off" novalidate>
+          <section id="settings-connections" role="tabpanel" aria-labelledby="settings-tab-connections">
+            <h2>Mediatheken</h2>
+            <div class="settings-section service-list">
+              <details class="settings-service" id="settings-radarr-fields">
+                <summary>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7.5 3v18m9-18v18M3 8h4.5M3 16h4.5M16.5 8H21m-4.5 8H21M3 12h18"/></svg>
+                  <span class="service-name"><strong>Radarr</strong><small id="radarr-purpose">Filme</small></span>
+                  <span class="service-host" id="radarr-host"></span>
+                  <span class="service-state" id="radarr-state"></span>
+                </summary>
+                <div class="service-body">
+                  <div class="service-inputs">
+                    <label>API-Adresse<input id="setting-radarr_url" name="radarr_url" type="url" placeholder="http://radarr.example:7878" required></label>
+                    <label>Adresse für Film-Links<input id="setting-radarr_public_url" name="radarr_public_url" type="url" placeholder="http://radarr.example:7878" required></label>
+                    <div class="service-secret">
+                      <label>API-Key<input id="setting-radarr_api_key" name="radarr_api_key" type="password" autocomplete="new-password" aria-describedby="radarr-secret-state" placeholder="API-Key eingeben"></label>
+                      <span id="radarr-secret-state" class="small muted"></span>
+                      <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_radarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label>
+                    </div>
+                  </div>
+                </div>
+              </details>
+              <details class="settings-service" id="settings-sonarr-fields">
+                <summary>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3M8 20h8"/></svg>
+                  <span class="service-name"><strong>Sonarr</strong><small id="sonarr-purpose">Serien</small></span>
+                  <span class="service-host" id="sonarr-host"></span>
+                  <span class="service-state" id="sonarr-state"></span>
+                </summary>
+                <div class="service-body">
+                  <div class="service-inputs">
+                    <label>API-Adresse<input id="setting-sonarr_url" name="sonarr_url" type="url" placeholder="http://sonarr.example:8989"></label>
+                    <label>Adresse für Serien-Links<input id="setting-sonarr_public_url" name="sonarr_public_url" type="url" placeholder="Wie API-Adresse"></label>
+                    <div class="service-secret">
+                      <label>API-Key<input id="setting-sonarr_api_key" name="sonarr_api_key" type="password" autocomplete="new-password" aria-describedby="sonarr-secret-state" placeholder="API-Key eingeben"></label>
+                      <span id="sonarr-secret-state" class="small muted"></span>
+                      <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_sonarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label>
+                    </div>
+                  </div>
+                  <p class="small muted">Eine leere API-Adresse deaktiviert Sonarr.</p>
+                </div>
+              </details>
+            </div>
+            <div class="settings-client-heading">
+              <h2>Torrents</h2>
+              <label for="setting-torrent_backend"><span>Verbindung über</span>
+                <select id="setting-torrent_backend" name="torrent_backend"><option value="qbit">qBittorrent direkt</option><option value="qui">Qui</option></select>
+              </label>
+            </div>
+            <div class="settings-section service-list">
+              <details class="settings-service" id="settings-qbit-fields">
+                <summary>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+                  <span class="service-name"><strong>qBittorrent</strong><small id="qbit-purpose">Direkter Zugriff</small></span>
+                  <span class="service-host" id="qbit-host"></span>
+                  <span class="service-state" id="qbit-state"></span>
+                </summary>
+                <div class="service-body">
+                  <div class="service-inputs">
+                    <label>WebUI-Adresse<input id="setting-qbit_url" name="qbit_url" type="url" placeholder="http://qbit.example:8080" required></label>
+                    <label>Benutzername<input id="setting-qbit_username" name="qbit_username" type="text" autocomplete="off"></label>
+                    <div class="service-secret">
+                      <label>Passwort<input id="setting-qbit_password" name="qbit_password" type="password" autocomplete="new-password" aria-describedby="qbit-secret-state" placeholder="Passwort eingeben"></label>
+                      <span id="qbit-secret-state" class="small muted"></span>
+                      <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_qbit_password" type="checkbox"><span>Gespeichertes Passwort löschen</span></label>
+                    </div>
+                  </div>
+                </div>
+              </details>
+              <details class="settings-service" id="settings-qui-fields">
+                <summary>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="3"/><circle cx="17.5" cy="5.5" r="2.5"/><circle cx="17.5" cy="18.5" r="2.5"/><path d="m8.6 10.5 6.7-3.8M8.6 13.5l6.7 3.8"/></svg>
+                  <span class="service-name"><strong>Qui</strong><small id="qui-purpose">Cross-Seed</small></span>
+                  <span class="service-host" id="qui-host"></span>
+                  <span class="service-state" id="qui-state"></span>
+                </summary>
+                <div class="service-body">
+                  <div class="service-inputs">
+                    <label>API-Adresse<input id="setting-qui_url" name="qui_url" type="url" placeholder="http://qui.example:7476"></label>
+                    <div class="service-secret">
+                      <label>API-Key<input id="setting-qui_api_key" name="qui_api_key" type="password" autocomplete="new-password" aria-describedby="qui-secret-state" placeholder="API-Key eingeben"></label>
+                      <span id="qui-secret-state" class="small muted"></span>
+                      <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_qui_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label>
+                    </div>
+                    <label>qBittorrent-Instanz<select id="setting-qui_instance_id" name="qui_instance_id"><option value="">Instanz auswählen</option></select></label>
+                  </div>
+                  <div class="qui-instance-controls">
+                    <button id="qui-test" class="button secondary compact" type="button">Qui prüfen &amp; Instanzen laden</button>
+                    <p id="qui-test-status" class="small muted" role="status"></p>
+                  </div>
+                  <p id="settings-qui-context" class="small muted"></p>
+                  <div id="qui-test-error" class="notice" role="alert" hidden></div>
+                  <ul id="qui-directories" class="qui-directories" aria-label="Verzeichnisse in Qui"></ul>
+                </div>
+              </details>
+            </div>
+            <p id="settings-torrent-backend-note" class="small muted" hidden>Die direkten qBittorrent-Zugangsdaten bleiben gespeichert.</p>
+          </section>
+          <section id="settings-paths" role="tabpanel" aria-labelledby="settings-tab-paths" hidden>
+            <h2>Ordner im Checker</h2>
+            <div class="settings-section">
+              <div class="settings-path-grid">
+                <label>Gemeinsamer Datenordner<input id="setting-data_root" name="data_root" type="text" placeholder="/data" required></label>
+                <label>Torrent-Ordner<input id="setting-torrent_root" name="torrent_root" type="text" placeholder="/data/torrents" required></label>
+                <label>Radarr-Ordner<input id="setting-movie_root" name="movie_root" type="text" placeholder="/data/media/movies" required></label>
+                <label>Sonarr-Ordner<input id="setting-series_root" name="series_root" type="text" placeholder="/data/media/series"></label>
+              </div>
+              <p class="small muted">Alle drei Unterordner müssen im gemeinsamen Datenordner liegen. Die Docker-Pfade legst du in Unraid oder Compose fest.</p>
+            </div>
+            <h2>Schreibzugriff</h2>
+            <div class="settings-section">
+              <label class="settings-checkbox"><input id="setting-repair_enabled" name="repair_enabled" type="checkbox"><span>Hardlink-Reparatur und Torrent-Import aktivieren</span></label>
+              <p class="small muted">Dafür muss der Datenordner im Container mit Schreibzugriff (RW) eingebunden sein.</p>
+            </div>
+          </section>
+          <p id="sv-unsaved-hint" class="small" role="status" hidden>Beim Speichern der Verbindungen und Ordner werden ungespeicherte SeedVault-Änderungen verworfen.</p>
+          <div class="settings-actions">
+            <p id="settings-feedback" role="status" class="settings-feedback"></p>
+            <button id="settings-reload" class="button secondary" type="button">Neu laden</button>
+            <button id="settings-test" class="button secondary" type="button">Verbindungen testen</button>
+            <button id="settings-save" class="button primary" type="submit">Speichern</button>
+          </div>
+          <div id="settings-error" class="notice" role="alert" hidden></div>
+          <div id="settings-test-results" class="connection-results" aria-live="polite"></div>
+        </form>
+        <details class="system-panel"><summary>Aktive Verbindungen &amp; Pfade</summary><dl id="connection-details"></dl><p id="repair-setting" class="repair-setting"></p><button id="connection-test" class="button secondary" type="button">Gespeicherte Verbindungen testen</button><div id="connection-results" class="connection-results" aria-live="polite"></div></details>
+        <section id="settings-vault" role="tabpanel" aria-labelledby="settings-tab-vault" hidden>
+          <form id="sv-settings" autocomplete="off">
+            <fieldset id="sv-fields" class="settings-section" disabled>
+              <legend class="settings-sr">SeedVault</legend>
+              <label class="settings-checkbox"><input type="checkbox" id="sv-enable" role="switch"><span>SeedVault aktivieren</span></label>
+              <p class="small muted">Gleicht MKV- und MP4-Dateien aus ausgewählten qBittorrent-Kategorien mit Radarr und Sonarr ab.</p>
+              <p class="small" id="sv-connection-hint" hidden>Speichere zuerst deine Änderungen unter „Verbindungen“ oder „Ordner &amp; Rechte“.</p>
+              <div id="sv-preferences" hidden>
+                <div class="sv-row"><h3 class="sv-grow" id="sv-sources-title">Quellkategorien aus qBittorrent</h3><span id="sv-source-count" class="small muted" role="status"></span><button type="button" class="button secondary compact" id="sv-options">Neu laden</button></div>
+                <div id="sv-options-info" role="status"></div>
+                <div id="sv-sources" role="group" aria-labelledby="sv-sources-title"></div>
+                <h3>Zielkategorie nach der Übernahme</h3>
+                <div id="sv-targets" class="sv-grid"></div>
+                <p class="small muted">Die Kategorie wechselt erst, wenn alle Videodateien verlinkt sind. Bei automatischer Verwaltung darf qBittorrent die Dateien in den Zielordner verschieben.</p>
+                <h3>Vorlagen für neue Titel</h3>
+                <p class="small muted">Profil und Zielordner kannst du bei der Übernahme pro Titel anpassen.</p>
+                <div id="sv-presets"></div>
+              </div>
+              <div class="sv-row"><p class="sv-grow small" id="sv-save-info" role="status"></p><button id="sv-save" type="submit" class="button primary">SeedVault speichern</button></div>
+            </fieldset>
+            <div id="sv-settings-error" role="alert" class="notice" hidden></div>
+          </form>
+        </section>
+        <section class="appearance-panel" id="settings-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance" hidden>
+          <h2 id="appearance-heading">Farbschema</h2>
+          <p class="small muted">Das Farbschema gilt sofort und nur in diesem Browser.</p>
           <div id="appearance-themes" class="appearance-themes" role="group" aria-label="Farbschema auswählen"></div>
           <div class="appearance-options">
             <label for="appearance-pattern" hidden><input id="appearance-pattern" type="checkbox"><span>Dezentes Hintergrundmuster</span></label>
-            <label for="appearance-dim" hidden><input id="appearance-dim" type="checkbox"><span>OLED: Text etwas abdunkeln</span></label>
+            <label for="appearance-dim" hidden><input id="appearance-dim" type="checkbox"><span>OLED-Text etwas abdunkeln</span></label>
           </div>
           <div id="appearance-glass" class="appearance-glass" hidden>
             <div class="appearance-glass-heading"><label for="appearance-glass-strength">Deckkraft der Glasflächen</label><output id="appearance-glass-value" for="appearance-glass-strength">60 %</output></div>
@@ -88,21 +329,8 @@
             <div class="appearance-glass-scale" aria-hidden="true"><span>Transparent</span><span>Deckend</span></div>
             <p id="appearance-glass-help" class="small muted">0 % transparent · 100 % deckend. Schrift und Bedienelemente bleiben sichtbar.</p>
           </div>
-          <p id="appearance-status" class="small muted" role="status" aria-live="polite" aria-atomic="true">Die Auswahl wird in diesem Browser gespeichert.</p>
+          <p id="appearance-status" class="small muted" role="status" aria-live="polite" aria-atomic="true"></p>
         </section>
-        <div id="settings-error" class="notice" role="alert" hidden></div><form id="settings-form" autocomplete="off"><div class="settings-grid">
-          <fieldset class="settings-section"><legend>Radarr</legend><label>API-Adresse<input id="setting-radarr_url" name="radarr_url" type="url" placeholder="http://radarr.example:7878" required></label><label>Adresse für Film-Links<input id="setting-radarr_public_url" name="radarr_public_url" type="url" placeholder="http://radarr.example:7878" required></label><label>API-Key<input id="setting-radarr_api_key" name="radarr_api_key" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="radarr-secret-state" class="small muted"></span></label><label class="settings-checkbox secret-clear"><input id="setting-clear_radarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label></fieldset>
-          <fieldset class="settings-section"><legend>Sonarr · optional</legend>
-            <label>API-Adresse<input id="setting-sonarr_url" name="sonarr_url" type="url" placeholder="http://sonarr.example:8989"><span class="small muted">Leer lassen, um Sonarr zu deaktivieren.</span></label>
-            <label>Adresse für Serien-Links · optional<input id="setting-sonarr_public_url" name="sonarr_public_url" type="url" placeholder="Wie API-Adresse"></label>
-            <label>API-Key<input id="setting-sonarr_api_key" name="sonarr_api_key" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="sonarr-secret-state" class="small muted"></span></label>
-            <label class="settings-checkbox secret-clear"><input id="setting-clear_sonarr_api_key" type="checkbox"><span>Gespeicherten Sonarr-API-Key löschen</span></label>
-          </fieldset>
-          <fieldset class="settings-section settings-torrent"><legend>Torrent-Verbindung</legend><label for="setting-torrent_backend">Verbindungstyp<select id="setting-torrent_backend" name="torrent_backend"><option value="qbit">qBittorrent direkt</option><option value="qui">Qui</option></select></label><p id="settings-torrent-backend-note" class="small muted" hidden>Qui verwendet die unten gewählte Instanz. Direkte qBittorrent-Zugangsdaten bleiben gespeichert.</p><div id="settings-qbit-fields"><label>WebUI-Adresse<input id="setting-qbit_url" name="qbit_url" type="url" placeholder="http://qbit.example:8080" required></label><label>Benutzername<input id="setting-qbit_username" name="qbit_username" type="text" autocomplete="off"></label><label>Passwort<input id="setting-qbit_password" name="qbit_password" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="qbit-secret-state" class="small muted"></span></label><label class="settings-checkbox secret-clear"><input id="setting-clear_qbit_password" type="checkbox"><span>Gespeichertes Passwort löschen</span></label></div></fieldset>
-          <fieldset class="settings-section settings-qui"><legend>Qui · Verbindung &amp; Cross-Seed</legend><p id="settings-qui-context" class="small muted">Qui kann zusätzlich Cross-Seed-Aufträge ausführen. Kategorie, Tags, Link-Verzeichnis und Startverhalten werden dafür in Qui festgelegt.</p><div class="qui-settings-fields"><label>API-Adresse<input id="setting-qui_url" name="qui_url" type="url" placeholder="http://qui.example:7476"></label><label>API-Key<input id="setting-qui_api_key" name="qui_api_key" type="password" autocomplete="new-password" placeholder="Leer lassen: unverändert"><span id="qui-secret-state" class="small muted"></span></label></div><label class="settings-checkbox secret-clear"><input id="setting-clear_qui_api_key" type="checkbox"><span>Gespeicherten Qui-API-Key löschen</span></label><div class="qui-instance-controls"><label for="setting-qui_instance_id">qBittorrent-Instanz in Qui<select id="setting-qui_instance_id" name="qui_instance_id"><option value="">Instanz auswählen</option></select></label><button id="qui-test" class="button secondary" type="button">Qui prüfen &amp; Instanzen laden</button></div><p id="qui-test-status" class="small muted" role="status">Lade die Instanzen, wähle deine qBittorrent-Instanz und speichere die Settings. Die gezielte Suche benötigt Indexers → Read; Dir-Scan-Rechte betreffen ältere Directory-Scan-Aufträge.</p><div id="qui-test-error" class="notice" role="alert" hidden></div><ul id="qui-directories" class="qui-directories" aria-label="Verzeichnisse in Qui"></ul></fieldset>
-          <fieldset class="settings-section settings-paths"><legend>Ordner &amp; Schreibfunktionen</legend><div class="settings-path-grid"><label>Gemeinsamer Datenordner<input id="setting-data_root" name="data_root" type="text" placeholder="/data" required></label><label>Radarr-Ordner<input id="setting-movie_root" name="movie_root" type="text" placeholder="/data/media/movies" required></label><label>Sonarr-Ordner<input id="setting-series_root" name="series_root" type="text" placeholder="/data/media/series"></label><label>Torrent-Ordner<input id="setting-torrent_root" name="torrent_root" type="text" placeholder="/data/torrents" required></label></div><label class="settings-checkbox"><input id="setting-repair_enabled" name="repair_enabled" type="checkbox"><span>Hardlink-Reparatur und Torrent-Import aktivieren</span></label><p class="small muted">Schreibfunktionen benötigen zusätzlich einen beschreibbaren /data-Mount. Docker-Mounts bleiben im Unraid-Template beziehungsweise in Compose.</p></fieldset>
-        </div><div class="settings-actions"><p class="small muted">Leere Geheimnisfelder behalten gespeicherte Werte, außer du wählst ausdrücklich „löschen“. API-Key und Passwort werden nicht zurückgelesen.</p><button id="settings-reload" class="button secondary" type="button">Neu laden</button><button id="settings-test" class="button secondary" type="button">Verbindungen testen</button><button id="settings-save" class="button primary" type="submit">Speichern</button></div></form><p id="settings-feedback" role="status" class="settings-feedback"></p><div id="settings-test-results" class="connection-results" aria-live="polite"></div>
-        <details class="system-panel"><summary>Aktive Verbindungen &amp; Pfade</summary><dl id="connection-details"></dl><p id="repair-setting" class="repair-setting"></p><button id="connection-test" class="button secondary" type="button">Gespeicherte Verbindungen testen</button><div id="connection-results" class="connection-results" aria-live="polite"></div></details>
       </section>
       <footer><span>Xelavie Link Check</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>
     </main>
@@ -127,6 +355,26 @@
     <p id="movie-trackers-description" class="movie-trackers-description"></p>
     <ul id="movie-trackers-list" class="movie-trackers-list"></ul>
   </dialog>
+  <dialog id="sv-details" class="repair-dialog" aria-labelledby="sv-details-title">
+    <div class="repair-header">
+      <span id="sv-details-cover" hidden></span>
+      <div class="sv-grow">
+        <p id="sv-details-kind" class="eyebrow"></p>
+        <h2 id="sv-details-title"></h2>
+        <p id="sv-details-cover-note" class="small muted"></p>
+      </div>
+      <button id="sv-details-close" class="button secondary compact" type="button" autofocus>Schließen</button>
+    </div>
+    <div id="sv-detail-rows"></div>
+    <div class="repair-actions"><button type="button" id="sv-details-prepare" class="button primary" disabled>Übernahme vorbereiten</button></div>
+  </dialog>
+  <dialog id="sv-dialog" class="repair-dialog" aria-labelledby="sv-heading">
+    <div class="repair-header"><div><p class="eyebrow">SeedVault</p><h2 id="sv-heading">Übernahme vorbereiten</h2></div><button id="sv-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="sv-intro" class="repair-intro"></p>
+    <div id="sv-review"></div>
+    <div id="sv-dialog-error" class="notice" role="alert" hidden></div>
+    <div class="repair-actions"><button type="button" id="sv-back" class="button secondary" hidden>Zurück</button><button type="button" id="sv-next" class="button primary">Vorschau prüfen</button></div>
+  </dialog>
   <dialog id="nfo-dialog" class="repair-dialog" aria-labelledby="nfo-title" aria-describedby="nfo-intro">
     <div class="repair-header"><div><p id="nfo-direction" class="eyebrow">Sonarr → qBittorrent</p><h2 id="nfo-title">NFOs prüfen</h2></div><button id="nfo-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="nfo-intro" class="repair-intro"></p>
@@ -144,13 +392,39 @@
       <button id="nfo-confirm" class="button primary" type="button" aria-describedby="nfo-pause" hidden disabled>NFOs verlinken &amp; neu prüfen</button>
     </div>
   </dialog>
+  <dialog id="release-dialog" class="repair-dialog" aria-labelledby="release-title">
+    <div class="repair-header">
+      <div><p class="eyebrow" id="release-heading">Release ersetzen</p><h2 id="release-title"></h2></div>
+      <button id="release-close" class="button secondary compact" type="button" autofocus>Schließen</button>
+    </div>
+    <div id="release-error" class="notice" role="alert" hidden></div>
+    <p id="release-status" role="status"></p>
+    <progress id="release-progress" aria-labelledby="release-status" hidden></progress>
+    <div id="release-body"></div>
+    <div id="release-footer" hidden>
+      <p id="release-hint" class="small muted" hidden></p>
+      <div class="release-actions">
+        <strong id="release-count" aria-live="polite"></strong>
+        <button id="release-back" class="button secondary compact" type="button" hidden>Zurück</button>
+        <button id="release-next" class="button primary compact" type="button" disabled>Auswahl prüfen</button>
+        <button id="release-apply" class="button danger compact" type="button" hidden disabled>Jetzt ersetzen</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="repair-dialog" class="repair-dialog" aria-labelledby="repair-title" aria-describedby="repair-intro">
     <div class="repair-header"><div><p class="eyebrow">HARDLINK-REPARATUR</p><h2 id="repair-title">Hardlink herstellen</h2></div><button id="repair-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="repair-intro" class="repair-intro">Prüfe die Quelldateien aus qBittorrent, die genauen Ziele in Radarr und alle vorgesehenen Dateiaktionen. Erst deine Bestätigung führt den Plan aus.</p>
     <p id="repair-status" class="repair-status" aria-live="polite" hidden></p>
     <div id="repair-error" class="notice" role="alert" hidden></div>
-    <div id="repair-choose" class="repair-choose" hidden><label for="repair-tracker">Quelldateien dieses Trackers verwenden</label><select id="repair-tracker"></select><p class="small muted">Der Plan prüft Filmdatei, Untertitel und NFO-Dateien vor der Änderung.</p><button id="repair-plan-start" class="button secondary" type="button">Plan prüfen</button></div>
-    <section id="repair-plan" hidden><p id="repair-source" class="repair-source"></p><p class="small muted">Der Pfad der Radarr-Filmdatei bleibt erhalten. NFO-Dateien behalten ihren ursprünglichen Torrent-Dateinamen. Begleitdateien werden gemäß den angezeigten Aktionen geändert.</p><ul id="repair-files" class="repair-files"></ul><ul id="repair-warnings" class="repair-warnings" hidden></ul><p id="repair-expiry" class="small muted"></p></section>
+    <div id="repair-choose" class="repair-choose" hidden><label for="repair-tracker">Quelldateien dieses Trackers verwenden</label><select id="repair-tracker"></select><p id="repair-choose-note" class="small muted"></p><button id="repair-plan-start" class="button secondary" type="button">Plan prüfen</button></div>
+    <section id="repair-plan" hidden>
+      <p id="repair-source" class="repair-source"></p>
+      <p id="repair-plan-note" class="small muted"></p>
+      <ul id="repair-warnings" class="repair-warnings" hidden></ul>
+      <ul id="repair-files" class="repair-files"></ul>
+      <p id="repair-expiry" class="small muted"></p>
+    </section>
     <div id="repair-result" class="repair-result" role="status" hidden></div>
     <div class="repair-actions"><button id="repair-cancel" class="button secondary" type="button" hidden>Vorgang abbrechen</button><button id="repair-confirm" class="button primary" type="button" hidden>Hardlinks jetzt herstellen</button></div>
   </dialog>

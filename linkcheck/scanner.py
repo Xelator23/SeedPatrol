@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 from .clients import ClientError, create_torrent_client as QbitClient, RadarrClient, movie_url
+from .series_scope import in_scope, validate_series_scope
 
 
 class _Cancelled(Exception):
@@ -402,18 +403,42 @@ def _path_key(path):
     return os.path.normcase(os.path.abspath(str(path)))
 
 
-def scan(config, store, progress, cancel, deep=False, movie_id=None, library='radarr'):
+def _series_selection(known, live, scope):
+    """Bind the selected Sonarr records before inspecting any media files."""
+    saved = [row for row in known if in_scope(row, scope)]
+    selected = [row for row in live if in_scope(row, scope)]
+    by_id = {row['id']: row for row in saved}
+    if (not saved or len(by_id) != len(saved) or len(selected) != len(saved)
+            or {row['id'] for row in selected} != by_id.keys()
+            or any(_radarr_file(row)[1] != by_id[row['id']].get('path')
+                   or any(row.get(k) != by_id[row['id']].get(k) for k in ('tvdb_id', 'season', 'episodes'))
+                   for row in selected)):
+        raise ClientError('Die Episodendateien der Auswahl haben sich geändert. Bitte Sonarr erneut scannen.')
+    return selected
+
+
+def scan(config, store, progress, cancel, deep=False, movie_id=None, library='radarr', series_scope=None,
+         *, release=None):
     """Return a snapshot; never replace the caller's prior result on global failure.
 
-    Missing means no corresponding file for the tracker was found in the complete
-    local qBittorrent inventory. It makes no claim about the tracker's website.
-    A movie_id returns only that movie, marked partial, and always enables SHA.
+    Missing means no corresponding file was found in the checked local torrents.
+    A release refresh is limited to known candidates for the affected media.
+    A movie_id or Sonarr series_scope restricts SHA to the selected files.
+    A release refresh supplies fresh Arr records and the relevant torrent hashes.
+    It must not depend on the old episode file IDs or start a deep scan.
     Callers must merge a successful partial result rather than replace a library.
     """
     if library not in ('radarr', 'sonarr'):
         raise ClientError('Unbekannte Bibliothek.')
     series = library == 'sonarr'
     service = 'Sonarr' if series else 'Radarr'
+    if release is not None and (deep or movie_id is not None or series_scope is not None
+                                or not release.files or not release.hashes):
+        raise ClientError('Ungültige Auswahl für den Nachscan.')
+    if series_scope is not None:
+        if not series or movie_id is not None or deep is not True:
+            raise ClientError('Eine Serienprüfung benötigt Sonarr, SHA und genau eine Serien- oder Staffelauswahl.')
+        series_scope = validate_series_scope(series_scope)
     if movie_id is not None:
         if isinstance(movie_id, bool) or not isinstance(movie_id, int) or movie_id <= 0:
             raise ClientError("Für die SHA-Einzelprüfung ist eine positive Film-ID erforderlich.")
@@ -425,9 +450,11 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
               "tracker_torrents": {}, "library_count": 0, "excluded_no_file": 0}
     if movie_id is not None:
         result.update(partial=True, movie_id=movie_id)
+    if series_scope is not None:
+        result.update(partial=True, series_scope=series_scope)
     radarr = qbit = None
-    target_file = None
-    other_movie_paths = set()
+    target_signatures, target_sizes = {}, set()
+    other_movie_paths, selected_paths = set(), set()
 
     def emit(phase, current, total, detail, **extra):
         progress({"phase": phase, "current": current, "total": total, "detail": detail, **extra})
@@ -446,11 +473,20 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
             raise ClientError("Film- und Torrent-Ordner müssen innerhalb des Datenordners liegen.")
         backend_name = 'Qui' if getattr(config, 'torrent_backend', 'qbit') == 'qui' else 'qBittorrent'
         emit("connect", 0, 0, f"{service} und {backend_name} werden gelesen.")
-        if series:
+        if release is not None:
+            result.update(partial=True, library=library, verified_links={})
+            library = release.files
+        elif series:
             from .sonarr import SonarrClient
             radarr = SonarrClient(config)
             result['library'] = 'sonarr'
-            if movie_id is None:
+            if series_scope is not None:
+                known = (store.snapshot('sonarr') or {}).get('movies', [])
+                live = radarr.series_files(series_scope['series_id'])
+                _check_cancel(cancel)
+                library = _series_selection(known, live, series_scope)
+                result.update(series_count=1, episode_count=sum(len(row['episodes']) for row in library))
+            elif movie_id is None:
                 listing = radarr.library(check_cancel=lambda: _check_cancel(cancel),
                                          progress=lambda i, n, title: emit("series", i, n, title))
                 library = listing['files']
@@ -481,27 +517,53 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
             movie_file, target_path = _radarr_file(raw)
             if not _has_movie_file(raw, movie_file):
                 raise ClientError("Für den gewählten Film ist in Radarr keine Filmdatei vorhanden.")
-            try:
-                if not target_path:
-                    raise _FileError(f"{service} liefert keinen Dateipfad.")
-                target_file = _inspect(target_path, data_root, (movie_root,))
-                if target_file.st.st_size == 0:
-                    raise _FileError("Die Folgendatei ist leer." if series else "Die Filmdatei ist leer.")
-            except _FileError as exc:
-                raise ClientError(f"SHA-Einzelprüfung nicht möglich: {exc}") from None
             for other in library:
                 if other.get("id") != movie_id:
                     _, other_path = _radarr_file(other)
                     if other_path and _path_key(other_path) != _path_key(target_path):
                         other_movie_paths.add(_path_key(other_path))
             library = selected
+        if result.get("partial"):
+            # Inventory qBittorrent once, but only inspect candidates matching
+            # an actual selected file size. Recheck signatures after inventory.
+            for raw in library:
+                _check_cancel(cancel)
+                target_path = _radarr_file(raw)[1]
+                try:
+                    if not target_path:
+                        raise _FileError(f"{service} liefert keinen Dateipfad.")
+                    target_file = _inspect(target_path, data_root, (movie_root,))
+                    if target_file.st.st_size == 0:
+                        raise _FileError("Die Folgendatei ist leer." if series else "Die Filmdatei ist leer.")
+                except _FileError as exc:
+                    if movie_id is not None:
+                        raise ClientError(f"SHA-Einzelprüfung nicht möglich: {exc}") from None
+                    # The normal per-file pass below will mark this episode unknown.
+                    continue
+                target_signatures[raw['id']] = target_file.signature
+                target_sizes.add(target_file.st.st_size)
+                selected_paths.add(_path_key(target_path))
         result["library_count"] = result.get('episode_count', len(library))
         _check_cancel(cancel)
         qbit = QbitClient(config)
         qbit.login()
-        torrents = qbit.torrents()  # A global failure raises: previous snapshot stays intact.
+        unknown_tracker_assignment = False
+        if release is None:
+            torrents = qbit.torrents()  # A global failure raises: previous snapshot stays intact.
+        else:
+            torrents = []
+            for infohash in release.hashes:
+                _check_cancel(cancel)
+                try:
+                    torrent = qbit.torrent_by_hash(infohash)
+                except ClientError:
+                    unknown_tracker_assignment = True
+                    warn("Ein Torrent konnte beim Nachscan nicht abgefragt werden.")
+                    continue
+                if torrent:
+                    torrents.append(torrent)
         _check_cancel(cancel)
-        if getattr(config, 'torrent_backend', 'qbit') == 'qui':
+        if release is None and getattr(config, 'torrent_backend', 'qbit') == 'qui':
             from .tracker_sources import sync_qui_trackers
             store.configure_torrent_backend(config)
             sync_qui_trackers(qbit, store)
@@ -509,7 +571,6 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
 
         discovered = set()
         inventories = []
-        unknown_tracker_assignment = False
         for index, torrent in enumerate(torrents, 1):
             _check_cancel(cancel)
             emit("trackers", index, len(torrents), "Tracker-Zuordnungen werden gelesen.")
@@ -530,7 +591,8 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                 warn("Tracker-Zuordnungen konnten nicht vollständig gelesen werden; fehlende Treffer bleiben unklar.")
             discovered.update(domains)
             inventories.append((torrent, domains))
-        store.register_trackers(sorted(discovered))
+        if release is None:
+            store.register_trackers(sorted(discovered))
         # Evidence stays keyed by raw announce hostname. Logical tracker groups
         # are a reversible read-time projection, not a destructive scan mapping.
         host_rows = (store.list_tracker_hosts() if hasattr(store, "list_tracker_hosts")
@@ -544,8 +606,8 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
 
         for index, (torrent, domains) in enumerate(inventories, 1):
             _check_cancel(cancel)
+            torrent_hash = str(torrent.get("hash") or "").strip().lower()
             for domain in domains:
-                torrent_hash = str(torrent.get("hash") or "").strip().lower()
                 if torrent_hash:
                     tracker_torrents[domain].add(torrent_hash)
             domains = domains & active_set
@@ -564,13 +626,13 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
             for item in items:
                 _check_cancel(cancel)
                 size = _number(item.get("size"), -1)
-                if target_file is not None:
+                if result.get("partial"):
                     if size < 0:
                         for domain in domains:
                             uncertain[domain].add(None)
-                        warn("Eine Torrent-Dateigröße fehlt; die Einzelprüfung bleibt teilweise unklar.")
+                        warn("Eine Torrent-Dateigröße fehlt. Die SHA-Prüfung bleibt teilweise unklar.")
                         continue
-                    if size != target_file.st.st_size:
+                    if size not in target_sizes:
                         continue
                 if not _complete(torrent, item):
                     # Incomplete/skipped files are not hashable evidence. Only films
@@ -581,10 +643,14 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     continue
                 try:
                     torrent_path = _torrent_path(torrent.get("save_path", ""), item.get("name", ""))
-                    if target_file is not None and _path_key(torrent_path) in other_movie_paths:
+                    # A client may use a Sonarr file in place, even a file
+                    # absent from the last snapshot. Keep the scope boundary.
+                    if (((series_scope is not None or release is not None) and _under(torrent_path, movie_root)
+                         and _path_key(torrent_path) not in selected_paths)
+                            or other_movie_paths and _path_key(torrent_path) in other_movie_paths):
                         for domain in domains:
                             uncertain[domain].add(size)
-                        warn("Eine Torrent-Datei verweist auf eine andere Sonarr-Folge. Sie wird bei der Einzelprüfung nicht gelesen."
+                        warn("Eine Torrent-Datei verweist auf eine Sonarr-Folge außerhalb der Auswahl. Sie wird nicht gelesen."
                              if series else "Eine Torrent-Datei verweist auf einen anderen Radarr-Film; dieser wird bei der Einzelprüfung nicht gelesen.")
                         continue
                     file = _inspect(torrent_path, data_root, (torrent_root, movie_root))
@@ -596,6 +662,8 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     warn("Mindestens eine Torrent-Datei ist nicht sicher prüfbar; passende Filmgrößen bleiben unklar.")
                     continue
                 entry = {"file": file, "domains": domains, "name": str(torrent.get("name") or "Torrent")}
+                if release is not None:
+                    entry["hash"] = torrent_hash
                 by_identity[file.identity].append(entry)
                 by_size[file.st.st_size].append(entry)
 
@@ -637,8 +705,8 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                 file = _inspect(path, data_root, (movie_root,))
                 if file.st.st_size == 0:
                     raise _FileError("Die Folgendatei ist leer und nicht prüfbar." if series else "Die Radarr-Filmdatei ist leer und nicht prüfbar.")
-                if target_file is not None and file.signature != target_file.signature:
-                    raise _FileError("Die Filmdatei wurde während der Einzelprüfung geändert; erneut prüfen.")
+                if result.get("partial") and file.signature != target_signatures.get(raw['id']):
+                    raise _FileError("Die Datei wurde während der Einzelprüfung geändert. Bitte erneut prüfen.")
                 movie["size"] = file.st.st_size
             except _FileError as exc:
                 for domain in active:
@@ -669,6 +737,11 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     distinct = [entry for entry in stable_linked
                                 if entry["file"].path.resolve() != file.path.resolve()
                                 and file.st.st_nlink > 1 and entry["file"].st.st_nlink > 1]
+                    if release is not None and distinct:
+                        # Two torrents can share a display name. Cleanup requires the
+                        # exact hash and path. This evidence stays out of stored rows.
+                        result["verified_links"].setdefault(movie["id"], set()).update(
+                            (entry["hash"], str(entry["file"].path)) for entry in distinct)
                     movie["statuses"][domain] = _status(
                         "linked" if distinct else "shared",
                         "Hardlink zur Torrent-Datei bestätigt." if distinct else f"qBittorrent und {service} verwenden dieselbe Datei.",
@@ -745,6 +818,8 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                 else:
                     reason = ("Für diesen Tracker ist kein Torrent in qBittorrent vorhanden." if not tracker_torrents[domain]
                               else "Keine zugehörige identische Torrent-Datei in qBittorrent gefunden.")
+                    if release is not None:
+                        reason = "Im Nachscan wurde keine passende Torrent-Datei für diesen Tracker gefunden."
                     movie["statuses"][domain] = _status("missing", reason)
         emit("done", len(library), len(library), "Scan abgeschlossen.")
     except _Cancelled:

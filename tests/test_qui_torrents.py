@@ -204,6 +204,17 @@ class QuiTorrentAdapterTests(unittest.TestCase):
                 QuiTorrentClient(config(), session).login()
             self.assertTrue(all(call['url'].startswith('https://qui.example/base/') for call in session.calls))
 
+    def test_inventory_preserves_swarm_and_connected_counts_independently(self):
+        session = Session([Response(page([torrent(num_complete=4, num_seeds=0),
+                                          torrent('2' * 40, num_complete=0, num_seeds=0),
+                                          torrent('3' * 40, num_complete=None, num_seeds=True)]))])
+        first, second, third = QuiTorrentClient(config(), session).torrents()
+        self.assertEqual((first['num_complete'], first['num_seeds']), (4, 0))
+        self.assertEqual(second['num_complete'], 0)
+        self.assertNotIn('num_complete', third)
+        self.assertNotIn('num_seeds', third)
+        self.assertEqual(len(session.calls), 1)
+
     def test_inventory_reads_every_page_without_state_filters_and_checks_consistency(self):
         rows = [torrent(f'{index:040x}') for index in range(1, 4)]
         session = Session([Response(page(rows[:2], total=3, more=True)), Response(page(rows[2:], total=3))])

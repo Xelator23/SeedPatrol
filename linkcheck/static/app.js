@@ -48,18 +48,24 @@
     return library === 'sonarr' ? state.data?.config?.sonarr_configured === true : state.data?.config?.configured !== false;
   }
   function scopedBody(body, library) { return library === 'sonarr' ? { ...body, library } : body; }
+  const releaseView = createReleaseView({
+    $, el, api, errorText, state, formatBytes, formatDate, libraryName, returnFocus, render, refresh,
+    isBusy: trackerChangesBlocked, writeBlocked: torrentImportIsBlocked, expired: repairPlanExpired
+  });
   const seriesView = createSonarrBrowser({
     $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels,
     safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch: () => quiSearchAvailable('sonarr'),
-    isBusy: trackerChangesBlocked,
+    isBusy: trackerChangesBlocked, phaseLabel,
     search: (trigger, ids, scope) => openQuiSearch(trigger, null, false, { ids, scope, episodeOnly: !scope }),
     openImport: (file, trigger) => openTorrentImport(file, trigger, null, 'sonarr'),
     canImport: id => torrentImportAvailable(id, 'sonarr'),
-    scan: fileId => startScan(true, fileId, 'sonarr'),
+    scan: (fileId, scope) => startScan(true, fileId, 'sonarr', scope),
     openNfo, openNfoRepair,
     repair: (file, copies, trigger) => openRepair(file, copies, trigger, 'sonarr'),
+    release: (file, trigger) => releaseView.open('sonarr', file, trigger),
     selectionChanged: () => { renderSeries(); renderQuiSearch(); }
   });
+  const seedVault = createSeedVault({ $, el, api, errorText, state, settingsView, formatBytes, formatDate, libraryName, returnFocus, refresh, coverSizes, validCoverSize });
   function renderSeries() {
     if (state.page === 'sonarr') seriesView.render(state.data, selectedTrackers(), missingMode());
   }
@@ -281,7 +287,7 @@
   }
   function renderConnections() {
     const config = state.data?.config || {};
-    $('setup-panel').hidden = state.page === 'sonarr' || config.configured !== false;
+    $('setup-panel').hidden = ['sonarr', 'seedvault', 'settings'].includes(state.page) || config.configured !== false;
     const missing = Array.isArray(config.missing) ? config.missing : [];
     $('missing-settings').textContent = missing.length ? `Noch nicht hinterlegt: ${missing.join(', ')}` : '';
     const dl = $('connection-details');
@@ -523,6 +529,14 @@
       nfo.type = 'button'; nfo.setAttribute('aria-haspopup', 'dialog'); nfo.setAttribute('aria-label', 'NFO aus Torrent · ' + title);
       nfo.addEventListener('click', () => openNfoRepair('radarr', movie));
       (linkedView ? article : details).append(nfo);
+      if (movie.path && selected.length) {
+        const replace = el('button', 'button secondary compact movie-release-button', 'Release ersetzen');
+        replace.type = 'button';
+        replace.setAttribute('aria-haspopup', 'dialog');
+        replace.setAttribute('aria-label', 'Release ersetzen · ' + title);
+        replace.addEventListener('click', () => releaseView.open('radarr', movie, replace));
+        article.append(replace);
+      }
     }
     if (!linkedView && Number.isInteger(movie.id) && movie.id > 0 && selected.some(tracker => statusFor(movie, tracker.id).status === 'candidate')) {
       const scanButton = el('button', 'button movie-sha-button', 'SHA-Scan starten');
@@ -775,11 +789,16 @@
     if (!plan && !result && !error && !running) requestNfo(false);
   }
   function openRepair(movie, repairTrackers, trigger, library = 'radarr') {
-    if (trackerChangesBlocked() || repairIsBlocked() || state.data?.config?.repair_enabled !== true) return;
-    repairView.context = { library, movie_id: movie.id, title: String(movie.title || 'Film'), trackers: repairTrackers, tracker_id: repairTrackers[0].id };
+    if (trackerChangesBlocked() || repairIsBlocked() || state.data?.config?.repair_enabled !== true || !repairTrackers.length) return;
+    repairView.context = { library, movie_id: movie.id, series_scope: movie.series_scope, title: String(movie.title || 'Film'), trackers: repairTrackers, tracker_id: repairTrackers[0].id };
     repairView.choosing = true; repairView.error = ''; repairView.trigger = trigger;
     const select = $('repair-tracker'); select.replaceChildren();
     repairTrackers.forEach(tracker => { const option = el('option', '', trackerName(tracker)); option.value = tracker.id; select.append(option); });
+    const saved = state.data.repair?.plan;
+    if (movie.series_scope && repairTrackers.length === 1 && saved?.id && !repairPlanExpired(saved) && !repairSelectionChanged(saved)) {
+      repairView.choosing = false;
+      renderRepair(); $('repair-dialog').showModal(); return;
+    }
     renderRepair(); $('repair-dialog').showModal();
     if (repairTrackers.length === 1) startRepairPlan();
   }
@@ -787,24 +806,42 @@
     repairView.context = null; repairView.choosing = false; repairView.error = ''; repairView.trigger = $('repair-review');
     renderRepair(); $('repair-dialog').showModal();
   }
+  function repairSelectionChanged(plan) {
+    const selected = repairView.context;
+    return !!(selected && plan && (selected.series_scope || plan.series_scope) &&
+      (plan.library !== 'sonarr' || selected.library !== 'sonarr' || selected.tracker_id !== plan.tracker_id ||
+        !sameSeriesScope(plan.series_scope, selected.series_scope)));
+  }
   function renderRepair() {
     const repair = state.data?.repair || {}, scan = state.data?.scan || {};
     const running = repairIsRunning(), repairBlocked = repairIsBlocked(), blocked = trackerChangesBlocked() || repairBlocked, enabled = state.data?.config?.repair_enabled === true;
     const hidePrevious = repairView.choosing || repairView.pending === 'repair_plan';
-    const plan = hidePrevious ? null : repair.plan;
+    const mismatch = !hidePrevious && repairSelectionChanged(repair.plan);
+    const plan = hidePrevious || mismatch ? null : repair.plan;
     const result = hidePrevious || repairView.pending === 'repair_apply' ? null : repair.result;
     const recoveryWarnings = repairBlocked && Array.isArray(repair.recovery_warnings) ? repair.recovery_warnings.filter(message => typeof message === 'string' && message.trim()) : [];
-    const backendError = (!hidePrevious || repairBlocked) && typeof repair.error === 'string' ? repair.error : '';
+    const backendError = mismatch ? 'Der Reparaturplan gehört zu einer anderen Auswahl. Bitte erneut prüfen.'
+      : (!hidePrevious || repairBlocked) && typeof repair.error === 'string' ? repair.error : '';
     const error = [...new Set([repairView.error, backendError, ...recoveryWarnings].filter(Boolean))].join(' ');
     const awaitingConfirmation = repair.plan && !repair.result && !repair.error && !repairPlanExpired(repair.plan);
     $('repair-summary').hidden = !running && !repairBlocked && !awaitingConfirmation && !repairView.pending;
     $('repair-summary-text').textContent = repairBlocked ? 'Reparatur gesperrt: Sicherung prüfen.' : running || repairView.pending ? 'Hardlink-Vorgang läuft.' : repair.error ? 'Hardlink-Vorgang konnte nicht abgeschlossen werden.' : repair.result ? 'Ergebnis der Hardlink-Reparatur verfügbar.' : 'Hardlink-Plan bereit – Änderungen prüfen und bestätigen.';
     const targetApp = libraryName(plan?.library || result?.library || repairView.context?.library || scan.library);
-    $('repair-intro').textContent = 'Prüfe die Quelldateien aus qBittorrent, die genauen Ziele in ' + targetApp + ' und alle vorgesehenen Dateiaktionen. Erst deine Bestätigung führt den Plan aus.';
+    const scope = plan?.series_scope || result?.series_scope || repairView.context?.series_scope || (running && scan.series_scope);
+    $('repair-intro').textContent = scope
+      ? 'Der Checker prüft die SHA-Kopien für den gewählten Tracker erneut. Erst deine Bestätigung ersetzt die aufgeführten Episodendateien durch Hardlinks.'
+      : 'Prüfe die Quelldateien aus qBittorrent, die genauen Ziele in ' + targetApp + ' und alle vorgesehenen Dateiaktionen. Erst deine Bestätigung führt den Plan aus.';
+    $('repair-choose-note').textContent = targetApp === 'Sonarr'
+      ? 'Wähle den Tracker, dessen Torrent-Dateien als Quelle dienen sollen.'
+      : 'Der Plan prüft Filmdatei, Untertitel und NFO-Dateien vor der Änderung.';
+    $('repair-plan-note').textContent = targetApp === 'Sonarr'
+      ? 'Die Sonarr-Pfade und Dateinamen bleiben erhalten. NFOs und Untertitel bleiben unverändert.'
+      : 'Der Pfad der Radarr-Filmdatei bleibt erhalten. NFO-Dateien behalten ihren ursprünglichen Torrent-Dateinamen. Begleitdateien werden gemäß den angezeigten Aktionen geändert.';
     $('repair-title').textContent = String(plan?.title || result?.title || repairView.context?.title || scan.movie_title || 'Hardlink herstellen');
     $('repair-error').hidden = !error; $('repair-error').textContent = error;
     const status = running ? scan.cancel_requested ? 'Vorgang wird abgebrochen …' : `${phaseLabel(scan.phase)}${scan.detail ? ` · ${scan.detail}` : ''}` : repairView.pending ? 'Anfrage wird gestartet …' : repairBlocked ? 'Reparatur gesperrt: Sicherung prüfen.' : !enabled ? 'Hardlink-Reparatur deaktiviert. Aktivierung und Schreibzugriff sind unter „Verbindungen & Pfade“ beschrieben.' : !plan && !result && ['cancelled', 'canceled'].includes(scan.phase) ? 'Vorgang abgebrochen.' : '';
-    $('repair-status').hidden = !status; $('repair-status').textContent = status;
+    const count = running && scope && scan.total > 0 ? ' · ' + scan.current + ' / ' + scan.total + ' abgeschlossen' : '';
+    $('repair-status').hidden = !status; $('repair-status').textContent = status + count;
     $('repair-choose').hidden = !repairView.context || !!plan || !!result || running || !!repairView.pending;
     $('repair-tracker').disabled = blocked || !enabled;
     $('repair-plan-start').disabled = blocked || !enabled;
@@ -815,7 +852,9 @@
       const files = $('repair-files'); files.replaceChildren();
       if (plan) {
         const tracker = trackers().find(item => item.id === plan.tracker_id);
-        $('repair-source').textContent = [tracker ? trackerName(tracker) : plan.tracker_id, plan.torrent_name].filter(Boolean).join(' · ');
+        const total = plan.files?.length || 0;
+        const source = scope ? total + (total === 1 ? ' Episodendatei' : ' Episodendateien') : plan.torrent_name;
+        $('repair-source').textContent = [tracker ? trackerName(tracker) : plan.tracker_id, source].filter(Boolean).join(' · ');
         const kinds = { video: targetApp === 'Sonarr' ? 'Episodendatei' : 'Filmdatei', subtitle: 'Untertitel', nfo: 'NFO-Datei' };
         const actions = { link: 'Hardlink anlegen', replace: 'Datei durch Hardlink ersetzen', already_linked: 'Bereits verknüpft', remove: 'Alte NFO entfernen' };
         (Array.isArray(plan.files) ? plan.files : []).forEach(file => {
@@ -830,7 +869,12 @@
             if (file.source) paths.append(el('dt', '', 'Quelle · qBittorrent'), el('dd', '', file.source));
             paths.append(el('dt', '', 'Ziel · ' + targetApp), el('dd', '', file.target || '—'));
           }
-          item.append(heading, paths); files.append(item);
+          if (scope) {
+            const details = el('details', 'repair-episode');
+            details.append(el('summary', '', file.target?.split(/[\\/]/).pop() || 'Episodendatei'), heading, paths);
+            item.append(details);
+          } else item.append(heading, paths);
+          files.append(item);
         });
         const warnings = Array.isArray(plan.warnings) ? plan.warnings : [];
         const warningList = $('repair-warnings'); warningList.replaceChildren(); warningList.hidden = !warnings.length;
@@ -838,22 +882,23 @@
       }
       const resultNode = $('repair-result'); resultNode.replaceChildren();
       if (result) {
-        resultNode.append(el('strong', '', result.verified === true ? 'Hardlinks verifiziert' : 'Reparaturergebnis'));
         const counts = [];
         if (Number.isInteger(result.linked_count)) counts.push(`${result.linked_count} ${result.linked_count === 1 ? 'Hardlink hergestellt' : 'Hardlinks hergestellt'}`);
         if (Number.isInteger(result.already_linked_count) && result.already_linked_count > 0) counts.push(`${result.already_linked_count} bereits verknüpft`);
         if (Number.isInteger(result.removed_count) && result.removed_count > 0) counts.push(`${result.removed_count} ${result.removed_count === 1 ? 'alte NFO-Datei entfernt' : 'alte NFO-Dateien entfernt'}`);
-        if (counts.length) resultNode.append(el('p', '', counts.join(' · ')));
-        if (result.verified === true) resultNode.append(el('p', '', 'Die Verknüpfungen wurden nach der Änderung geprüft.'));
+        const heading = result.verified === true ? 'Hardlinks verifiziert' : 'Reparaturergebnis';
+        resultNode.append(el('strong', '', scope && counts.length ? counts.join(' · ') : heading));
+        if (!scope && counts.length) resultNode.append(el('p', '', counts.join(' · ')));
+        if (!scope && result.verified === true) resultNode.append(el('p', '', 'Die Verknüpfungen wurden nach der Änderung geprüft.'));
         if (typeof result.message === 'string' && result.message) resultNode.append(el('p', '', result.message));
       }
     }
     const expired = repairPlanExpired(plan);
-    $('repair-expiry').textContent = expired ? 'Dieser Plan ist abgelaufen. Starte die Planung an der Datei erneut.' : plan?.expires_at ? `Plan gültig bis ${formatDate(plan.expires_at)}.` : '';
+    $('repair-expiry').textContent = expired ? 'Dieser Plan ist abgelaufen. Starte die Planung erneut.' : plan?.expires_at ? `Plan gültig bis ${formatDate(plan.expires_at)}.` : '';
     $('repair-result').hidden = !result;
     $('repair-confirm').hidden = !plan || !!result;
     $('repair-confirm').textContent = Array.isArray(plan?.files) && plan.files.some(file => file.action === 'remove') ? 'Hardlinks herstellen & alte NFO entfernen' : 'Hardlinks jetzt herstellen';
-    $('repair-confirm').disabled = blocked || !enabled || expired || !plan?.id;
+    $('repair-confirm').disabled = blocked || !enabled || expired || !plan?.id || !!scope && !plan?.files?.length;
     $('repair-confirm').dataset.planId = plan?.id || '';
     $('repair-cancel').hidden = !running;
     $('repair-cancel').disabled = state.pending || !!scan.cancel_requested || scan.cancellable === false;
@@ -861,12 +906,12 @@
   }
   async function requestRepair(kind, body) {
     if (trackerChangesBlocked() || repairIsBlocked() || state.data?.config?.repair_enabled !== true) return;
-    const movieId = kind === 'repair_plan' ? body.movie_id : state.data?.repair?.plan?.movie_id;
+    const target = kind === 'repair_plan' ? body : state.data?.repair?.plan;
     state.pending = true; repairView.pending = kind; repairView.choosing = false; repairView.error = ''; render();
     try {
       await api(kind === 'repair_plan' ? '/api/repair/plan' : '/api/repair/apply', 'POST', body);
       state.scanGeneration += 1;
-      state.data.scan = { running: true, kind, library: body.library || state.data.repair?.plan?.library, movie_id: movieId, phase: kind, current: 0, total: 0, detail: 'Vorgang wird gestartet.', cancel_requested: false, cancellable: true };
+      state.data.scan = { running: true, kind, library: target.library, movie_id: target.movie_id ?? null, series_scope: target.series_scope, movie_title: target.title || repairView.context?.title, phase: kind, current: 0, total: 0, detail: 'Vorgang wird gestartet.', cancel_requested: false, cancellable: true };
       state.data.repair = { plan: null, result: null, error: null };
       await refresh();
     } catch (error) {
@@ -877,12 +922,13 @@
   function startRepairPlan() {
     const context = repairView.context;
     if (!context || !context.trackers.some(tracker => tracker.id === context.tracker_id)) return;
-    return requestRepair('repair_plan', scopedBody({ movie_id: context.movie_id, tracker_id: context.tracker_id }, context.library));
+    const selection = context.series_scope ? { series_scope: context.series_scope } : { movie_id: context.movie_id };
+    return requestRepair('repair_plan', scopedBody({ ...selection, tracker_id: context.tracker_id }, context.library));
   }
   function applyRepair() {
     const plan = state.data?.repair?.plan;
-    if (!plan?.id || $('repair-confirm').dataset.planId !== plan.id || repairPlanExpired(plan)) {
-      repairView.error = 'Der Plan ist nicht mehr gültig. Prüfe einen neuen Plan für die Datei.'; renderRepair(); return;
+    if (!plan?.id || $('repair-confirm').dataset.planId !== plan.id || repairPlanExpired(plan) || repairSelectionChanged(plan)) {
+      repairView.error = 'Der Plan ist nicht mehr gültig. Prüfe einen neuen Plan für die Auswahl.'; renderRepair(); return;
     }
     return requestRepair('repair_apply', { plan_id: plan.id });
   }
@@ -1923,6 +1969,10 @@
     return requestTorrentImport('import_apply', { plan_id: plan.id }, plan.movie_id);
   }
   function phaseLabel(phase) {
+    if (phase === 'release_sources') return 'Torrent-Dateien prüfen';
+    if (phase === 'release_preview') return 'Releases vergleichen';
+    if (phase === 'release_apply') return 'Release ersetzen';
+    if (phase === 'seedvault') return 'SeedVault';
     if (phase === 'nfo_repair_plan') return 'NFOs aus Torrents prüfen';
     if (phase === 'nfo_repair_apply') return 'NFOs in der Bibliothek verlinken';
     if (phase === 'nfo_plan') return 'Fehlende NFOs prüfen';
@@ -1952,6 +2002,7 @@
   function updateMovieScanActions() {
     const scan = state.data?.scan || {};
     const blocked = trackerChangesBlocked() || state.data?.config?.configured === false;
+    $('movie-grid').querySelectorAll('.movie-release-button').forEach(button => { button.disabled = blocked; });
     $('movie-grid').querySelectorAll('.movie-qui-button').forEach(button => {
       button.disabled = !quiSearchAvailable() || !selectedIds().length; button.textContent = 'Cross-seed Prüfung';
       const hint = $(button.getAttribute('aria-describedby')); if (hint) { hint.hidden = quiConfigured() && selectedIds().length > 0; hint.textContent = !selectedIds().length ? 'Wähle zuerst die Such-Tracker auf der Tracker-Seite aus.' : 'Qui und Instanz in Settings einrichten.'; }
@@ -1959,7 +2010,7 @@
     $('movie-grid').querySelectorAll('.movie-sha-button').forEach(button => {
       const movieId = Number(button.dataset.movieId);
       const starting = state.pending && state.pendingLibrary !== 'sonarr' && state.pendingMovieId === movieId;
-      const active = scan.running && scan.library !== 'sonarr' && scan.movie_id === movieId && !['nfo_repair_plan', 'nfo_repair_apply', 'repair_plan', 'repair_apply', 'import_plan', 'import_apply', 'qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(scan.kind);
+      const active = scan.running && scan.library !== 'sonarr' && scan.movie_id === movieId && !['nfo_repair_plan', 'nfo_repair_apply', 'repair_plan', 'repair_apply', 'release_preview', 'release_apply', 'import_plan', 'import_apply', 'qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(scan.kind);
       button.disabled = Boolean(blocked);
       button.textContent = active ? 'Wird geprüft …' : starting ? 'Wird gestartet …' : 'SHA-Scan starten';
       button.setAttribute('aria-busy', String(Boolean(active || starting)));
@@ -1990,14 +2041,16 @@
   }
   function renderScan() {
     renderNfo();
+    releaseView.render();
     const scan = state.data?.scan || {};
     const running = Boolean(scan.running);
     const enabled = libraryReady(currentLibrary()) && !state.pending && !running && quiSearchView.data?.running !== true;
     $('scan-fast').disabled = !enabled; $('scan-deep').disabled = !enabled;
     updateMovieScanActions();
     seriesView.updateActions();
-    $('scan-panel').hidden = !running;
+    $('scan-panel').hidden = !running || (scan.kind === 'seedvault' && state.page === 'seedvault');
     $('scan-phase').textContent = scan.cancel_requested ? 'Scan wird abgebrochen …' : (scan.library === 'sonarr' ? 'Sonarr · ' : '') + phaseLabel(scan.phase);
+    if (running && scan.library === 'sonarr' && scan.series_scope) $('scan-phase').textContent += ' · ' + (scan.movie_title || seriesScopeTitle(scan.series_scope));
     if (running && ['nfo_plan', 'nfo_apply'].includes(scan.kind)) {
       const nfo = state.data.nfo;
       $('scan-phase').textContent += ' · ' + (nfo?.series_id == null ? 'Alle Serien' : nfo.series_title || 'Serie ' + nfo.series_id);
@@ -2035,19 +2088,27 @@
     if (running && snapshot) last += ' · Vorheriges Ergebnis bleibt während des Scans sichtbar.';
     if (!running && ['cancelled', 'canceled'].includes(scan.phase)) last += ' · Letzter Scan abgebrochen.';
     $('last-scan').textContent = last;
-    const announcement = running ? phaseLabel(scan.phase) : state.wasRunning ? ['qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(state.lastRunningKind) ? 'Qui-Vorgang beendet. Details stehen in History.' : scan.error ? 'Scan fehlgeschlagen. Die letzte Auswertung bleibt sichtbar.' : ['cancelled', 'canceled'].includes(scan.phase) ? 'Scan abgebrochen.' : 'Scan beendet. Ergebnisse aktualisiert.' : '';
+    let announcement = '';
+    if (running) announcement = phaseLabel(scan.phase);
+    else if (state.wasRunning) {
+      if (['release_preview', 'release_apply'].includes(state.lastRunningKind)) announcement = 'Release-Vorgang beendet.';
+      else if (['qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(state.lastRunningKind)) announcement = 'Qui-Vorgang beendet. Details stehen in History.';
+      else if (scan.error) announcement = 'Scan fehlgeschlagen. Die letzte Auswertung bleibt sichtbar.';
+      else announcement = ['cancelled', 'canceled'].includes(scan.phase) ? 'Scan abgebrochen.' : 'Scan beendet. Ergebnisse aktualisiert.';
+    }
     if (announcement && announcement !== state.lastAnnouncement) { $('scan-announcement').textContent = announcement; state.lastAnnouncement = announcement; }
     state.wasRunning = running;
     if (running) state.lastRunningKind = scan.kind || '';
   }
-  const pageNames = { movies: 'Radarr', sonarr: 'Sonarr', trackers: 'Tracker', history: 'History', settings: 'Settings' };
-  const pageDescriptions = { movies: 'Filme mit fehlenden oder ungeprüften Hardlinks.', sonarr: 'Serien mit fehlenden oder ungeprüften Hardlinks.', trackers: 'Auswahl, Namen und Adressen an einem Ort.', history: 'Gespeicherte Scans, SHA-Prüfungen, Reparaturen und Importe.', settings: 'Verbindungen und Ordner direkt im Checker verwalten.' };
+  const pageNames = { movies: 'Radarr', sonarr: 'Sonarr', seedvault: 'SeedVault', trackers: 'Tracker', history: 'History', settings: 'Settings' };
+  const pageDescriptions = { movies: 'Filme mit fehlenden oder ungeprüften Hardlinks.', sonarr: 'Serien mit fehlenden oder ungeprüften Hardlinks.', seedvault: 'Torrents aus deinen Kategorien mit Radarr und Sonarr abgleichen.', trackers: 'Auswahl, Namen und Adressen an einem Ort.', history: 'Gespeicherte Scans, SHA-Prüfungen, Reparaturen und Importe.', settings: 'Verbindungen und Ordner direkt im Checker verwalten.' };
   function navigatePage(page, focus = false) {
     const previousLibrary = currentLibrary();
     state.page = Object.prototype.hasOwnProperty.call(pageNames, page) ? page : 'movies';
     document.querySelectorAll('[data-page]').forEach(section => { section.hidden = section.dataset.page !== state.page; });
     document.querySelectorAll('[data-page-link]').forEach(link => { if (link.dataset.pageLink === state.page) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
     $('page-heading').textContent = pageNames[state.page]; $('page-description').textContent = pageDescriptions[state.page];
+    $('page-description').hidden = state.page === 'settings';
     const library = ['movies', 'sonarr'].includes(state.page);
     document.querySelector('.scan-actions').hidden = !library; $('last-scan').hidden = !library;
     $('library-hint').hidden = !library;
@@ -2058,12 +2119,13 @@
     if (focus) $('page-heading').focus({ preventScroll: true });
     if (state.page === 'history') loadHistory();
     if (state.page === 'settings' && !settingsView.loaded && !settingsView.loading) loadSettings();
+    seedVault.navigate();
   }
   function returnFocus(trigger) {
     if (trigger?.isConnected && !trigger.disabled && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
     else $(state.page === 'movies' ? 'movie-search' : state.page === 'sonarr' ? 'series-search' : 'page-heading').focus({ preventScroll: true });
   }
-  const historyKinds = { scan: 'Scan', sha: 'SHA-Prüfung', repair: 'Hardlink-Reparatur', import: 'Torrent-Import', qui: 'Qui · Cross-Seed' };
+  const historyKinds = { scan: 'Scan', sha: 'SHA-Prüfung', repair: 'Hardlink-Reparatur', release: 'Release-Wechsel', import: 'Torrent-Import', qui: 'Qui · Cross-Seed', seedvault: 'SeedVault' };
   const historyStatuses = { success: 'Abgeschlossen', error: 'Fehlgeschlagen', cancelled: 'Abgebrochen' };
   async function loadHistory() {
     const requestId = ++historyView.requestId;
@@ -2097,7 +2159,7 @@
     const list = $('history-list'); list.replaceChildren();
     historyView.items.forEach(item => {
       const row = el('article', 'history-row'); row.dataset.historyId = String(item.id);
-      const icon = el('span', `history-icon ${item.status}`, { scan: '↻', sha: '◇', repair: '↔', import: '⇣', qui: '⇄' }[item.kind] || '•'); icon.setAttribute('aria-hidden', 'true');
+      const icon = el('span', `history-icon ${item.status}`, { scan: '↻', sha: '◇', repair: '↔', release: '⇆', import: '⇣', qui: '⇄', seedvault: '▤' }[item.kind] || '•'); icon.setAttribute('aria-hidden', 'true');
       const copy = el('div', 'history-copy'); copy.append(el('h3', '', item.movie_title || item.title || 'Vorgang'));
       const meta = el('p', 'history-meta'); meta.append(el('span', '', libraryName(item.library)), el('span', '', historyKinds[item.kind] || 'Vorgang'), el('span', `history-status ${item.status}`, historyStatuses[item.status] || 'Ergebnis'));
       copy.append(meta); if (item.summary) copy.append(el('p', 'history-description', item.summary));
@@ -2131,12 +2193,13 @@
     else if (item.status === 'error' && ['scan', 'sha', 'repair', 'import'].includes(item.kind)) addDetail(details, 'Fehlergrund', 'Für diesen Eintrag wurde kein Fehlergrund gespeichert.');
     if (item.created_at) addDetail(details, 'Zeitpunkt', formatDate(item.created_at));
     if (item.title && item.title !== item.movie_title) addDetail(details, 'Bezeichnung', item.title);
+    if (item.kind === 'release' && item.details?.backup_id) addDetail(details, 'Sicherung unter DATA_ROOT', item.details.backup_id);
     const names = { stage: 'Schritt', scope: 'Umfang', deep: 'SHA-Tiefenscan', complete: 'Vollständig', verified: 'Verifiziert', stopped: 'Torrent gestoppt', started: 'Torrent gestartet', recovered: 'Import erneut geprüft', already_started: 'Bereits gestartet', missing_nfo_count: 'Noch fehlende NFOs', missing_subtitle_count: 'Noch fehlende Untertitel', blocked: 'Weitere Schreibvorgänge gesperrt', movie_blocked: 'Nur dieser Film benötigt Importprüfung', movie_count: 'Geprüfte Filme', library_count: 'Filme in der Bibliothek', excluded_no_file: 'Ohne Filmdatei ausgelassen', warning_count: 'Hinweise', file_count: 'Dateien', tracker_count: 'Tracker', linked_count: 'Hardlinks hergestellt', already_linked_count: 'Bereits verknüpft', removed_count: 'Entfernte Dateien', bytes_done: 'Geprüfte Daten', bytes_total: 'Datenumfang', duration_seconds: 'Dauer', run_id: 'Qui-Auftrag', directory_id: 'Qui-Verzeichnis-ID', instance_id: 'Qui-Instanz-ID', matches_found: 'Qui-Treffer', torrents_added: 'In Qui hinzugefügt', files_found: 'Dateien gefunden', files_skipped: 'Dateien übersprungen' };
-    const values = { preview: 'Vorschau', apply: 'Ausführung', recovery: 'Wiederaufnahme', scan: 'Scan', library: 'Gesamte Bibliothek', movie: 'Ein Film' };
+    const values = { preview: 'Vorschau', apply: 'Ausführung', recovery: item.kind === 'seedvault' ? 'Übernahme fortsetzen' : 'Wiederaufnahme', scan: 'Scan', library: 'Gesamte Bibliothek', movie: 'Ein Film' };
     if (item.library === 'sonarr') {
       Object.assign(names, { movie_blocked: 'Für diese Datei ist eine Importprüfung nötig', movie_count: 'Geprüfte Dateien', library_count: 'Folgen in der Bibliothek', excluded_no_file: 'Ohne Datei ausgelassen', series_count: 'Serien', episode_count: 'Folgen' });
       values.movie = 'Eine Episodendatei';
-      values.series = 'Eine Serie';
+      values.series = 'Serie oder Staffel';
     }
     if (item.details && typeof item.details === 'object') Object.entries(names).forEach(([key, name]) => {
       const value = item.details[key]; if (value === undefined || value === null || typeof value === 'object') return;
@@ -2144,6 +2207,7 @@
       addDetail(details, name, text);
     });
     renderHistoryImportRecovery(item);
+    seedVault.historyDetails(item, details);
   }
   function renderHistoryImportRecovery(item) {
     let section = $('history-import-recovery');
@@ -2231,6 +2295,40 @@
     finally { historyView.pending = false; updateHistoryControls(); }
   }
   const settingFields = ['radarr_url', 'radarr_public_url', 'sonarr_url', 'sonarr_public_url', 'series_root', 'qbit_url', 'qbit_username', 'data_root', 'movie_root', 'torrent_root', 'qui_url'];
+  const settingsTabs = [...document.querySelectorAll('#page-settings [role=tab]')];
+  function showSettingsTab(tab) {
+    for (const button of settingsTabs) {
+      button.setAttribute('aria-selected', String(button === tab));
+      button.tabIndex = button === tab ? 0 : -1;
+      $(button.getAttribute('aria-controls')).hidden = button !== tab;
+    }
+    // Connections and paths share one draft. SeedVault and appearance save separately.
+    $('settings-form').hidden = $('settings-connections').hidden && $('settings-paths').hidden;
+    document.querySelector('.system-panel').hidden = $('settings-form').hidden;
+    $('sv-connection-hint').hidden = !settingsView.dirty;
+    if (!$('settings-vault').hidden && state.page === 'settings') seedVault.navigate();
+  }
+  settingsTabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => showSettingsTab(tab));
+    tab.addEventListener('keydown', event => {
+      const last = settingsTabs.length - 1;
+      const next = { ArrowLeft: index ? index - 1 : last, ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last }[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      settingsTabs[next].focus();
+      showSettingsTab(settingsTabs[next]);
+    });
+  });
+  function validSettings() {
+    const invalid = $('settings-form').querySelector('input:invalid, select:invalid');
+    if (!invalid) return true;
+    const panel = invalid.closest('[role=tabpanel]');
+    showSettingsTab($(panel.getAttribute('aria-labelledby')));
+    const service = invalid.closest('details');
+    if (service) service.open = true;
+    invalid.reportValidity();
+    return false;
+  }
   function normalizedQuiUrl() { return $('setting-qui_url').value.trim().replace(/\/+$/, ''); }
   function renderQuiInstances(selected = $('setting-qui_instance_id').value) {
     const select = $('setting-qui_instance_id'); select.replaceChildren(new Option('Instanz auswählen', ''));
@@ -2263,32 +2361,53 @@
   function fillSettings(data) {
     const values = data.settings || {};
     settingFields.forEach(key => { $(`setting-${key}`).value = typeof values[key] === 'string' ? values[key] : ''; });
-    $('setting-torrent_backend').value = values.torrent_backend === 'qui' ? 'qui' : 'qbit';
+    const quiBackend = values.torrent_backend === 'qui';
+    $('setting-torrent_backend').value = quiBackend ? 'qui' : 'qbit';
     $('setting-repair_enabled').checked = values.repair_enabled === true;
-    $('setting-radarr_api_key').value = ''; $('setting-qbit_password').value = '';
-    $('setting-sonarr_api_key').value = ''; $('setting-clear_sonarr_api_key').checked = false;
-    $('sonarr-secret-state').textContent = data.secrets?.sonarr_api_key_configured ? 'API-Key hinterlegt. Leer lassen, um ihn beizubehalten.' : 'Noch kein Sonarr-API-Key hinterlegt.';
-    $('setting-clear_radarr_api_key').checked = false; $('setting-clear_qbit_password').checked = false;
-    $('setting-qui_api_key').value = ''; $('setting-clear_qui_api_key').checked = false; quiSettings.keyConfigured = data.secrets?.qui_api_key_configured === true;
-    $('qui-secret-state').textContent = quiSettings.keyConfigured ? 'API-Key hinterlegt. Leer lassen, um ihn beizubehalten.' : 'Noch kein Qui-API-Key hinterlegt.';
+    quiSettings.keyConfigured = data.secrets?.qui_api_key_configured === true;
     if (quiSettings.sourceUrl !== normalizedQuiUrl()) { quiSettings.instances = []; quiSettings.directories = []; }
-    quiSettings.sourceUrl = normalizedQuiUrl(); renderQuiInstances(Number.isInteger(values.qui_instance_id) ? values.qui_instance_id : null); $('qui-test-error').hidden = true;
-    $('radarr-secret-state').textContent = data.secrets?.radarr_api_key_configured ? 'API-Key hinterlegt. Leer lassen, um ihn beizubehalten.' : 'Noch kein API-Key hinterlegt.';
-    $('qbit-secret-state').textContent = data.secrets?.qbit_password_configured ? 'Passwort hinterlegt. Leer lassen, um es beizubehalten.' : 'Kein Passwort hinterlegt.';
+    quiSettings.sourceUrl = normalizedQuiUrl();
+    renderQuiInstances(Number.isInteger(values.qui_instance_id) ? values.qui_instance_id : null);
+    $('qui-test-error').hidden = true;
+    $('qui-test-status').textContent = '';
+    for (const service of ['radarr', 'sonarr', 'qbit', 'qui']) {
+      const isQbit = service === 'qbit';
+      const key = service + (isQbit ? '_password' : '_api_key');
+      const stored = Boolean(data.secrets?.[key + '_configured']);
+      const clear = $('setting-clear_' + key);
+      clear.checked = false;
+      clear.closest('label').hidden = !stored;
+      const input = $('setting-' + key);
+      input.value = '';
+      input.placeholder = stored ? 'Gespeicherten Wert behalten' : (isQbit ? 'Passwort eingeben' : 'API-Key eingeben');
+      $(service + '-secret-state').textContent = stored ? (isQbit ? 'Passwort hinterlegt' : 'API-Key hinterlegt') : '';
+
+      // Describe saved configuration only. A successful connection needs an explicit test.
+      const address = values[service + '_url'];
+      const host = $(service + '-host');
+      host.textContent = address && URL.canParse(address) ? new URL(address).host : '';
+      const required = service === 'radarr' || service === (quiBackend ? 'qui' : 'qbit');
+      const ready = address && (isQbit || stored) && (service !== 'qui' || values.qui_instance_id);
+      const status = $(service + '-state');
+      status.dataset.state = ready ? 'ready' : required || address ? 'incomplete' : 'optional';
+      status.textContent = ready ? 'Eingerichtet' : address ? 'Unvollständig' : required ? 'Einrichten' : 'Optional';
+      if (!settingsView.loaded && required && !ready) $('settings-' + service + '-fields').open = true;
+    }
+    for (const id of ['connections', 'paths']) $('settings-tab-' + id).classList.remove('has-changes');
     settingsView.loaded = true; settingsView.dirty = false;
+    $('sv-connection-hint').hidden = true;
   }
   function updateSettingsControls() {
     const blocked = settingsView.loading || settingsView.busy || state.pending || Boolean(state.data?.scan?.running);
     $('settings-form').querySelectorAll('input,select').forEach(input => { input.disabled = blocked || !settingsView.loaded; });
     const quiBackend = $('setting-torrent_backend').value === 'qui';
     $('settings-qbit-fields').hidden = quiBackend; $('settings-torrent-backend-note').hidden = !quiBackend;
-    $('settings-torrent-backend-note').textContent = 'Qui verwendet die unten gewählte Instanz. Direkte qBittorrent-Zugangsdaten bleiben gespeichert. Bestätigte .torrent-Importe werden über Qui in dieser Instanz übernommen und nach der Datenprüfung ab 99 % automatisch gestartet, wenn alle Videodateien vollständig sind.';
+    $('qui-purpose').textContent = quiBackend ? 'Torrent-Zugriff & Cross-Seed' : 'Cross-Seed';
     $('settings-qbit-fields').querySelectorAll('input').forEach(input => { input.disabled = blocked || !settingsView.loaded || quiBackend; });
     $('setting-qbit_url').required = !quiBackend;
     $('setting-qui_url').required = quiBackend; $('setting-qui_instance_id').required = quiBackend;
     $('setting-qui_api_key').required = quiBackend && !quiSettings.keyConfigured && !$('setting-clear_qui_api_key').checked;
-    const quiContext = quiBackend ? 'Der Checker liest Torrents und Tracker über diese Qui-Instanz.' : 'Der Checker liest Torrents direkt aus qBittorrent.';
-    $('settings-qui-context').textContent = quiContext + ' Die Cross-Seed-Suche benötigt in Qui „Indexers → Read“. Ordne die Tracker im Checker den passenden Indexern zu. Den automatischen Import bestätigter Treffer kannst du für jede Radarr- oder Sonarr-Suche separat aktivieren.';
+    $('settings-qui-context').textContent = (quiBackend ? 'Wähle die Instanz für Torrents und Tracker. ' : 'Torrents liest der Checker direkt aus qBittorrent. ') + 'Für die Cross-Seed-Suche braucht Qui „Indexers → Read“. Die Indexer ordnest du unter „Tracker“ zu.';
     $('setting-radarr_api_key').disabled ||= $('setting-clear_radarr_api_key').checked;
     $('setting-sonarr_api_key').disabled ||= $('setting-clear_sonarr_api_key').checked;
     $('setting-series_root').required = !!$('setting-sonarr_url').value.trim();
@@ -2322,7 +2441,7 @@
     return draft;
   }
   async function submitSettings(test = false) {
-    if (!settingsView.loaded || settingsView.busy || state.pending || state.data?.scan?.running || !$('settings-form').reportValidity()) return;
+    if (!settingsView.loaded || settingsView.busy || state.pending || state.data?.scan?.running || !validSettings()) return;
     const draft = settingsDraft(); settingsView.busy = true; state.pending = true; $('settings-error').hidden = true; $('settings-feedback').textContent = test ? 'Verbindungen werden geprüft …' : 'Settings werden gespeichert …'; render();
     try {
       const data = await api(test ? '/api/settings/test' : '/api/settings', test ? 'POST' : 'PUT', draft);
@@ -2332,7 +2451,7 @@
         $('settings-feedback').textContent = 'Verbindungstest abgeschlossen. Der Entwurf wurde nicht gespeichert.';
       } else {
         if (data.sonarr_requires_rescan) { state.data.sonarr_snapshot = null; $('nav-series-count').textContent = ''; }
-        fillSettings(data); $('settings-test-results').replaceChildren(); $('settings-feedback').textContent = data.requires_rescan || data.sonarr_requires_rescan ? 'Gespeichert. Neuer Scan erforderlich für ' + [data.requires_rescan && 'Radarr', data.sonarr_requires_rescan && 'Sonarr'].filter(Boolean).join(' und ') + '.' : 'Settings gespeichert.'; await refresh();
+        fillSettings(data); seedVault.connectionChanged(); $('settings-test-results').replaceChildren(); $('settings-feedback').textContent = data.requires_rescan || data.sonarr_requires_rescan ? 'Gespeichert. Neuer Scan erforderlich für ' + [data.requires_rescan && 'Radarr', data.sonarr_requires_rescan && 'Sonarr'].filter(Boolean).join(' und ') + '.' : 'Settings gespeichert.'; await refresh();
       }
     } catch (error) { $('settings-error').textContent = errorText(error); $('settings-error').hidden = false; $('settings-feedback').textContent = ''; }
     finally { settingsView.busy = false; state.pending = false; render(); }
@@ -2340,6 +2459,7 @@
   function render() {
     if (!state.data) return;
     $('app-version').textContent = state.data.version ? `· ${state.data.version}` : '';
+    seedVault.updateControls();
     renderConnections(); renderTrackers(); renderSeries(); renderScan(); renderMovies(); renderTrackerManager(); renderRepair(); renderTorrentImport(); renderQui(); renderQuiBatch(); renderQuiSearch(); updateSettingsControls(); refreshOpenImportHistory();
   }
   async function refresh() {
@@ -2357,7 +2477,7 @@
       else $('nav-series-count').textContent = '';
       if ((generation !== state.preferenceGeneration || state.preferenceWrites > 0) && state.data) data.preferences = state.data.preferences;
       // An older poll must not unlock scan actions after a successful launch.
-      if (scanGeneration !== state.scanGeneration && state.data) { data.scan = state.data.scan; data.repair = state.data.repair; data.nfo = state.data.nfo; data.nfo_repair = state.data.nfo_repair; data.torrent_import = state.data.torrent_import; data.qui = state.data.qui; }
+      if (scanGeneration !== state.scanGeneration && state.data) { data.scan = state.data.scan; data.repair = state.data.repair; data.release = state.data.release; data.nfo = state.data.nfo; data.nfo_repair = state.data.nfo_repair; data.torrent_import = state.data.torrent_import; data.qui = state.data.qui; }
       state.data = data;
       $('connection-label').textContent = data.config?.configured === false ? 'Einrichtung erforderlich' : 'Dashboard verbunden';
       $('connection-dot').className = 'connection-dot online';
@@ -2419,14 +2539,16 @@
     } catch (error) { $('tracker-sync-feedback').textContent = `Qui-Tracker konnten nicht aktualisiert werden: ${errorText(error)}`; }
     finally { state.pending = false; render(); }
   }
-  async function startScan(deep, movieId = null, library = currentLibrary()) {
+  async function startScan(deep, movieId = null, library = currentLibrary(), scope = null) {
     if (state.pending || state.data?.scan?.running || !libraryReady(library)) return;
     if (movieId !== null && (!deep || !Number.isInteger(movieId) || movieId <= 0)) return;
+    if (scope && (library !== 'sonarr' || !deep || movieId !== null)) return;
     state.pending = true; state.pendingMovieId = movieId; state.pendingLibrary = library; showNotice(''); render();
     try {
-      await api('/api/scan', 'POST', scopedBody(movieId === null ? { deep } : { deep, movie_id: movieId }, library));
+      const body = scope ? { deep, series_scope: scope } : movieId === null ? { deep } : { deep, movie_id: movieId };
+      await api('/api/scan', 'POST', scopedBody(body, library));
       state.scanGeneration += 1;
-      state.data.scan = { running: true, library, movie_id: movieId, phase: 'connect', current: 0, total: 0, detail: movieId === null ? 'Scan wird gestartet.' : library === 'sonarr' ? 'SHA-Scan für diese Datei wird gestartet.' : 'SHA-Scan für diesen Film wird gestartet.', cancel_requested: false };
+      state.data.scan = { running: true, library, movie_id: movieId, series_scope: scope, phase: 'connect', current: 0, total: 0, detail: movieId === null ? 'Scan wird gestartet.' : library === 'sonarr' ? 'SHA-Scan für diese Datei wird gestartet.' : 'SHA-Scan für diesen Film wird gestartet.', cancel_requested: false };
       await refresh();
     }
     catch (error) { showNotice(`Scan konnte nicht gestartet werden: ${errorText(error)}`); }
@@ -2537,7 +2659,8 @@
   $('qui-dismiss-dialog').addEventListener('cancel', event => { if (quiView.pending) event.preventDefault(); });
   $('qui-dismiss-dialog').addEventListener('close', () => { const trigger = $('qui-dismiss'); if (trigger.getClientRects().length && !trigger.disabled) trigger.focus(); else if ($('qui-dialog').open) $('qui-close').focus(); });
   $('connection-test').addEventListener('click', testConnections);
-  $('setup-test').addEventListener('click', () => { window.location.hash = 'settings'; });
+  $('setup-test').addEventListener('click', () => { showSettingsTab($('settings-tab-connections')); window.location.hash = 'settings'; });
+  $('sv-configure').addEventListener('click', () => showSettingsTab($('settings-tab-vault')));
   $('movie-search').addEventListener('input', event => { state.query = event.target.value; renderMovies(); });
   $('cover-size').addEventListener('input', event => { applyCoverSize(event.target.value, true); });
   $('manage-trackers').addEventListener('click', () => openTrackerManager());
@@ -2568,7 +2691,19 @@
   $('history-delete-dialog').addEventListener('close', () => { returnFocus(historyView.deleteTrigger); historyView.deleteTrigger = null; });
   $('history-delete-dialog').addEventListener('cancel', event => { if (historyView.pending) event.preventDefault(); });
   $('settings-form').addEventListener('submit', event => { event.preventDefault(); submitSettings(); });
-  $('settings-form').addEventListener('input', () => { settingsView.dirty = true; $('settings-feedback').textContent = 'Ungespeicherte Änderungen.'; });
+  $('settings-form').addEventListener('input', event => {
+    settingsView.dirty = true;
+    $('settings-feedback').textContent = 'Ungespeicherte Änderungen · Verbindungen und Ordner werden gemeinsam gespeichert.';
+    $('settings-test-results').replaceChildren();
+    const panel = event.target.closest('[role=tabpanel]');
+    $(panel.getAttribute('aria-labelledby')).classList.add('has-changes');
+    const service = event.target.closest('.settings-service');
+    if (service) {
+      const status = service.querySelector('.service-state');
+      status.textContent = 'Geändert';
+      status.dataset.state = 'changed';
+    }
+  });
   ['setting-clear_radarr_api_key', 'setting-clear_sonarr_api_key', 'setting-clear_qbit_password', 'setting-clear_qui_api_key'].forEach(id => $(id).addEventListener('change', updateSettingsControls));
   $('setting-sonarr_url').addEventListener('input', updateSettingsControls);
   $('setting-data_root').addEventListener('change', () => {
@@ -2578,10 +2713,14 @@
   });
   ['setting-qui_url', 'setting-qui_api_key'].forEach(id => $(id).addEventListener('input', updateSettingsControls));
   $('setting-qui_url').addEventListener('change', () => { if (normalizedQuiUrl() !== quiSettings.sourceUrl) { quiSettings.instances = []; quiSettings.directories = []; quiSettings.sourceUrl = normalizedQuiUrl(); renderQuiInstances(null); } });
-  $('setting-qui_instance_id').addEventListener('change', () => { settingsView.dirty = true; $('settings-feedback').textContent = 'Ungespeicherte Änderungen.'; renderQuiDirectories(); });
+  $('setting-qui_instance_id').addEventListener('change', renderQuiDirectories);
   $('qui-test').addEventListener('click', testQuiSettings);
   $('settings-test').addEventListener('click', () => submitSettings(true));
-  $('setting-torrent_backend').addEventListener('change', () => { settingsView.dirty = true; $('settings-feedback').textContent = 'Ungespeicherte Änderungen.'; updateSettingsControls(); });
+  $('setting-torrent_backend').addEventListener('change', () => {
+    updateSettingsControls();
+    const service = $('setting-torrent_backend').value === 'qui' ? 'qui' : 'qbit';
+    $('settings-' + service + '-fields').open = true;
+  });
   $('settings-reload').addEventListener('click', () => { $('settings-feedback').textContent = ''; $('settings-test-results').replaceChildren(); loadSettings(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   $('scan-fast').disabled = true; $('scan-deep').disabled = true;
