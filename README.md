@@ -16,8 +16,8 @@ Der Checker braucht Zugriff auf dieselben Dateien unter denselben Pfaden wie dei
 
 | Umgebung | So startest du |
 | --- | --- |
-| [Docker Compose auf Unraid](docs/handbuch.md#auf-unraid-starten) | Konfiguriere die gemeinsamen Ordner und baue das Image `seedpatrol:local` aus diesem Repository. |
-| [Unraid mit Docker-Vorlage](docs/handbuch.md#unraid-docker-template) | Baue das lokale Image und füge den Container mit der [XML-Vorlage](docs/unraid.xml) hinzu. |
+| [Docker Compose](docs/handbuch.md#auf-unraid-starten) | Konfiguriere die gemeinsamen Ordner und baue das Image `seedpatrol:local` aus diesem Repository. |
+| [Unraid Template](docs/handbuch.md#unraid-docker-template) | Baue das lokale Image und füge den Container mit der [XML-Vorlage](docs/unraid.xml) hinzu. |
 | [Python und uv](docs/handbuch.md#ohne-docker-mit-pythonuv-starten) | Starte den Checker direkt auf dem Rechner, der auf die Medien zugreifen kann. |
 
 Für einen lokalen Test mit [uv](https://docs.astral.sh/uv/getting-started/installation/) genügen diese Befehle.
