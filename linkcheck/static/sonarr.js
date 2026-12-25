@@ -26,7 +26,7 @@ function seriesCoverFormats(files, mediaLabels) {
 // Single actions address an episode file. Scope actions explicitly target
 // a season or series, independent of filters and the first visible episode.
 function createSonarrBrowser({
-  $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels,
+  $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels, posterUrl = url => url,
   safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch, isBusy, phaseLabel,
   search, scan, repair, release, openImport, canImport, openNfo, openNfoRepair, selectionChanged
 }) {
@@ -104,7 +104,7 @@ function createSonarrBrowser({
     image.alt = '';
     image.addEventListener('load', () => { fallback.hidden = true; });
     image.addEventListener('error', () => { image.hidden = true; fallback.hidden = false; });
-    image.src = '/api/sonarr/posters/' + info.series_id;
+    image.src = posterUrl('/api/sonarr/posters/' + info.series_id);
     poster.append(image);
     const top = el('span', 'poster-top');
     const statuses = new Set(matches.flatMap(f => statusRows(f).map(entry => entry.result.status)).filter(s => !['linked', 'shared'].includes(s)));

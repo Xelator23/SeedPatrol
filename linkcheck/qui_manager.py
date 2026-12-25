@@ -80,6 +80,11 @@ class QuiManager(QuiBatchMixin):
         self._preview = None
         self._batch_preview = None
 
+    def load_instance(self):
+        """Only called while idle, after the active Radarr store key has changed."""
+        self._job = self.store.qui_job()
+        self._init_batch()
+
     def resume(self):
         """Resume GET monitoring only. No webhook is replayed after a restart."""
         with self.scans.lock:

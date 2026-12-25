@@ -1,0 +1,41 @@
+.connection-editor:not(.active-connection) {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 18px;
+}
+.connection-meta {
+  grid-template-columns: calc((100% - 32px) / 3) minmax(0, 1fr) 108px;
+  align-items: end;
+  margin-bottom: 16px;
+}
+.active-connection-label {
+  align-self: end;
+  text-align: center;
+  color: var(--cyan);
+  background: var(--theme-soft, var(--panel-raised));
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 4px;
+}
+#settings-form .connection-meta button { margin-bottom: 1px; }
+.add-connection { margin-top: 16px; }
+.connection-removed, .pending-removal .connection-meta label, .pending-removal > .service-inputs:not(.connection-meta) { display: none; }
+.pending-removal .connection-meta { display: flex; flex-wrap: wrap; align-items: center; margin: 0; }
+.pending-removal .connection-removed {
+  display: block;
+  flex: 1 1 150px;
+  font-size: 13px;
+  color: var(--theme-warn, var(--amber));
+}
+.connection-removed, #movie_root-label, #series_root-label { overflow-wrap: anywhere; }
+@media (min-width: 681px) and (max-width: 1010px) {
+  .connection-meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) 108px; }
+  :is(#settings-radarr-fields, #settings-sonarr-fields) .service-inputs:not(.connection-meta) > :last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 680px) {
+  .connection-meta { grid-template-columns: minmax(0, 1fr); margin-bottom: 12px; }
+  .active-connection-label { grid-row: 1; justify-self: start; margin: 0; }
+  .connection-meta button { grid-row: 1; justify-self: end; }
+}

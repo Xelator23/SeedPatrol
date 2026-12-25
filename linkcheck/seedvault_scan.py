@@ -105,7 +105,7 @@ def _item(torrent, row, source, relative):
     )
 
 
-def _collect(config, categories, warnings, emit, cancel):
+def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None):
     items, files, discs, single_videos = {}, {}, {}, {}
     inventory, seen = [], set()
     data_root, roots = Path(config.data_root), (Path(config.torrent_root),)
@@ -119,6 +119,11 @@ def _collect(config, categories, warnings, emit, cancel):
         selected.difference_update(missing)
         torrents = [t for t in client.torrents()
                     if isinstance(t.get('category'), str) and t['category'] in selected] if selected else []
+        if torrent_hashes is not None:
+            # Inspect the entire selected torrent, including unselected episodes
+            # and sidecars, while avoiding unrelated file-list requests.
+            torrents = [t for t in torrents if isinstance(t.get('hash'), str)
+                        and t['hash'].lower() in torrent_hashes]
         for n, torrent in enumerate(torrents, 1):
             _check_cancel(cancel)
             emit('torrents', n, len(torrents), 'Torrent-Dateien werden gelesen.')
@@ -437,7 +442,7 @@ def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_
         _compare(item, catalog, row, source, store, cancel, on_bytes)
 
 
-def scan(config, store, categories, progress, cancel):
+def scan(config, store, categories, progress, cancel, *, torrent_hashes=None):
     if not isinstance(categories, (list, tuple)) or not categories or not all(
             isinstance(c, str) and c.strip() for c in categories):
         raise ClientError('Zuerst mindestens eine Quellkategorie für SeedVault wählen.')
@@ -447,7 +452,8 @@ def scan(config, store, categories, progress, cancel):
         progress(dict(phase=phase, current=current, total=total, detail=detail))
 
     warnings = []
-    items, files, discs, single_videos, inventory = _collect(config, categories, warnings, emit, cancel)
+    items, files, discs, single_videos, inventory = _collect(config, categories, warnings, emit, cancel,
+                                                            torrent_hashes=torrent_hashes)
     links = defaultdict(list)
     sizes = {f.st.st_size for f in files.values() if f.st.st_nlink > 1}
     catalogs = {}

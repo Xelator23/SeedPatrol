@@ -10,12 +10,12 @@ from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from . import __version__
+from . import __version__, instances
 from .config import Config
 from .qui import QuiClient
 from .qui_manager import QuiManager
 from .qui_search_manager import QuiSearchManager
-from .settings import apply_settings, public_settings, proof_changed, settings_values, sonarr_proof_changed
+from .settings import apply_settings, public_settings, settings_values
 from .scanner import enrich_media_info
 from .series_scope import in_scope, series_scope_title, validate_series_scope
 from .repair_manager import RepairManager
@@ -199,6 +199,8 @@ def create_app(config=None, store=None, scanner=None):
     overrides = store.settings()
     if overrides:
         config = apply_settings(config, overrides, stored=True)
+    registry = store.instance_registry() or instances.initial(config)
+    mutations = 0
     store.configure_torrent_backend(config)
     if scanner is None:
         from .scanner import scan
@@ -221,13 +223,14 @@ def create_app(config=None, store=None, scanner=None):
 
     @app.before_request
     def access():
+        nonlocal mutations
         if request.path in ('/healthz', '/icon.png'):
             return None
         if config.app_password:
             auth = request.authorization
             if not auth or not hmac.compare_digest((auth.username or '').encode(), config.app_username.encode()) or not hmac.compare_digest(
                     (auth.password or '').encode(), config.app_password.encode()):
-                return Response('Anmeldung erforderlich', 401, {'WWW-Authenticate': 'Basic realm="Xelavie Link Check"'})
+                return Response('Anmeldung erforderlich', 401, {'WWW-Authenticate': 'Basic realm="SeedPatrol"'})
         if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
             origin = request.headers.get('Origin')
             try:
@@ -247,6 +250,26 @@ def create_app(config=None, store=None, scanner=None):
                 return jsonify(error='JSON-Anfrage erforderlich.'), 415
             elif request.path in ('/api/seedvault/preview', '/api/releases/apply'):
                 request.max_content_length = 1024 * 1024
+        if request.path.startswith('/api/'):
+            with manager.lock:
+                # Bind requests from an open tab to its original connection set.
+                # Never hold the worker lock while waiting for remote services.
+                expected = request.headers.get('X-SeedPatrol-Revision')
+                writing = request.method in ('POST', 'PUT', 'PATCH', 'DELETE')
+                multi = any(len(rows) > 1 for rows in registry['instances'].values())
+                if (expected is not None or writing and multi) and expected != registry['revision']:
+                    return jsonify(error='Die Instanzen wurden geändert. Bitte die Seite neu laden.',
+                                   instance_changed=True), 409
+                if writing:
+                    mutations += 1
+                    request.environ['seedpatrol.mutation'] = True
+
+    @app.teardown_request
+    def finish_request(error):
+        nonlocal mutations
+        if request.environ.pop('seedpatrol.mutation', False):
+            with manager.lock:
+                mutations -= 1
 
     @app.errorhandler(413)
     def too_large(error):
@@ -294,6 +317,7 @@ def create_app(config=None, store=None, scanner=None):
                 series = store.snapshot('sonarr') if library != 'radarr' else None
                 summary = store.sonarr_summary()
             public_config = config.public()
+            libraries = instances.public(registry)
             scan_state, repair_state, import_state = manager.status(), repairs.public(), imports.public()
             nfo_state, nfo_repair_state = nfos.public(), nfo_repairs.public()
             release_state = releases.public()
@@ -303,7 +327,7 @@ def create_app(config=None, store=None, scanner=None):
             for movie in snapshot.get('movies', []):
                 movie['media_info'], movie['media_info_sources'] = enrich_media_info(
                     movie.get('media_info'), movie.get('media_info_sources'), movie.get('path'))
-        return jsonify(version=__version__, config=public_config, trackers=trackers,
+        return jsonify(version=__version__, config=public_config, trackers=trackers, **libraries,
                        sonarr_snapshot=project_snapshot(series, trackers), sonarr_summary=summary,
                        preferences=preferences, snapshot=snapshot, scan=scan_state, repair=repair_state,
                        torrent_import=import_state, qui=qui.public(), nfo=nfo_state, nfo_repair=nfo_repair_state,
@@ -312,29 +336,45 @@ def create_app(config=None, store=None, scanner=None):
     @app.get('/api/settings')
     def get_settings():
         with manager.lock:
-            return jsonify(public_settings(config))
+            return jsonify(**public_settings(config), **instances.public(registry, details=True))
 
+    @app.post('/api/instances/switch')
     @app.put('/api/settings')
     def save_settings():
-        nonlocal config
+        nonlocal config, registry
         data = request.get_json(silent=True)
+        switching = request.method == 'POST'
         with manager.lock:
-            if (manager.state['running'] or (qui.thread and qui.thread.is_alive())
+            changing_instances = (switching or (isinstance(data, dict) and 'instances' in data)
+                                  or any(len(rows) > 1 for rows in registry['instances'].values()))
+            if ((mutations > 1 and changing_instances) or manager.state['running'] or (qui.thread and qui.thread.is_alive())
                     or (qui_search.thread and qui_search.thread.is_alive())):
                 return jsonify(error='Einstellungen können erst nach dem laufenden Vorgang geändert werden.'), 409
             try:
-                updated = apply_settings(config, data)
+                update = instances.switch if switching else instances.draft
+                updated, next_registry = update(config, registry, data)
+                discard = set(instances.discarded(config, updated, registry, next_registry))
             except ValueError as error:
                 return jsonify(error=str(error)), 400
-            invalidate = proof_changed(config, updated)
-            invalidate_series = sonarr_proof_changed(config, updated)
+            active = registry['active_instances']
+            invalidate = ('radarr', active['radarr']) in discard
+            invalidate_series = ('sonarr', active['sonarr']) in discard
+            for proof in vault.pending.values():
+                library = proof['title']['library']
+                if not any(r['id'] == proof['targets'][library] for r in next_registry['instances'][library]):
+                    return jsonify(error='Diese Instanz hat noch offene SeedVault-Übernahmen. Bitte zuerst abschließen.'), 409
+            if switching:
+                imports._check_journals()
+                if (imports._blocked or repairs.public().get('blocked')
+                        or any(row.get('library', 'radarr') == data['library'] for row in imports._pending_imports)):
+                    return jsonify(error='Bitte zuerst die offene Reparatur oder den Import dieser Instanz klären.'), 409
             try:
-                store.set_settings(settings_values(updated), invalidate_snapshot=invalidate,
-                                   invalidate_sonarr=invalidate_series)
+                store.set_settings(settings_values(updated), instance_registry=next_registry,
+                                   discard_instances=discard)
             except Exception as error:
                 logger.error('Settings save failed (%s)', type(error).__name__)
                 return jsonify(error='Einstellungen konnten nicht gespeichert werden. Schreibzugriff auf das Konfigurationsverzeichnis prüfen.'), 500
-            config = updated
+            config, registry = updated, next_registry
             store.configure_torrent_backend(updated)
             manager.config = updated
             vault.reset()
@@ -344,34 +384,48 @@ def create_app(config=None, store=None, scanner=None):
             nfos.reset()
             nfo_repairs.reset()
             qui.reconfigure(updated)
+            if active['radarr'] != registry['active_instances']['radarr']:
+                qui.load_instance()
             qui_search.reconfigure(updated)
             app.extensions['linkcheck_config'] = updated
-            if invalidate or invalidate_series:
-                manager.state.update(phase='idle', detail='Einstellungen geändert. Ein neuer Scan ist erforderlich.',
+            if invalidate or invalidate_series or switching:
+                manager.state.pop('series_scope', None)
+                manager.state.pop('library', None)
+                manager.state.update(phase='idle', detail='' if switching else 'Einstellungen geändert. Ein neuer Scan ist erforderlich.',
                                      error=None, movie_id=None, movie_title=None, current=0, total=0,
                                      bytes_done=0, bytes_total=0, cancel_requested=False, kind='scan', cancellable=True)
-            return jsonify(**public_settings(config), requires_rescan=invalidate,
+            return jsonify(**public_settings(config), **instances.public(registry, details=True), requires_rescan=invalidate,
                            sonarr_requires_rescan=invalidate_series)
 
-    def test_connections(candidate):
+    def test_connections(candidate, connections=None):
         from .clients import RadarrClient, create_torrent_client as QbitClient
         from .sonarr import SonarrClient
         result = {}
-        services = [('radarr', RadarrClient), ('qbit', QbitClient)]
+        services = [('radarr', RadarrClient, candidate, 'Radarr'), ('qbit', QbitClient, candidate,
+                     'Qui' if candidate.torrent_backend == 'qui' else 'qBittorrent')]
         if candidate.sonarr_url or candidate.sonarr_api_key:
-            services.append(('sonarr', SonarrClient))
-        for service, client_type in services:
+            services.append(('sonarr', SonarrClient, candidate, 'Sonarr'))
+        if connections:
+            for library, rows in connections['instances'].items():
+                for index, row in enumerate(rows):
+                    if row['id'] == connections['active_instances'][library] or not row[library + '_url']:
+                        continue
+                    targets = {**connections['active_instances'], library: row['id']}
+                    profile = instances.resolve(candidate, connections, targets)
+                    services.append((f'{library}_{index}', SonarrClient if library == 'sonarr' else RadarrClient,
+                                     profile, library.capitalize() + ' · ' + row['name']))
+        for service, client_type, profile, label in services:
             client = None
             try:
-                client = client_type(candidate)
-                if service == 'sonarr':
+                client = client_type(profile)
+                if service.startswith('sonarr'):
                     client.test()
-                elif service == 'radarr':
+                elif service.startswith('radarr'):
                     count = len(client.movies())
                 else:
                     client.login()
                     count = len(client.torrents())
-                result[service] = dict(ok=True, message='Verbunden' if service == 'sonarr' else f'Verbunden · {count} Einträge')
+                result[service] = dict(ok=True, message='Verbunden' if service.startswith('sonarr') else f'Verbunden · {count} Einträge')
             except Exception:
                 # Draft credentials and service responses must never be reflected.
                 result[service] = dict(ok=False, message='Verbindung fehlgeschlagen. Adresse und Zugangsdaten prüfen.')
@@ -381,8 +435,7 @@ def create_app(config=None, store=None, scanner=None):
                         client.close()
                     except Exception:
                         pass
-            result[service]['service'] = ('Sonarr' if service == 'sonarr' else 'Radarr' if service == 'radarr' else
-                                         'Qui' if candidate.torrent_backend == 'qui' else 'qBittorrent')
+            result[service]['service'] = label
         return result
 
     @app.post('/api/settings/test')
@@ -391,10 +444,10 @@ def create_app(config=None, store=None, scanner=None):
             if manager.state['running']:
                 return jsonify(error='Verbindungen können nach dem laufenden Vorgang getestet werden.'), 409
             try:
-                candidate = apply_settings(config, request.get_json(silent=True))
+                candidate, connections = instances.draft(config, registry, request.get_json(silent=True))
             except ValueError as error:
                 return jsonify(error=str(error)), 400
-        return jsonify(test_connections(candidate))
+        return jsonify(test_connections(candidate, connections))
 
     @app.get('/api/history')
     def history():
@@ -1126,11 +1179,17 @@ def create_app(config=None, store=None, scanner=None):
     def poster(movie_id, library):
         from .clients import RadarrClient
         from .sonarr import SonarrClient
-        if not store.has_poster(library, movie_id):
-            return '', 404
+        with manager.lock:
+            current = config
+            revision = request.args.get('instance')
+            if ((revision is not None or len(registry['instances'][library]) > 1)
+                    and revision != registry['revision']):
+                return '', 404
+            if not store.has_poster(library, movie_id):
+                return '', 404
         client = None
         try:
-            client = SonarrClient(config) if library == 'sonarr' else RadarrClient(config)
+            client = SonarrClient(current) if library == 'sonarr' else RadarrClient(current)
             data, mime = client.poster(movie_id)
             if mime.split(';')[0] not in ('image/jpeg', 'image/png', 'image/webp') or len(data) > 10 * 1024 * 1024:
                 return '', 404

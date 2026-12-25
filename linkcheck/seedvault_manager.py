@@ -8,11 +8,12 @@ import json
 import re
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 from flask import Response, jsonify, request
 
-from . import seedvault_arr as arr, seedvault_scan as inventory, seedvault_transfer as transfer
+from . import instances, seedvault_arr as arr, seedvault_scan as inventory, seedvault_transfer as transfer
 from .clients import ClientError, create_torrent_client
 from .history import record_history
 from .scanner import _Cancelled, _check_cancel
@@ -27,7 +28,7 @@ def _text(value, maximum=255, *, empty=False):
 
 def _settings(data):
     keys = {'enabled', 'categories', 'radarr_category', 'sonarr_category', 'presets'}
-    if not isinstance(data, dict) or set(data) != keys or type(data['enabled']) is not bool:
+    if not isinstance(data, dict) or set(data) - {'targets'} != keys or type(data['enabled']) is not bool:
         raise ClientError('Ungültige SeedVault-Einstellungen.')
     categories, presets = data['categories'], data['presets']
     if (not isinstance(categories, list) or not all(_text(c) for c in categories)
@@ -48,6 +49,24 @@ def _settings(data):
     if len(names) != len(presets):
         raise ClientError('Pro Bibliothek eindeutige Vorlagennamen verwenden.')
     return data
+
+
+def _binding(config, library):
+    """Keep retry evidence private and bound to the exact reviewed Arr connection."""
+    scope = [config.data_root, config.torrent_root, *(getattr(config, k) for k in instances.FIELDS[library])]
+    return sha256(json.dumps(scope).encode()).hexdigest()
+
+
+def _validate_sources(original, fresh, items):
+    """A transfer override may change Arr IDs, never the selected torrent files."""
+    keys = ('hash', 'torrent', 'category', 'library', 'source', 'size', 'source_signature', 'season', 'episodes')
+    before = {item['id']: item for item in original['items']}
+    after = {item['id']: item for item in fresh['items']}
+    for selected in items:
+        old, new = before.get(selected['id']), after.get(selected['id'])
+        if (not old or not new or not old.get('source_signature')
+                or any(old.get(key) != new.get(key) for key in keys)):
+            raise ClientError('Eine ausgewählte Torrent-Datei hat sich geändert. Erneut abgleichen.')
 
 
 def _options(config):
@@ -80,7 +99,7 @@ def _validate_job(action, data):
     if action == 'retry':
         return (set(data) <= {'retry_id', 'allow_move'} and _text(data.get('retry_id'), 32)
                 and type(data.get('allow_move', False)) is bool)
-    if action != 'preview' or set(data) != {'items'}:
+    if action != 'preview' or set(data) - {'targets'} != {'items'}:
         return False
     items = data['items']
     return (isinstance(items, list) and 0 < len(items) <= 5000 and
@@ -102,16 +121,47 @@ class SeedVault:
 
     def reset(self):
         self._retire_covers()
-        config = self.scans.config
-        connection = self.imports._preference_connection(config)
+        self.registry = self.store.instance_registry() or instances.initial(self.scans.config)
+        self.multi = any(len(rows) > 1 for rows in self.registry['instances'].values())
+        connection = self.imports._preference_connection(self.scans.config)
+        self.settings_key = 'seedvault:settings:' + connection
+        with self.store.lock:
+            saved = self.store._get(self.settings_key, {}).get('targets', {})
+        self.targets = {}
+        for library, rows in self.registry['instances'].items():
+            available = [r['id'] for r in rows]
+            identity = saved.get(library, 'default')
+            self.targets[library] = identity if identity in available else (
+                'default' if 'default' in available else available[0])
+        config = self.config = self._resolve(self.targets)
         scope = [connection, config.radarr_url, config.sonarr_url, config.data_root,
                  config.torrent_root, config.movie_root, config.series_root]
-        self.settings_key = 'seedvault:settings:' + connection
+        # Preserve default installations' existing scan and metadata keys.
+        for library, instance in self.targets.items():
+            if instance != 'default':
+                scope.append([library, instance])
         self.prefix = 'seedvault:' + sha256(json.dumps(scope).encode()).hexdigest() + ':'
         self.revision = uuid4().hex
         self.plan = None
         self.job = dict(action='', running=False, phase='idle', current=0, total=0, detail='', error=None, results=[])
-        self.pending = self._get('pending', {})
+        self.transfer = None
+        # A retry follows its original transfer target even after defaults change.
+        self.pending_key = self.settings_key + ':pending'
+        with self.store.lock, self.store.db:
+            self.pending = self.store._get(self.pending_key, {})
+            legacy = self._get('pending', {})
+            if legacy:
+                for key, proof in legacy.items():
+                    proof.update(targets=self.targets, binding=_binding(config, proof['title']['library']))
+                    self.pending[key] = proof
+                self.store._put(self.pending_key, self.pending)
+                self.store._put(self.prefix + 'pending', {})
+
+    def _resolve(self, targets):
+        try:
+            return instances.resolve(self.scans.config, self.registry, targets)
+        except ValueError as error:
+            raise ClientError(str(error)) from None
 
     def _get(self, key, default=None):
         with self.store.lock:
@@ -121,22 +171,53 @@ class SeedVault:
         with self.store.lock, self.store.db:
             self.store._put(self.prefix + key, value)
 
+    def _preset_key(self, library, identity):
+        return f'{self.settings_key}:presets:{library}:{identity}'
+
+    def _settings_for(self, targets):
+        data = self.store._get(self.settings_key, dict(enabled=False, categories=[], presets=[],
+                                                      radarr_category='', sonarr_category=''))
+        for library, identity in targets.items():
+            if identity != 'default':
+                data['presets'] = [p for p in data['presets'] if p['library'] != library]
+                data['presets'].extend(self.store._get(self._preset_key(library, identity), []))
+        data.pop('targets', None)
+        if self.multi:
+            data['targets'] = targets
+        return data
+
     def settings(self):
-        with self.store.lock:
-            return self.store._get(self.settings_key, dict(enabled=False, categories=[], presets=[],
-                                                          radarr_category='', sonarr_category=''))
+        with self.scans.lock, self.store.lock:
+            return self._settings_for(self.targets)
+
+    def options(self, selected):
+        with self.scans.lock, self.store.lock:
+            targets = {**self.targets, **selected}
+            config = self._resolve(targets)
+            presets = self._settings_for(targets)['presets']
+        return dict(_options(config), presets=presets)
 
     def configure(self, data):
         data = _settings(data)
         with self.scans.lock:
             if self.scans.state['running']:
                 raise ClientError('Bitte zuerst den laufenden Vorgang abschließen.')
+            targets = data.get('targets', self.targets)
+            self._resolve(targets)
             with self.store.lock, self.store.db:
                 if set(data['categories']) != set(self.settings()['categories']):
                     self.store._put(self.prefix + 'snapshot', None)
-                self.store._put(self.settings_key, data)
+                shared = dict(data, targets=targets)
+                defaults = self.store._get(self.settings_key, {}).get('presets', [])
+                for library, identity in targets.items():
+                    if identity != 'default':
+                        presets = [p for p in data['presets'] if p['library'] == library]
+                        self.store._put(self._preset_key(library, identity), presets)
+                        shared['presets'] = [p for p in shared['presets'] if p['library'] != library]
+                        shared['presets'].extend(p for p in defaults if p['library'] == library)
+                self.store._put(self.settings_key, shared)
             self.reset()
-            return data
+            return self.settings()
 
     def _snapshot(self, settings):
         snapshot = self._get('snapshot') if settings['enabled'] else None
@@ -202,10 +283,13 @@ class SeedVault:
                     message = proof['message']
                     if 'Automatische Torrentverwaltung aktiv oder unbekannt.' in message:
                         message = 'Hardlinks erstellt. Kategoriewechsel offen.'
-                    pending.append(dict(retry_id=key, title=proof['title']['title'], message=message,
-                                        naming_pending=bool(proof.get('naming')), destination=proof['destination'],
-                                        confirm_move=bool(proof.get('complete', True) and not proof.get('category_path')
-                                                          and proof.get('auto_tmm') is not False)))
+                    entry = dict(retry_id=key, title=proof['title']['title'], message=message,
+                                 naming_pending=bool(proof.get('naming')), destination=proof['destination'],
+                                 confirm_move=bool(proof.get('complete', True) and not proof.get('category_path')
+                                                   and proof.get('auto_tmm') is not False))
+                    if self.multi:
+                        entry.update(targets=proof['targets'], library=proof['title']['library'])
+                    pending.append(entry)
             return dict(self.job, enabled=enabled, revision=self.revision, pending=pending,
                         plan=self.plan['public'] if self.plan and not self.job['running'] else None,
                         results=list(self.job['results']))
@@ -227,13 +311,28 @@ class SeedVault:
                 if not self.scans.config.repair_enabled:
                     raise ClientError('Für Übernahmen REPAIR_ENABLED und Schreibzugriff auf die Daten aktivieren.')
                 self.imports._check_enabled()
-            if action == 'apply':
+            targets = self.targets
+            if action == 'preview':
+                targets = data.get('targets', self.targets)
+            elif action == 'apply':
                 if (not self.plan or self.plan['expires'] <= time.monotonic()
                         or data['token'] != self.plan['public']['token'] or not self.plan['prepared']):
                     raise ClientError('Die Vorschau ist ungültig oder abgelaufen. Bitte erneut prüfen.')
+                targets = self.plan['targets']
                 data = self.plan['prepared']
-            elif action == 'retry' and data['retry_id'] not in self.pending:
-                raise ClientError('Diese Übernahme ist nicht mehr offen.')
+            elif action == 'retry':
+                proof = self.pending.get(data['retry_id'])
+                if not proof:
+                    raise ClientError('Diese Übernahme ist nicht mehr offen.')
+                library = proof['title']['library']
+                targets = {**self.targets, library: proof['targets'][library]}
+            config = self._resolve(targets)
+            if action == 'retry' and proof['binding'] != _binding(config, library):
+                raise ClientError('Die Verbindung zur ursprünglichen Zielinstanz hat sich geändert. Übernahme prüfen.')
+            # The worker owns this immutable configuration until it releases the scan slot.
+            # Keep all journal and write guards bound to the original manager.
+            self.transfer = SimpleNamespace(config=config, targets=targets, scans=self.scans,
+                                            _check_enabled=self.imports._check_enabled)
             self.plan = None
             self.scans.cancel.clear()
             self.job = dict(running=True, action=action, phase=action, current=0, total=0,
@@ -252,7 +351,7 @@ class SeedVault:
             self.scans.progress({k: v for k, v in data.items() if k != 'phase'})
 
     def _scan(self, settings):
-        snapshot = inventory.scan(self.scans.config, self.store, settings['categories'], self._progress, self.scans.cancel)
+        snapshot = inventory.scan(self.config, self.store, settings['categories'], self._progress, self.scans.cancel)
         snapshot.update(scanned_at=datetime.now(timezone.utc).isoformat(), categories=sorted(settings['categories']))
         with self.scans.lock:
             self._save('snapshot', snapshot)
@@ -264,15 +363,24 @@ class SeedVault:
         action = self.job['action']
         record_history(self.store, dict(kind='seedvault', title='SeedVault · ' + {
             'scan': 'Abgleich', 'preview': 'Vorschau', 'apply': 'Übernahme', 'retry': 'Übernahme fortsetzen'
-        }[action], library=library, movie_title=title, summary=summary,
+        }[action], library=library, instance_id=self.transfer.targets[library], movie_title=title, summary=summary,
             status='cancelled' if cancelled else 'error' if error else 'success',
             details=dict(stage='recovery' if action == 'retry' else action,
-                         error=summary if error else '', retry_id=retry_id)), self.scans.config)
+                         error=summary if error else '', retry_id=retry_id)), self.transfer.config)
 
     def _preview(self, settings, qbit, items):
         snapshot = self._snapshot(settings)
+        if self.transfer.targets != self.targets:
+            selected = {row['id'] for row in items}
+            hashes = {row['hash'] for row in snapshot['items'] if row['id'] in selected}
+            fresh = inventory.scan(self.transfer.config, self.store, settings['categories'],
+                                   self._progress, self.scans.cancel, torrent_hashes=hashes)
+            _validate_sources(snapshot, fresh, items)
+            snapshot = fresh
         matches = self._get('metadata', {})
         for item in snapshot['items']:
+            if self.targets.get(item['library']) != self.transfer.targets.get(item['library']):
+                continue
             chosen = matches.get(item['key'], {}).get('chosen')
             if item['status'] == 'unlisted' and arr.identifier(chosen):
                 item['chosen_id'] = chosen
@@ -281,13 +389,16 @@ class SeedVault:
         for n, (rows, issue) in enumerate(groups, 1):
             _check_cancel(self.scans.cancel)
             self._progress(dict(current=n, total=len(groups), detail=rows[0][0]['title']))
-            entry, private = transfer.preview(self.imports, settings, qbit, rows, issue, self.scans.cancel)
+            entry, private = transfer.preview(self.transfer, settings, qbit, rows, issue, self.scans.cancel)
             entries.append(entry)
             if private:
                 prepared.append(private)
         _check_cancel(self.scans.cancel)
         with self.scans.lock:
-            self.plan = dict(public=dict(token=uuid4().hex, entries=entries), prepared=prepared,
+            public = dict(token=uuid4().hex, entries=entries)
+            if self.multi:
+                public['targets'] = self.transfer.targets
+            self.plan = dict(public=public, prepared=prepared, targets=self.transfer.targets,
                              expires=time.monotonic() + 900)
 
     def _result(self, title, status, message, retry_id=None, names=None):
@@ -304,13 +415,14 @@ class SeedVault:
                 updated[key] = deepcopy(proof)
             else:
                 updated.pop(key, None)
-            self._save('pending', updated)
+            with self.store.lock, self.store.db:
+                self.store._put(self.pending_key, updated)
             self.pending = updated
 
     def _finish(self, settings, qbit, key, proof, wait, allow_move=False):
         proof = deepcopy(proof)
         try:
-            transfer.finish(self.imports, settings, qbit, proof, wait=wait, allow_move=allow_move,
+            transfer.finish(self.transfer, settings, qbit, proof, wait=wait, allow_move=allow_move,
                             checkpoint=lambda current: self._remember(key, current))
         except Exception as exc:
             phase = 'Dateibenennung offen.' if proof.get('naming') else 'Kategoriewechsel offen.'
@@ -329,9 +441,10 @@ class SeedVault:
             title = prepared[1]['title']
             self._progress(dict(current=n, total=len(entries), detail=title['title']))
             try:
-                proof = transfer.apply(self.imports, settings, qbit, prepared, created, self.scans.cancel)
+                proof = transfer.apply(self.transfer, settings, qbit, prepared, created, self.scans.cancel)
                 if proof:
                     key = uuid4().hex
+                    proof.update(targets=self.transfer.targets, binding=_binding(self.transfer.config, title['library']))
                     proof['message'] = 'Die Bestätigung der Bibliothek oder der Zielkategorie steht noch aus.'
                     self._remember(key, proof)
                     self._finish(settings, qbit, key, proof, True)
@@ -353,7 +466,7 @@ class SeedVault:
                 self._history(f'Abgleich mit {len(warnings)} Hinweisen. {warnings[0]}' if warnings
                               else 'Abgleich der ausgewählten Kategorien abgeschlossen.')
             else:
-                with closing(create_torrent_client(self.scans.config)) as qbit:
+                with closing(create_torrent_client(self.transfer.config)) as qbit:
                     qbit.login()
                     if action == 'preview':
                         self._preview(settings, qbit, data['items'])
@@ -392,9 +505,12 @@ def register_seedvault(app, scans, imports):
         with scans.lock:
             covers = vault.covers
             source = covers.posters.get(token) if covers else None
-        if not source:
-            return '', 404
-        library, arr_id, url, revision = source
+            if not source:
+                return '', 404
+            library, arr_id, url, revision = source
+            # Local MediaCover IDs can overlap even behind the same reverse proxy.
+            if arr_id and vault.targets[library] != 'default':
+                revision = f'{vault.targets[library]}:{revision}'
         try:
             data, mime = load_poster(covers.config, library, arr_id, url, revision=revision)
         except (ClientError, OSError):
@@ -422,7 +538,7 @@ def register_seedvault(app, scans, imports):
             if action == 'settings':
                 return jsonify(vault.settings())
             if action == 'options':
-                return jsonify(_options(scans.config))
+                return jsonify(vault.options(request.args))
             if action == 'results':
                 return jsonify(vault.results(request.args.get('category'), with_covers=request.args.get('covers') == '1'))
             if action == 'status':

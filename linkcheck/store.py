@@ -33,10 +33,13 @@ class Store(QuiTrackerStore):
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL, event TEXT NOT NULL);
+                created_at TEXT NOT NULL, event TEXT NOT NULL,
+                arr_instance TEXT NOT NULL DEFAULT 'default');
         ''')
         if 'group_id' not in {row['name'] for row in self.db.execute('PRAGMA table_info(trackers)')}:
             self.db.execute('ALTER TABLE trackers ADD COLUMN group_id TEXT')
+        if 'arr_instance' not in {row['name'] for row in self.db.execute('PRAGMA table_info(history)')}:
+            self.db.execute("ALTER TABLE history ADD COLUMN arr_instance TEXT NOT NULL DEFAULT 'default'")
         self.db.execute('CREATE INDEX IF NOT EXISTS trackers_group_id ON trackers(group_id)')
         self.db.commit()
         self._secure_database_files()
@@ -225,11 +228,27 @@ class Store(QuiTrackerStore):
         with self.lock, self.db:
             self._put(key, {'category': category})
 
-    @staticmethod
-    def _snapshot_key(library):
+    def instance_registry(self):
+        """Internal only. Like connection_settings, this contains credentials."""
+        with self.lock:
+            return self._get('arr_instances')
+
+    def active_instance(self, library):
         if library not in ('radarr', 'sonarr'):
             raise ValueError('Unbekannte Bibliothek.')
-        return 'sonarr_snapshot' if library == 'sonarr' else 'snapshot'
+        registry = self.instance_registry()
+        return registry['active_instances'][library] if registry is not None else 'default'
+
+    @staticmethod
+    def _instance_key(key, instance):
+        # Keep the original keys for pre-existing installations and snapshots.
+        return key if instance == 'default' else key + ':' + instance
+
+    def _snapshot_key(self, library, instance=None):
+        if library not in ('radarr', 'sonarr'):
+            raise ValueError('Unbekannte Bibliothek.')
+        key = 'sonarr_snapshot' if library == 'sonarr' else 'snapshot'
+        return self._instance_key(key, self.active_instance(library) if instance is None else instance)
 
     def snapshot(self, library='radarr'):
         with self.lock:
@@ -237,11 +256,13 @@ class Store(QuiTrackerStore):
 
     def set_snapshot(self, snapshot, library='radarr'):
         with self.lock, self.db:
+            instance = self.active_instance(library)
             self._poster_ids.pop(library, None)
-            self._put(self._snapshot_key(library), snapshot)
+            self._put(self._snapshot_key(library, instance), snapshot)
             if library == 'sonarr':
-                self._put('sonarr_summary', {k: snapshot.get(k, 0) for k in
-                                            ('series_count', 'episode_count', 'excluded_no_file')} if snapshot else None)
+                counts = ('series_count', 'episode_count', 'excluded_no_file')
+                self._put(self._instance_key('sonarr_summary', instance),
+                          {k: snapshot.get(k, 0) for k in counts} if snapshot else None)
 
     def has_poster(self, library, identity):
         # A series library can have tens of thousands of episodes. Decode its
@@ -255,17 +276,17 @@ class Store(QuiTrackerStore):
 
     def sonarr_summary(self):
         with self.lock:
-            return self._get('sonarr_summary')
+            return self._get(self._instance_key('sonarr_summary', self.active_instance('sonarr')))
 
     def qui_job(self):
         """Return the durable Qui receipt, separate from history and scan results."""
         with self.lock:
-            return self._get('qui_job')
+            return self._get(self._instance_key('qui_job', self.active_instance('radarr')))
 
     def qui_batch(self):
         """Durable film queue; normalized metadata only, no raw service payloads."""
         with self.lock:
-            return self._get('qui_batch')
+            return self._get(self._instance_key('qui_batch', self.active_instance('radarr')))
 
     def set_qui_batch(self, batch):
         if batch is not None:
@@ -275,10 +296,11 @@ class Store(QuiTrackerStore):
             if len(encoded.encode('utf-8')) > 4 * 1024 * 1024:
                 raise ValueError('Qui batch is too large')
         with self.lock, self.db:
+            key = self._instance_key('qui_batch', self.active_instance('radarr'))
             if batch is None:
-                self.db.execute('DELETE FROM settings WHERE key=?', ('qui_batch',))
+                self.db.execute('DELETE FROM settings WHERE key=?', (key,))
             else:
-                self._put('qui_batch', batch)
+                self._put(key, batch)
 
     def set_qui_job(self, job):
         """Persist caller-allowlisted job metadata; never accept raw API responses."""
@@ -289,60 +311,101 @@ class Store(QuiTrackerStore):
             if len(encoded.encode('utf-8')) > 128 * 1024:
                 raise ValueError('Qui job is too large')
         with self.lock, self.db:
+            key = self._instance_key('qui_job', self.active_instance('radarr'))
             if job is None:
-                self.db.execute('DELETE FROM settings WHERE key=?', ('qui_job',))
+                self.db.execute('DELETE FROM settings WHERE key=?', (key,))
             else:
-                self._put('qui_job', job)
+                self._put(key, job)
 
     def settings(self):
         """Internal connection overrides; the API must never expose raw secrets."""
         with self.lock:
             return self._get('connection_settings', {})
 
-    def set_settings(self, values, invalidate_snapshot=False, invalidate_sonarr=False):
+    def set_settings(self, values, invalidate_snapshot=False, invalidate_sonarr=False,
+                     *, instance_registry=None, discard_instances=()):
         if not isinstance(values, dict) or not all(isinstance(key, str) for key in values):
             raise ValueError('Connection settings must be a dictionary')
         encoded = json.dumps(values, ensure_ascii=False, allow_nan=False)
         if len(encoded.encode('utf-8')) > 128 * 1024:
             raise ValueError('Connection settings are too large')
+        if instance_registry is not None:
+            encoded = json.dumps(instance_registry, ensure_ascii=False, allow_nan=False)
+            if not isinstance(instance_registry, dict) or len(encoded.encode('utf-8')) > 1024 * 1024:
+                raise ValueError('Invalid instance registry')
         with self.lock:
             # SQLite creates new WAL/SHM files with the database's permission
             # bits. Tighten any existing companions before writing credentials.
             self._secure_database_files()
             with self.db:
                 self._put('connection_settings', values)
+                if instance_registry is not None:
+                    self._put('arr_instances', instance_registry)
+                    self._poster_ids.clear()
+                discard = set(discard_instances)
                 if invalidate_snapshot:
-                    self._poster_ids.pop('radarr', None)
-                    self.db.execute('DELETE FROM settings WHERE key=?', ('snapshot',))
+                    discard.add(('radarr', self.active_instance('radarr')))
                 if invalidate_sonarr:
-                    self._poster_ids.pop('sonarr', None)
-                    self.db.execute("DELETE FROM settings WHERE key IN ('sonarr_snapshot','sonarr_summary')")
+                    discard.add(('sonarr', self.active_instance('sonarr')))
+                for library, instance in discard:
+                    self._poster_ids.pop(library, None)
+                    self.db.execute('DELETE FROM settings WHERE key=?', (self._snapshot_key(library, instance),))
+                    if library == 'sonarr':
+                        self.db.execute('DELETE FROM settings WHERE key=?',
+                                        (self._instance_key('sonarr_summary', instance),))
                 self._secure_database_files()
 
-    def append_history(self, event):
+    def instance_secrets(self):
+        registry = self.instance_registry() or {}
+        return [row.get(library + '_api_key', '') for library, rows in registry.get('instances', {}).items()
+                for row in rows]
+
+    def append_history(self, event, *, instance_id=None):
         with self.lock, self.db:
             settings = self.settings()
             secrets = [settings.get(key, '') for key in
                        ('radarr_api_key', 'sonarr_api_key', 'qui_api_key', 'qbit_password', 'qbit_username', 'app_password')]
+            secrets.extend(self.instance_secrets())
             clean = sanitize_event(event, secrets)
+            instance = self.active_instance(clean['library'])
+            if instance_id is not None and instance_id != instance:
+                registry = self.instance_registry() or {}
+                rows = registry.get('instances', {}).get(clean['library'], [])
+                if clean['kind'] != 'seedvault' or not any(row['id'] == instance_id for row in rows):
+                    raise ValueError('Invalid target instance')
+                instance = instance_id
             created_at = datetime.now(timezone.utc).isoformat()
-            cursor = self.db.execute('INSERT INTO history(created_at,event) VALUES (?,?)',
-                                     (created_at, json.dumps(clean, ensure_ascii=False, allow_nan=False)))
+            cursor = self.db.execute('INSERT INTO history(created_at,event,arr_instance) VALUES (?,?,?)',
+                                     (created_at, json.dumps(clean, ensure_ascii=False, allow_nan=False), instance))
             self.db.execute('DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 1000)')
             return cursor.lastrowid
+
+    def _history_scope(self):
+        # Instance binding lives outside the JSON so updating a Qui report
+        # never changes its owner. Older records without a library are Radarr.
+        registry = self.instance_registry()
+        if registry is None:
+            return 'arr_instance=?', ('default',)
+        active = registry['active_instances']
+        clause = "arr_instance=CASE json_extract(event, '$.library') WHEN 'sonarr' THEN ? ELSE ? END"
+        return clause, (active['sonarr'], active['radarr'])
 
     def list_history(self, limit=50, offset=0, kind=None, library=None):
         if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or offset < 0:
             raise ValueError('History limit must be 1..200 and offset nonnegative')
         if kind is not None and kind not in ('scan', 'sha', 'repair', 'import', 'qui', 'seedvault', 'release'):
             raise ValueError('Unsupported history kind')
-        clause, args = (" WHERE json_extract(event, '$.kind')=?", (kind,)) if kind is not None else ('', ())
-        if library is not None:
-            if library not in ('radarr', 'sonarr'):
-                raise ValueError('Unsupported history library')
-            clause += (' AND ' if clause else ' WHERE ') + "COALESCE(json_extract(event, '$.library'),'radarr')=?"
-            args += (library,)
+        if library not in (None, 'radarr', 'sonarr'):
+            raise ValueError('Unsupported history library')
         with self.lock:
+            scope, args = self._history_scope()
+            clause = ' WHERE ' + scope
+            if kind is not None:
+                clause += " AND json_extract(event, '$.kind')=?"
+                args += (kind,)
+            if library is not None:
+                clause += " AND COALESCE(json_extract(event, '$.library'),'radarr')=?"
+                args += (library,)
             rows = self.db.execute('SELECT id,created_at,event FROM history' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
                                    (*args, limit, offset)).fetchall()
             total = self.db.execute('SELECT COUNT(*) FROM history' + clause, args).fetchone()[0]
@@ -361,18 +424,22 @@ class Store(QuiTrackerStore):
         if type(history_id) is not int or not 1 <= history_id <= (1 << 63) - 1:
             raise ValueError('History ID must be a positive integer')
         with self.lock:
-            row = self.db.execute('SELECT id,created_at,event FROM history WHERE id=?', (history_id,)).fetchone()
+            scope, args = self._history_scope()
+            row = self.db.execute('SELECT id,created_at,event FROM history WHERE id=? AND ' + scope,
+                                  (history_id, *args)).fetchone()
             return dict(json.loads(row['event']), id=row['id'], created_at=row['created_at']) if row else None
 
     def delete_history(self, history_id):
         if type(history_id) is not int or history_id <= 0:
             raise ValueError('History ID must be a positive integer')
         with self.lock, self.db:
-            return self.db.execute('DELETE FROM history WHERE id=?', (history_id,)).rowcount == 1
+            scope, args = self._history_scope()
+            return self.db.execute('DELETE FROM history WHERE id=? AND ' + scope, (history_id, *args)).rowcount == 1
 
     def clear_history(self):
         with self.lock, self.db:
-            return self.db.execute('DELETE FROM history').rowcount
+            scope, args = self._history_scope()
+            return self.db.execute('DELETE FROM history WHERE ' + scope, args).rowcount
 
     def hash_get(self, signature):
         with self.lock:

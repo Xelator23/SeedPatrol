@@ -6,11 +6,11 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../linkcheck/static/seedvault.js'), 'utf8');
-const { selectSeedVaultSource: select, seedVaultRequest: request, appendSeedVaultFiles, seedVaultRetryLabel,
+const { selectSeedVaultSource: select, seedVaultRequest: request, seedVaultTargetChoices, appendSeedVaultFiles, seedVaultRetryLabel,
   seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,
   seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,
   seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution } =
-  vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, appendSeedVaultFiles, seedVaultRetryLabel,' +
+  vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, seedVaultTargetChoices, appendSeedVaultFiles, seedVaultRetryLabel,' +
     'seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,' +
     'seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,' +
     'seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution})');
@@ -460,5 +460,29 @@ test('one choice spans all seasons and never supplies settings for another title
     { id: 'a', profile_id: 7, root: '/library/anime', series_type: 'anime' },
     { id: 'b', profile_id: 7, root: '/library/anime', series_type: 'anime' },
     { id: 'c' }
+  ]);
+});
+
+test('only an alternate instance can receive linked files and other versions of the same library', () => {
+  const instances = [{ id: 'one', name: 'HD' }, { id: 'two', name: '4K' }];
+  for (const status of ['other', 'linked']) {
+    const items = [{ library: 'radarr', status }, { ...single, status: 'unlisted' }];
+    const movie = seedVaultTargetChoices(items, 'radarr', instances, 'one');
+    assert.equal(movie.required, true);
+    assert.deepEqual(structuredClone(movie.choices), [['two', '4K']]);
+    const series = seedVaultTargetChoices(items, 'sonarr', instances, 'one');
+    assert.equal(series.required, false);
+    assert.equal(series.choices.length, 2);
+  }
+});
+
+test('profile choices follow an alternate target even when the scanned server knows the title', () => {
+  const selected = new Map(), defaults = { radarr: 'main', sonarr: 'main' };
+  select(selected, { ...single, arr_id: 7 }, true);
+  select(selected, { key: 'movie', library: 'radarr', id: 'film', arr_id: 7 }, true);
+  const drafts = new Map([['series', anime], ['movie', { profile_id: 7, root: '/library/film' }]]);
+  const items = request(selected, drafts, { radarr: 'main', sonarr: 'other' }, defaults);
+  assert.deepEqual(structuredClone(items), [
+    { id: 'a', profile_id: 7, root: '/library/anime', series_type: 'anime' }, { id: 'film' }
   ]);
 });

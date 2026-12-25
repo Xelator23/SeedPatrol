@@ -157,6 +157,7 @@ def update_search_history(store, movie, config):
         report = event['details']['qui_search_result']
         report['candidates'] = movie['candidates']
         secrets = [getattr(config, key, '') for key in _SECRETS]
+        secrets.extend(store.instance_secrets())
         clean = sanitize_event(event, secrets)
         store.db.execute('UPDATE history SET event=? WHERE id=?',
                          (json.dumps(clean, ensure_ascii=False, allow_nan=False), identity))
@@ -213,7 +214,11 @@ def record_history(store, event, config=None):
     """A history-storage failure must not undo or misreport a completed action."""
     try:
         secrets = [getattr(config, key, '') for key in _SECRETS] if config is not None else ()
-        return store.append_history(sanitize_event(event, secrets))
+        clean = sanitize_event(event, secrets)
+        if clean['kind'] == 'seedvault' and event.get('instance_id'):
+            # SeedVault can target another library than the one in the sidebar.
+            return store.append_history(clean, instance_id=event['instance_id'])
+        return store.append_history(clean)
     except Exception as error:
         logger.warning('History entry could not be saved (%s)', type(error).__name__)
         return None

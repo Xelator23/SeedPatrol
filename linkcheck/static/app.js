@@ -11,6 +11,7 @@
   const historyView = { items: [], total: 0, offset: 0, limit: 50, kind: '', library: '', loading: false, pending: false, signature: '', requestId: 0, detailTrigger: null, detailItem: null, detailRequestId: 0, detailLoading: false, deleteTarget: null, deleteTrigger: null };
   const importRecoveryView = { historyId: null, journalId: null, movieId: null, pending: false, error: '', message: '' };
   const settingsView = { loaded: false, loading: false, dirty: false, busy: false, generation: 0 };
+  let instanceRevision = '', switchingInstance = false;
   const quiView = { context: null, preview: null, loading: false, pending: false, error: '', trigger: null, requestId: 0, signature: '', reviewing: false, dismissId: null, previousJobId: null };
   const quiBatchView = { preview: null, reviewing: false, loading: false, pending: false, error: '', trigger: null, requestId: 0, signature: '', resumeId: null };
   const quiSearchView = { data: null, loaded: false, polling: false, pollId: 0, generation: 0, preview: null, selection: null, selectionLocked: false, setupNeeded: false, uncertainStart: false, movieId: null, reviewing: false, loading: false, pending: false, error: '', pollError: '', trigger: null, requestId: 0, signature: '', filmsOpen: new Set() };
@@ -53,7 +54,7 @@
     isBusy: trackerChangesBlocked, writeBlocked: torrentImportIsBlocked, expired: repairPlanExpired
   });
   const seriesView = createSonarrBrowser({
-    $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels,
+    $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels, posterUrl,
     safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch: () => quiSearchAvailable('sonarr'),
     isBusy: trackerChangesBlocked, phaseLabel,
     search: (trigger, ids, scope) => openQuiSearch(trigger, null, false, { ids, scope, episodeOnly: !scope }),
@@ -105,6 +106,8 @@
   function showNotice(message) { $('notice').textContent = message || ''; $('notice').hidden = !message; }
   async function api(path, method = 'GET', body) {
     const options = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    const revision = instanceRevision;
+    if (revision) options.headers['X-SeedPatrol-Revision'] = revision;
     if (method !== 'GET') {
       options.headers['X-LinkCheck-Request'] = '1';
       if (body instanceof FormData) options.body = body;
@@ -113,8 +116,87 @@
     const response = await fetch(path, options);
     let data;
     try { data = await response.json(); } catch { data = {}; }
+    if (data?.instance_changed && revision === instanceRevision) {
+      if (!settingsView.dirty && !seedVault.hasUnsavedChanges?.() && !switchingInstance) window.location.reload();
+      throw new Error(data.error);
+    }
+    if (data?.instance_revision && response.ok) {
+      if (instanceRevision && data.instance_revision !== instanceRevision
+          && (method === 'GET' || revision !== instanceRevision)) {
+        throw new Error('Die Instanz wurde geändert. Bitte die Seite neu laden.');
+      }
+      instanceRevision = data.instance_revision;
+    }
     if (!response.ok) { const error = new Error(typeof data.error === 'string' ? data.error : typeof data.detail === 'string' ? data.detail : `Anfrage fehlgeschlagen (HTTP ${response.status}).`); error.status = response.status; throw error; }
     return data;
+  }
+  function posterUrl(path) {
+    if (!instanceRevision || instanceRevision === 'default') return path;
+    const url = new URL(path, window.location.origin);
+    if (url.origin !== window.location.origin) return path;
+    url.searchParams.set('instance', instanceRevision);
+    return url.href;
+  }
+  async function switchInstance(library, id) {
+    const page = library === 'radarr' ? 'movies' : 'sonarr';
+    if (state.data?.active_instances?.[library] === id) {
+      window.location.hash = page;
+      return;
+    }
+    if (switchingInstance || state.pending || settingsView.busy || state.data?.scan?.running) return;
+    if ((settingsView.dirty || seedVault.hasUnsavedChanges?.())
+        && !window.confirm('Ungespeicherte Einstellungen verwerfen und die Instanz wechseln?')) return;
+    switchingInstance = true;
+    renderInstances();
+    try {
+      await api('/api/instances/switch', 'POST', { library, id });
+      // Re-create every dialog and selection, including those with overlapping Arr IDs.
+      window.history.replaceState(null, '', '#' + page);
+      window.location.reload();
+    } catch (error) {
+      switchingInstance = false;
+      renderInstances();
+      showNotice(errorText(error));
+    }
+  }
+  function renderInstances() {
+    for (const [library, page] of [['radarr', 'movies'], ['sonarr', 'sonarr']]) {
+      const rows = state.data?.instances?.[library] || [];
+      let group = $('nav-' + library + '-instances');
+      if (rows.length < 2) {
+        group?.remove();
+        if (state.page === page) $('page-heading').textContent = pageNames[page];
+        continue;
+      }
+      const active = state.data.active_instances[library];
+      if (!group) {
+        group = el('div', 'instance-nav');
+        group.id = 'nav-' + library + '-instances';
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', libraryName(library) + '-Instanzen');
+        document.querySelector('[data-page-link="' + page + '"]').after(group);
+      }
+      if (!group.childElementCount || group.dataset.revision !== state.data.instance_revision) {
+        group.dataset.revision = state.data.instance_revision;
+        group.replaceChildren(...rows.map(row => {
+          const button = el('button', '', row.name);
+          button.type = 'button';
+          button.title = libraryName(library) + ' · ' + row.name;
+          button.setAttribute('aria-pressed', String(row.id === active));
+          button.addEventListener('click', () => switchInstance(library, row.id));
+          return button;
+        }));
+      }
+      for (const button of group.children) {
+        button.disabled = switchingInstance || (button.getAttribute('aria-pressed') !== 'true'
+          && !!(state.pending || settingsView.busy || state.data.scan?.running));
+      }
+      if (state.page === page) {
+        const title = pageNames[page] + ' · ' + rows.find(row => row.id === active).name;
+        $('page-heading').textContent = title;
+        document.title = title + ' · SeedPatrol';
+      }
+    }
   }
   function trackers() { return Array.isArray(state.data?.trackers) ? state.data.trackers : []; }
   function activeTrackers() { return trackers().filter(t => !t.ignored); }
@@ -511,7 +593,7 @@
     fallback.setAttribute('aria-hidden', 'true'); poster.append(fallback);
     const imageUrl = safeUrl(movie.poster_url, true);
     if (imageUrl) {
-      const image = el('img', 'poster-image'); image.src = imageUrl; image.alt = `Filmcover: ${title}`; image.loading = 'lazy'; image.decoding = 'async';
+      const image = el('img', 'poster-image'); image.src = posterUrl(imageUrl); image.alt = `Filmcover: ${title}`; image.loading = 'lazy'; image.decoding = 'async';
       image.addEventListener('load', () => { fallback.hidden = true; });
       image.addEventListener('error', () => { image.hidden = true; fallback.hidden = false; });
       poster.append(image);
@@ -2111,10 +2193,11 @@
     $('page-description').hidden = state.page === 'settings';
     const library = ['movies', 'sonarr'].includes(state.page);
     document.querySelector('.scan-actions').hidden = !library; $('last-scan').hidden = !library;
+    $('sv-header-info').hidden = $('sv-actions').hidden = state.page !== 'seedvault';
     $('library-hint').hidden = !library;
     $('library-hint').textContent = state.page === 'sonarr' ? 'Seriencover öffnen die Staffelübersicht.' : 'Filmcover öffnen den Film direkt in Radarr';
-    document.title = `${pageNames[state.page]} · Xelavie Link Check`;
-    if (state.data) { renderConnections(); renderSeries(); renderScan(); renderQuiBatch(); renderQuiSearch(); }
+    document.title = `${pageNames[state.page]} · SeedPatrol`;
+    if (state.data) { renderInstances(); renderConnections(); renderSeries(); renderScan(); renderQuiBatch(); renderQuiSearch(); }
     if (previousLibrary !== currentLibrary() && (state.data || state.loading)) refresh();
     if (focus) $('page-heading').focus({ preventScroll: true });
     if (state.page === 'history') loadHistory();
@@ -2302,7 +2385,7 @@
       button.tabIndex = button === tab ? 0 : -1;
       $(button.getAttribute('aria-controls')).hidden = button !== tab;
     }
-    // Connections and paths share one draft. SeedVault and appearance save separately.
+    // Connections and paths share one draft. SeedVault saves separately.
     $('settings-form').hidden = $('settings-connections').hidden && $('settings-paths').hidden;
     document.querySelector('.system-panel').hidden = $('settings-form').hidden;
     $('sv-connection-hint').hidden = !settingsView.dirty;
@@ -2319,7 +2402,131 @@
       showSettingsTab(settingsTabs[next]);
     });
   });
+  const instanceRoots = { radarr: 'movie_root', sonarr: 'series_root' };
+  function instanceKeyState(input, url, previous, stored, isNew = false) {
+    const address = url.value.trim().replace(/\/+$/, '');
+    const changed = Boolean(stored && address && address !== previous);
+    input.required = isNew || changed;
+    input.placeholder = changed ? 'Neue Adresse · Key erneut eingeben' : stored ? 'Gespeicherten Wert behalten' : 'API-Key eingeben';
+  }
+  function connectionEditor(service, saved, active = false) {
+    const root = instanceRoots[service], title = libraryName(service);
+    const row = el('div', 'connection-editor' + (active ? ' active-connection' : ''));
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', title + ' · ' + (saved.name || 'Neue Instanz'));
+    if (saved.id) row.dataset.id = saved.id;
+    const meta = el('div', 'service-inputs connection-meta');
+    row.append(meta);
+    const field = (parent, caption, key, type, placeholder, required = true) => {
+      const label = el('label', '', caption), input = el('input');
+      input.dataset.field = key;
+      input.type = type;
+      input.placeholder = placeholder;
+      input.required = required;
+      if (type === 'password') input.autocomplete = 'new-password';
+      else input.value = saved[key] || '';
+      label.append(input);
+      parent.append(label);
+      return input;
+    };
+    const name = field(meta, 'Instanzname', 'name', 'text', 'z. B. 4K oder Anime');
+    name.maxLength = 48;
+    const folder = field(meta, service === 'radarr' ? 'Filmordner' : 'Serienordner', root, 'text', $('setting-' + root).placeholder, service === 'radarr');
+    if (active) {
+      meta.append(el('span', 'active-connection-label', 'Aktive Instanz'));
+      // The paths tab edits this same value. Keep the existing flat setting as the source for saving.
+      const path = $('setting-' + root);
+      folder.value = path.value;
+      folder.addEventListener('input', () => { path.value = folder.value; });
+      const label = () => { $(root + '-label').textContent = title + '-Ordner · ' + (name.value.trim() || 'Aktive Instanz'); };
+      name.addEventListener('input', label);
+      label();
+      return row;
+    }
+
+    const fields = el('div', 'service-inputs');
+    const url = field(fields, 'API-Adresse', service + '_url', 'url', $('setting-' + service + '_url').placeholder, !saved.id || service === 'radarr' || !!saved[service + '_url']);
+    field(fields, service === 'radarr' ? 'Adresse für Film-Links' : 'Adresse für Serien-Links', service + '_public_url', 'url', 'Wie API-Adresse', false);
+    const secret = service + '_api_key', stored = saved[secret + '_configured'];
+    const password = field(fields, 'API-Key', secret, 'password', '');
+    const updateRequirements = () => {
+      instanceKeyState(password, url, saved[service + '_url'], stored, !saved.id);
+      folder.required = service === 'radarr' || !!url.value.trim();
+    };
+    url.addEventListener('input', updateRequirements);
+    updateRequirements();
+    const remove = el('button', 'button secondary', 'Entfernen');
+    remove.type = 'button';
+    const hint = el('span', 'connection-removed');
+    remove.addEventListener('click', () => {
+      const add = $('add-' + service + '-instance');
+      if (!saved.id) {
+        row.remove();
+        add.focus();
+      } else {
+        const removed = row.classList.toggle('pending-removal');
+        hint.textContent = saved.name + ' wird beim Speichern entfernt.';
+        remove.textContent = removed ? 'Rückgängig' : 'Entfernen';
+        updateSettingsControls();
+      }
+      markSettingsChanged(add);
+    });
+    meta.append(hint, remove);
+    row.append(fields);
+    return row;
+  }
+  function fillConnections(data) {
+    for (const [service, root] of Object.entries(instanceRoots)) {
+      const active = $(service + '-active-connection'), extra = $(service + '-extra-connections');
+      const add = $('add-' + service + '-instance');
+      const rows = data.instances?.[service] || [];
+      const current = rows.find(row => row.id === data.active_instances?.[service]);
+      active.replaceChildren();
+      extra.replaceChildren();
+      add.hidden = !current;
+      if (!current) {
+        $('setting-' + root).oninput = null;
+        continue;
+      }
+      active.append(connectionEditor(service, current, true));
+      for (const saved of rows) if (saved !== current) extra.append(connectionEditor(service, saved));
+      const purpose = service === 'radarr' ? 'Filme' : 'Serien';
+      $(service + '-purpose').textContent = rows.length > 1 ? purpose + ' · ' + rows.length + ' Instanzen' : purpose;
+      $('setting-' + root).oninput = event => { active.querySelector('[data-field=' + root + ']').value = event.target.value; };
+      add.onclick = () => {
+        const row = connectionEditor(service, {});
+        extra.append(row);
+        markSettingsChanged(add);
+        row.querySelector('input').focus();
+      };
+    }
+  }
+  function instanceDraft() {
+    const result = {};
+    for (const service of Object.keys(instanceRoots)) {
+      const current = $(service + '-active-connection').firstElementChild;
+      if (!current) return null;
+      const name = current.querySelector('[data-field=name]').value.trim();
+      result[service] = [{ id: current.dataset.id, name }];
+      for (const row of $(service + '-extra-connections').children) {
+        if (row.classList.contains('pending-removal')) continue;
+        const entry = Object.fromEntries([...row.querySelectorAll('input')].map(input => [input.dataset.field, input.value]));
+        if (row.dataset.id) entry.id = row.dataset.id;
+        if (service === 'radarr' && !entry.radarr_public_url.trim()) entry.radarr_public_url = entry.radarr_url;
+        result[service].push(entry);
+      }
+    }
+    return result;
+  }
   function validSettings() {
+    for (const service of Object.keys(instanceRoots)) {
+      const names = new Set();
+      for (const input of $('settings-' + service + '-fields').querySelectorAll('[data-field=name]:enabled')) {
+        const name = input.value.trim().toLowerCase();
+        input.setCustomValidity(!name ? 'Bitte einen Instanznamen eingeben.' : names.has(name) ? 'Dieser Instanzname ist bereits vergeben.' : '');
+        names.add(name);
+      }
+    }
     const invalid = $('settings-form').querySelector('input:invalid, select:invalid');
     if (!invalid) return true;
     const panel = invalid.closest('[role=tabpanel]');
@@ -2361,6 +2568,7 @@
   function fillSettings(data) {
     const values = data.settings || {};
     settingFields.forEach(key => { $(`setting-${key}`).value = typeof values[key] === 'string' ? values[key] : ''; });
+    fillConnections(data);
     const quiBackend = values.torrent_backend === 'qui';
     $('setting-torrent_backend').value = quiBackend ? 'qui' : 'qbit';
     $('setting-repair_enabled').checked = values.repair_enabled === true;
@@ -2384,6 +2592,11 @@
 
       // Describe saved configuration only. A successful connection needs an explicit test.
       const address = values[service + '_url'];
+      if (service in instanceRoots) {
+        const url = $('setting-' + service + '_url');
+        input.required = false;
+        url.oninput = data.instances ? () => instanceKeyState(input, url, address, stored) : null;
+      }
       const host = $(service + '-host');
       host.textContent = address && URL.canParse(address) ? new URL(address).host : '';
       const required = service === 'radarr' || service === (quiBackend ? 'qui' : 'qbit');
@@ -2399,7 +2612,9 @@
   }
   function updateSettingsControls() {
     const blocked = settingsView.loading || settingsView.busy || state.pending || Boolean(state.data?.scan?.running);
-    $('settings-form').querySelectorAll('input,select').forEach(input => { input.disabled = blocked || !settingsView.loaded; });
+    $('settings-form').querySelectorAll('input,select,.connection-editor button,.add-connection').forEach(input => {
+      input.disabled = blocked || !settingsView.loaded || input.tagName === 'INPUT' && !!input.closest('.pending-removal');
+    });
     const quiBackend = $('setting-torrent_backend').value === 'qui';
     $('settings-qbit-fields').hidden = quiBackend; $('settings-torrent-backend-note').hidden = !quiBackend;
     $('qui-purpose').textContent = quiBackend ? 'Torrent-Zugriff & Cross-Seed' : 'Cross-Seed';
@@ -2442,12 +2657,18 @@
   }
   async function submitSettings(test = false) {
     if (!settingsView.loaded || settingsView.busy || state.pending || state.data?.scan?.running || !validSettings()) return;
-    const draft = settingsDraft(); settingsView.busy = true; state.pending = true; $('settings-error').hidden = true; $('settings-feedback').textContent = test ? 'Verbindungen werden geprüft …' : 'Settings werden gespeichert …'; render();
+    const draft = settingsDraft(), instances = instanceDraft();
+    if (instances) draft.instances = instances;
+    settingsView.busy = true; state.pending = true; $('settings-error').hidden = true; $('settings-feedback').textContent = test ? 'Verbindungen werden geprüft …' : 'Settings werden gespeichert …'; render();
     try {
       const data = await api(test ? '/api/settings/test' : '/api/settings', test ? 'POST' : 'PUT', draft);
       if (test) {
         const results = $('settings-test-results'); results.replaceChildren();
-        for (const [key, title] of [['radarr', 'Radarr'], ['sonarr', 'Sonarr'], ['qbit', draft.torrent_backend === 'qui' ? 'Qui' : 'qBittorrent'], ['qui', 'Qui · Cross-Seed']]) { if (['sonarr', 'qui'].includes(key) && !data[key]) continue; const result = data[key] || {}, service = key === 'qbit' && typeof result.service === 'string' ? result.service : title; results.append(el('p', `connection-result ${result.ok ? 'good' : 'bad'}`, `${service}: ${result.message || (result.ok ? 'Erreichbar' : 'Keine Verbindung')}`)); }
+        for (const [key, result] of Object.entries(data)) {
+          let service = result.service || key;
+          if (instances?.[key]?.length > 1) service = libraryName(key) + ' · ' + instances[key][0].name;
+          results.append(el('p', `connection-result ${result.ok ? 'good' : 'bad'}`, `${service} · ${result.message || (result.ok ? 'Erreichbar' : 'Keine Verbindung')}`));
+        }
         $('settings-feedback').textContent = 'Verbindungstest abgeschlossen. Der Entwurf wurde nicht gespeichert.';
       } else {
         if (data.sonarr_requires_rescan) { state.data.sonarr_snapshot = null; $('nav-series-count').textContent = ''; }
@@ -2458,6 +2679,7 @@
   }
   function render() {
     if (!state.data) return;
+    renderInstances();
     $('app-version').textContent = state.data.version ? `· ${state.data.version}` : '';
     seedVault.updateControls();
     renderConnections(); renderTrackers(); renderSeries(); renderScan(); renderMovies(); renderTrackerManager(); renderRepair(); renderTorrentImport(); renderQui(); renderQuiBatch(); renderQuiSearch(); updateSettingsControls(); refreshOpenImportHistory();
@@ -2478,7 +2700,9 @@
       if ((generation !== state.preferenceGeneration || state.preferenceWrites > 0) && state.data) data.preferences = state.data.preferences;
       // An older poll must not unlock scan actions after a successful launch.
       if (scanGeneration !== state.scanGeneration && state.data) { data.scan = state.data.scan; data.repair = state.data.repair; data.release = state.data.release; data.nfo = state.data.nfo; data.nfo_repair = state.data.nfo_repair; data.torrent_import = state.data.torrent_import; data.qui = state.data.qui; }
+      const firstLoad = !state.data;
       state.data = data;
+      if (firstLoad && data.instances) seedVault.navigate();
       $('connection-label').textContent = data.config?.configured === false ? 'Einrichtung erforderlich' : 'Dashboard verbunden';
       $('connection-dot').className = 'connection-dot online';
       if ($('notice').dataset.source === 'connection') { showNotice(''); delete $('notice').dataset.source; }
@@ -2691,25 +2915,29 @@
   $('history-delete-dialog').addEventListener('close', () => { returnFocus(historyView.deleteTrigger); historyView.deleteTrigger = null; });
   $('history-delete-dialog').addEventListener('cancel', event => { if (historyView.pending) event.preventDefault(); });
   $('settings-form').addEventListener('submit', event => { event.preventDefault(); submitSettings(); });
-  $('settings-form').addEventListener('input', event => {
+  function markSettingsChanged(target) {
     settingsView.dirty = true;
     $('settings-feedback').textContent = 'Ungespeicherte Änderungen · Verbindungen und Ordner werden gemeinsam gespeichert.';
     $('settings-test-results').replaceChildren();
-    const panel = event.target.closest('[role=tabpanel]');
+    const panel = target.closest('[role=tabpanel]');
     $(panel.getAttribute('aria-labelledby')).classList.add('has-changes');
-    const service = event.target.closest('.settings-service');
+    const service = target.closest('.settings-service');
     if (service) {
       const status = service.querySelector('.service-state');
       status.textContent = 'Geändert';
       status.dataset.state = 'changed';
     }
-  });
+  }
+  $('settings-form').addEventListener('input', event => markSettingsChanged(event.target));
   ['setting-clear_radarr_api_key', 'setting-clear_sonarr_api_key', 'setting-clear_qbit_password', 'setting-clear_qui_api_key'].forEach(id => $(id).addEventListener('change', updateSettingsControls));
   $('setting-sonarr_url').addEventListener('input', updateSettingsControls);
   $('setting-data_root').addEventListener('change', () => {
     const normalize = path => path.trim().replace(/\\/g, '/').replace(/\/+$/, '');
     const value = normalize($('setting-series_root').value), prior = normalize(state.data?.config?.data_root || '/data');
-    if (value === prior + '/media/series') $('setting-series_root').value = normalize($('setting-data_root').value) + '/media/series';
+    if (value === prior + '/media/series') {
+      $('setting-series_root').value = normalize($('setting-data_root').value) + '/media/series';
+      $('setting-series_root').dispatchEvent(new Event('input'));
+    }
   });
   ['setting-qui_url', 'setting-qui_api_key'].forEach(id => $(id).addEventListener('input', updateSettingsControls));
   $('setting-qui_url').addEventListener('change', () => { if (normalizedQuiUrl() !== quiSettings.sourceUrl) { quiSettings.instances = []; quiSettings.directories = []; quiSettings.sourceUrl = normalizedQuiUrl(); renderQuiInstances(null); } });

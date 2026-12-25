@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "xelavie-link-check"
+name = "seedpatrol"
 dynamic = ["version"]
 description = "Check Radarr and Sonarr hardlinks against qBittorrent, verify cross-seeds with Qui and compare torrent categories in SeedVault."
 readme = "README.md"
@@ -16,6 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
+seedpatrol = "linkcheck.__main__:main"
 xelavie-link-check = "linkcheck.__main__:main"
 
 [tool.hatch.version]

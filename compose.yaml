@@ -1,13 +1,13 @@
 services:
   linkcheck:
-    image: xelavie-link-check:local
+    image: seedpatrol:local
     pull_policy: never
     build:
       context: .
       target: runtime
-    container_name: xelavie-link-check
+    container_name: seedpatrol
     labels:
-      net.unraid.docker.icon: "http://${UNRAID_HOST:-unraid.example}:${PORT:-8090}/icon.png"
+      net.unraid.docker.icon: "https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/docs/icon.png"
     restart: unless-stopped
     user: "99:100"
     env_file:
@@ -16,7 +16,7 @@ services:
       - "${PORT:-8090}:${PORT:-8090}"
     volumes:
       - /mnt/user/data:/data:${DATA_ACCESS_MODE:-ro}
-      - /mnt/user/appdata/xelavie-link-check:/config:rw
+      - "${SEEDPATROL_APPDATA:-/mnt/user/appdata/seedpatrol}:/config:rw"
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m

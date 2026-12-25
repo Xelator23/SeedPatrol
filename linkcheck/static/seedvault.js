@@ -12,12 +12,23 @@ function selectSeedVaultSource(selected, item, checked) {
   selected.set(item.id, item);
 }
 
-function seedVaultRequest(selected, drafts) {
+function seedVaultNeedsAlternate(item) {
+  return item.status === 'other' || item.status === 'linked';
+}
+
+function seedVaultTargetChoices(items, library, instances, scannedId) {
+  const required = items.some(item => item.library === library && seedVaultNeedsAlternate(item));
+  const choices = instances.filter(r => !required || r.id !== scannedId)
+    .map(r => [r.id, r.name + (r.id === scannedId ? ' · Abgleich' : '')]);
+  return { required, choices };
+}
+
+function seedVaultRequest(selected, drafts, targets = {}, defaults = {}) {
   return Array.from(selected.values(), item => {
     const choice = drafts.get(item.key);
-    // Missing choices are diagnosed by the preview for this title only. Existing titles
-    // never receive a new profile, even if a different source was selected earlier.
-    if (item.arr_id || !choice?.root || !choice.profile_id) return { id: item.id };
+    // Numeric library IDs are only authoritative for the scanned instance.
+    const listed = item.arr_id && targets[item.library] === defaults[item.library];
+    if (listed || !choice?.root || !choice.profile_id) return { id: item.id };
     const { profile_id, root, series_type } = choice;
     return { id: item.id, profile_id, root, series_type };
   });
@@ -376,6 +387,14 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     });
   }
   let config, options, report, job = {}, draft, saving = false, launching = false, loading = false;
+  let transferTargets, transferOptions, transferRequest = 0;
+  const instanceRows = library => state.data?.instances?.[library] || [];
+  const multi = library => Boolean(config?.targets && instanceRows(library).length > 1);
+  const instanceName = (library, targets) => {
+    const row = instanceRows(library).find(r => r.id === targets?.[library]);
+    return libraryName(library) + (row && multi(library) ? ' · ' + row.name : '');
+  };
+  const optionsPath = targets => base + 'options' + (targets ? '?' + new URLSearchParams(targets) : '');
   let generation = 0, reportRequest = 0, statusRequest = 0, optionsRequest = 0, timer;
   let groups = [], visible = [], mode, reviewToken, statusKey;
   let activeKind = '', torrentStatus = 'total', mediaSearch = '', torrentRows = [];
@@ -407,8 +426,8 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     select.addEventListener('change', () => changed(select.value));
     return select;
   }
-  function profileFields(container, entry) {
-    const library = options?.[entry.library];
+  function profileFields(container, entry, source = options) {
+    const library = source?.[entry.library];
     const fields = el('div', 'sv-grid');
     picker(fields, 'Qualitätsprofil', (library?.profiles || []).map(p => [p.id, p.name]), entry.profile_id,
       'Profil wählen', id => { entry.profile_id = Number(id); });
@@ -425,12 +444,24 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     $('sv-unsaved-hint').hidden = !dirty;
     $('sv-save-info').textContent = dirty ? 'Ungespeicherte Änderungen' : '';
   }
+  function renderInstances() {
+    const area = $('sv-instance-fields');
+    area.replaceChildren();
+    $('sv-instances').hidden = !libraries.some(multi);
+    for (const library of libraries.filter(multi)) {
+      const choices = instanceRows(library).map(r => [r.id, r.name]);
+      const select = picker(area, libraryName(library), choices, draft.targets[library], '', id => {
+        loadOptions(library, id);
+      });
+      select.disabled = !draft.enabled || $('sv-options').disabled;
+    }
+  }
   function renderPresets() {
     const area = $('sv-presets');
     area.replaceChildren();
     for (const library of libraries) {
       const row = el('div', 'sv-row');
-      row.append(el('strong', 'sv-grow', libraryName(library)), button('+ Vorlage', () => {
+      row.append(el('strong', 'sv-grow', instanceName(library, draft.targets)), button('+ Vorlage', () => {
         draft.presets.push({ name: '', library, profile_id: null, root: '', series_type: 'standard' });
         preferencesChanged();
         renderPresets();
@@ -492,23 +523,40 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     renderTargets();
     renderPresets();
     $('sv-preferences').querySelectorAll('input,select').forEach(control => { control.disabled = !draft.enabled; });
+    renderInstances();
   }
-  async function loadOptions() {
+  async function loadOptions(library, id) {
     const request = ++optionsRequest;
+    const targets = library ? { ...draft.targets, [library]: id } : draft.targets;
     $('sv-options-info').textContent = 'Kategorien, Profile und Ordner werden geladen …';
     $('sv-options').disabled = true;
+    $('sv-instance-fields').querySelectorAll('select').forEach(node => { node.disabled = true; });
+    $('sv-save').disabled = true;
     try {
-      const data = await api(base + 'options');
+      const data = await api(optionsPath(targets));
       if (request !== optionsRequest) return;
+      if (library) {
+        const presets = rows => rows.filter(p => p.library === library);
+        const saved = draft.targets[library] === config.targets[library] ? config : options;
+        if (JSON.stringify(presets(draft.presets)) !== JSON.stringify(presets(saved?.presets || []))) {
+          $('sv-options-info').textContent = 'Speichere zuerst die geänderten Vorlagen für ' + instanceName(library, draft.targets) + '.';
+          return;
+        }
+        draft.targets = targets;
+        draft.presets = draft.presets.filter(p => p.library !== library).concat(presets(data.presets || []).map(p => ({ ...p })));
+      }
       options = data;
       $('sv-options-info').textContent = (data.warnings || []).join(' ');
       if (draft) renderPreferences();
     } catch (error) {
       if (request !== optionsRequest) return;
       $('sv-options-info').textContent = errorText(error);
-      if (dialog.open) notice('sv-dialog-error', errorText(error));
     } finally {
-      if (request === optionsRequest) $('sv-options').disabled = false;
+      if (request === optionsRequest) {
+        $('sv-options').disabled = false;
+        renderInstances();
+        updateControls();
+      }
     }
   }
   function setConfig(data) {
@@ -528,7 +576,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const request = ++generation;
     resetMetadata();
     $('sv-list').replaceChildren();
-    reportRequest++; optionsRequest++; statusRequest++;
+    reportRequest++; optionsRequest++; statusRequest++; transferRequest++;
     clearTimeout(timer);
     selected.clear(); drafts.clear();
     config = options = report = draft = statusKey = null;
@@ -559,11 +607,11 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     renderPreferences();
     if (draft.enabled && !options) loadOptions();
   });
-  $('sv-options').addEventListener('click', loadOptions);
+  $('sv-options').addEventListener('click', () => loadOptions());
   $('sv-settings').addEventListener('input', () => preferencesChanged());
   $('sv-settings').addEventListener('submit', async event => {
     event.preventDefault();
-    if (saving || !draft) return;
+    if (saving || !draft || $('sv-options').disabled) return;
     if (settingsView.dirty || settingsView.busy) return notice('sv-settings-error', 'Speichere zuerst die Änderungen an den Verbindungen.');
     const request = generation;
     saving = true;
@@ -599,7 +647,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     $('sv-busy').hidden = !job.running;
     $('sv-cancel').hidden = !['scan', 'preview'].includes(job.action);
     $('sv-cancel').disabled = launching;
-    $('sv-save').disabled = Boolean(busy());
+    $('sv-save').disabled = Boolean(busy() || $('sv-options').disabled);
     $('sv-prepare').disabled = busy() || !selected.size || !writesEnabled();
     $('sv-clear').hidden = !selected.size || $('sv-prepare').hidden;
     $('sv-clear').disabled = busy();
@@ -622,7 +670,10 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       if (!writesEnabled()) summary += ' Für die Übernahme sind Schreibfunktionen erforderlich.';
       else if (!config.radarr_category || !config.sonarr_category) summary += ' Für die Übernahme eine Zielkategorie pro Dienst wählen.';
     }
+    if (libraries.some(multi)) summary = libraries.map(lib => instanceName(lib, config.targets)).join(' / ') + ' · ' + summary;
     $('sv-summary').textContent = summary;
+    $('sv-linked-filter').hidden = !libraries.some(multi);
+    if ($('sv-linked-filter').hidden && $('sv-status').value === 'linked') $('sv-status').value = '';
   }
 
   function kind(item) {
@@ -648,7 +699,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       count(episodes) + (episodes === 1 ? ' Episode' : ' Episoden')];
   }
   function eligible(item) {
-    return item.ready && config[item.library + '_category'] && item.status !== 'linked';
+    return config[item.library + '_category'] && (seedVaultNeedsAlternate(item) ? multi(item.library) : item.ready);
   }
   function syncSelection() {
     document.querySelectorAll('.sv-file input').forEach(box => { box.checked = selected.has(box.value); });
@@ -892,7 +943,10 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     copy.append(heading, el('p', 'small muted', item.source));
     if (item.target) copy.append(el('p', 'small muted', libraryName(item.library) + ' · ' + item.target));
     if (item.reason) copy.append(el('p', 'small', item.reason));
-    if (item.ready && !eligible(item)) copy.append(el('p', 'small muted', 'Zielkategorie in Settings wählen.'));
+    if (seedVaultNeedsAlternate(item) && eligible(item)) copy.append(el('p', 'small sv-warning', 'Nur für eine andere Instanz auswählbar.'));
+    if ((item.ready || (seedVaultNeedsAlternate(item) && multi(item.library))) && !eligible(item)) {
+      copy.append(el('p', 'small muted', 'Zielkategorie in Settings wählen.'));
+    }
     if (eligible(item)) {
       const box = el('input');
       box.type = 'checkbox'; box.value = item.id;
@@ -1079,7 +1133,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     $('sv-inventory').querySelectorAll('button').forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.kind === type));
     });
-    $('sv-list-heading').textContent = torrents ? 'Torrent-Bestand' : discs ? 'Disc-Bestand' : 'Offene Einträge';
+    $('sv-list-heading').textContent = torrents ? 'Torrent-Bestand' : discs ? 'Disc-Bestand' : status === 'linked' ? 'Verlinkte Einträge' : 'Offene Einträge';
     $('sv-status').hidden = $('sv-prepare').hidden = readOnly;
     $('sv-torrent-filters').hidden = !torrents || !report?.torrents;
     $('sv-search').hidden = resolutionFilter.hidden = torrents && !report?.torrents;
@@ -1099,7 +1153,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       const matches = item => !search || [title(item), item.title, episodeName(item), item.torrent, item.relative_path]
         .join(' ').toLowerCase().includes(search);
       for (const source of groups) {
-        const items = source.filter(item => item.status !== 'linked' && (!status || item.status === status) &&
+        const items = source.filter(item => (status ? item.status === status : item.status !== 'linked') &&
           (!type || grouped || type === kind(item)) && (multiple || multiplePacks || matches(item)));
         if (items.length) sources.push({ items, source });
       }
@@ -1115,7 +1169,8 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const units = { series: ['Serie', 'Serien'], season: ['Staffel', 'Staffeln'], episodes: ['Episode', 'Episoden'] };
     const [one, many] = discs ? ['Disc', 'Discs'] : units[type] || ['Eintrag', 'Einträge'];
     const total = count(visible.length) + ' ' + (visible.length === 1 ? one : many);
-    let caption = discs ? total + ' · Nur Anzeige' : visible.length ? total : 'Keine offenen Einträge in dieser Ansicht.';
+    let caption = discs ? total + ' · Nur Anzeige' : visible.length ? total :
+      status === 'linked' ? 'Keine verlinkten Einträge in dieser Ansicht.' : 'Keine offenen Einträge in dieser Ansicht.';
     if (torrents) {
       caption = report?.torrents ? count(visible.length) + ' von ' + count(torrentRows.length) +
         (torrentRows.length === 1 ? ' Torrent' : ' Torrents') + ' · Nur Anzeige' :
@@ -1252,14 +1307,39 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
   }
+  function transferLibraries() {
+    return libraries.filter(lib => multi(lib) && Array.from(selected.values()).some(item => item.library === lib));
+  }
+  function transferChoices(library) {
+    return seedVaultTargetChoices(Array.from(selected.values()), library, instanceRows(library), config.targets[library]);
+  }
+  function selectTransferTarget(library, id) {
+    // A profile number can exist on more than one server. Never reuse a choice
+    // across targets, even when both instances have identical root paths.
+    for (const [key, entry] of drafts) if (entry.library === library) drafts.delete(key);
+    transferTargets[library] = id;
+    loadTransferOptions();
+  }
   function reviewSources() {
     showDialog('select', 'Übernahme vorbereiten', 'Wähle die Einstellungen für neue Titel. Bereits eingetragene Titel behalten ihr Profil und ihren Ordner. Die Vorschau verändert keine Dateien.', 'Vorschau prüfen');
-    if (!options) {
-      notice('sv-dialog-error', 'Profile und Bibliotheksordner konnten nicht geladen werden.');
+    const pickers = el('div', 'sv-grid sv-target-pickers');
+    let alternateRequired = false;
+    for (const library of transferLibraries()) {
+      const { required, choices } = transferChoices(library);
+      alternateRequired ||= required;
+      picker(pickers, libraryName(library) + ' · Zielinstanz', choices, transferTargets[library],
+        required ? 'Andere Instanz wählen' : '', id => selectTransferTarget(library, id));
+    }
+    if (pickers.children.length) {
+      $('sv-review').append(pickers, el('p', 'small muted', alternateRequired ?
+        'Für bereits verlinkte Dateien und andere Versionen ist ein anderes Ziel erforderlich. Die Bibliothek des Abgleichs bleibt unverändert.' :
+        'Die Zielauswahl gilt nur für diese Übernahme. Beim Abgleich bleiben deine gespeicherten Instanzen aktiv.'));
+    }
+    if (!transferOptions) {
       $('sv-next').disabled = true;
       return;
     }
-    for (const warning of options.warnings || []) $('sv-review').append(el('p', 'small muted', warning));
+    for (const warning of transferOptions.warnings || []) $('sv-review').append(el('p', 'small muted', warning));
     const titles = new Map();
     for (const item of selected.values()) {
       if (!titles.has(item.key)) titles.set(item.key, []);
@@ -1268,48 +1348,85 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     for (const [key, items] of titles) {
       const first = items[0], library = first.library;
       const panel = el('article', 'sv-panel');
-      panel.append(el('p', 'eyebrow', libraryName(library) + (first.arr_id ? ' · Gelistet' : ' · Neu')), el('h3', '', title(first)));
+      const alternate = transferTargets?.[library] !== config.targets?.[library];
+      const status = alternate ? 'Ziel wird geprüft' : first.arr_id ? 'Gelistet' : 'Neu';
+      panel.append(el('p', 'eyebrow', instanceName(library, transferTargets) + ' · ' + status), el('h3', '', title(first)));
       const sources = el('details', 'sv-method small');
       sources.append(el('summary', '', count(items.length) + (items.length === 1 ? ' Videodatei' : ' Videodateien') + ' ausgewählt'));
       items.forEach(item => sources.append(el('p', '', item.source)));
       panel.append(sources);
-      if (first.arr_id) {
-        const profile = options[library]?.profiles.find(x => x.id === first.profile_id);
+      if (first.arr_id && !alternate) {
+        const profile = transferOptions[library]?.profiles.find(x => x.id === first.profile_id);
         panel.append(el('p', '', profile?.name || (first.profile_id ? 'Profil ' + first.profile_id : 'Bestehendes Profil')), el('p', 'small muted', first.folder));
       } else {
-        const presets = config.presets.filter(x => x.library === library);
+        const presets = (transferOptions.presets || (alternate ? [] : config.presets)).filter(x => x.library === library);
         if (!drafts.has(key)) drafts.set(key, { library, profile_id: null, root: '', series_type: 'standard' });
         const area = el('div');
         const choices = el('div', 'sv-row');
         if (presets.length) choices.append(el('span', 'small muted', 'Vorlage'));
-        const render = () => { area.replaceChildren(); profileFields(area, drafts.get(key)); };
+        const render = () => { area.replaceChildren(); profileFields(area, drafts.get(key), transferOptions); };
         presets.forEach(preset => choices.append(button(preset.name, () => {
           drafts.set(key, { ...preset });
           render();
         })));
         render();
         panel.append(choices, area);
-        if (!options[library]?.profiles.length || !options[library]?.roots.length) {
+        if (!transferOptions[library]?.profiles.length || !transferOptions[library]?.roots.length) {
           panel.append(el('p', 'small muted', 'Keine Profile oder Bibliotheksordner verfügbar. Prüfe die Verbindung in Settings.'));
         }
       }
       $('sv-review').append(panel);
     }
   }
-  async function prepare() {
+  function resetTransferTargets() {
+    const previous = transferTargets;
+    transferTargets = config.targets && { ...config.targets };
+    for (const library of transferLibraries()) {
+      if (transferChoices(library).required) transferTargets[library] = '';
+    }
+    for (const [key, entry] of drafts) {
+      if (previous?.[entry.library] !== transferTargets?.[entry.library]) drafts.delete(key);
+    }
+  }
+  function prepare() {
     if (!selected.size || busy()) return;
+    resetTransferTargets();
+    loadTransferOptions();
+  }
+  async function loadTransferOptions() {
+    const request = ++transferRequest;
+    transferOptions = null;
+    if (!selected.size) return showDialog('empty', 'Übernahme vorbereiten', 'Der Bestand hat sich geändert. Bitte erneut auswählen.');
+    if (config.targets && (!transferTargets || transferLibraries().some(lib =>
+        transferChoices(lib).required && transferTargets[lib] === config.targets[lib]))) {
+      resetTransferTargets();
+    }
+    if (transferLibraries().some(lib => !transferTargets?.[lib])) return reviewSources();
     showDialog('loading', 'Übernahme vorbereiten', 'Profile und Ordner werden geladen …');
-    await loadOptions();
-    if (dialog.open && mode === 'loading') reviewSources();
+    try {
+      const data = await api(optionsPath(transferTargets));
+      if (request !== transferRequest || !dialog.open || mode !== 'loading') return;
+      transferOptions = data;
+      reviewSources();
+    } catch (error) {
+      if (request !== transferRequest || !dialog.open || mode !== 'loading') return;
+      reviewSources();
+      notice('sv-dialog-error', errorText(error));
+      $('sv-review').append(button('Erneut versuchen', loadTransferOptions));
+    }
   }
   function preview() {
-    const items = seedVaultRequest(selected, drafts);
-    if (items.every(item => !item.profile_id && !selected.get(item.id).arr_id)) {
+    if (!transferOptions || !selected.size) return;
+    const items = seedVaultRequest(selected, drafts, transferTargets, config.targets);
+    if (items.every(item => {
+      const source = selected.get(item.id);
+      return !item.profile_id && !source.arr_id && config.targets?.[source.library] === transferTargets?.[source.library];
+    })) {
       const field = $('sv-review').querySelector(':invalid');
       field?.focus(); field?.reportValidity();
       return notice('sv-dialog-error', 'Wähle ein Qualitätsprofil und einen Bibliotheksordner für mindestens einen Titel.');
     }
-    launch('preview', { items });
+    launch('preview', transferTargets ? { items, targets: transferTargets } : { items });
   }
   function showPlan() {
     const { entries, token } = job.plan;
@@ -1323,6 +1440,9 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const seriesTypes = { anime: 'Anime', standard: 'Standard', daily: 'Täglich' };
     for (const entry of entries) {
       const panel = el('article', 'sv-panel');
+      if (job.plan.targets && multi(entry.library)) {
+        panel.append(el('p', 'sv-destination', 'Ziel · ' + instanceName(entry.library, job.plan.targets)));
+      }
       panel.append(el('h3', '', entry.title));
       if (entry.error) panel.append(el('p', 'notice', entry.error));
       else {
@@ -1337,14 +1457,14 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     }
   }
   $('sv-prepare').addEventListener('click', prepare);
-  $('sv-back').addEventListener('click', prepare);
+  $('sv-back').addEventListener('click', loadTransferOptions);
   $('sv-next').addEventListener('click', () => {
     if (busy() || !writesEnabled()) return;
     if (mode === 'select') preview();
     if (mode === 'plan' && reviewToken && job.plan?.token === reviewToken) launch('apply', { token: reviewToken });
   });
   $('sv-close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { mode = null; returnFocus($('sv-prepare')); });
+  dialog.addEventListener('close', () => { transferRequest++; mode = null; returnFocus($('sv-prepare')); });
 
   function retryControl(entry) {
     const retry = button(seedVaultRetryLabel(entry), () => launch('retry', seedVaultRetryRequest(entry)));
@@ -1380,6 +1500,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       for (const entry of job.pending) {
         const row = el('div', 'sv-row sv-paths');
         const copy = el('div', 'sv-grow');
+        if (entry.targets && multi(entry.library)) copy.append(el('p', 'small', 'Ziel · ' + instanceName(entry.library, entry.targets)));
         copy.append(el('strong', '', entry.title), el('p', 'muted', entry.message));
         row.append(copy, retryControl(entry)); panel.append(row);
       }
@@ -1496,10 +1617,11 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   $('sv-cancel').addEventListener('click', () => launch('cancel'));
   function navigate() {
     if (!config) { connectionChanged(); return; }
+    if (state.page === 'settings') renderInstances();
     updateControls();
     if (state.page === 'settings' && !$('settings-vault').hidden && draft.enabled && !options && !$('sv-options').disabled) loadOptions();
     if (state.page === 'seedvault' && config.enabled) poll();
     else schedule();
   }
-  return { navigate, updateControls, connectionChanged, historyDetails };
+  return { navigate, updateControls, connectionChanged, historyDetails, hasUnsavedChanges: () => !$('sv-unsaved-hint').hidden || saving };
 }

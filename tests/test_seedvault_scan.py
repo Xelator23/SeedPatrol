@@ -74,6 +74,21 @@ class SeedVaultScan(unittest.TestCase):
         result = vault.scan(self.config, self.store, list(categories), self.progress.append, threading.Event())
         return json.loads(json.dumps(result))
 
+    def test_scoped_preview_reads_all_pack_files_but_no_unrelated_torrents(self):
+        self.add('Other.2020.mkv')
+        self.add('Series.S01/Series.S01E01.mkv', 'Series.S01/Series.S01E02.mkv', 'Series.S01/Series.nfo')
+        self.add('Unselected.2020.mkv', category='C')
+        selected = self.rows[1]['hash']
+        result = vault.scan(self.config, self.store, ['A'], self.progress.append, threading.Event(),
+                            torrent_hashes={selected, self.rows[2]['hash']})
+        self.client.files.assert_called_once_with(selected)
+        self.assertEqual([row['hash'] for row in result['torrents']], [selected])
+        self.assertEqual([row['episodes'] for row in result['items']], [[1], [2]])
+        self.assertTrue(all(row['pack'] for row in result['items']))
+        self.client.files.reset_mock()
+        vault.scan(self.config, self.store, ['A'], self.progress.append, threading.Event(), torrent_hashes=set())
+        self.client.files.assert_not_called()
+
     def test_selected_categories_dedup_linked_versions_and_renamed_files(self):
         linked = self.add('Renamed/File.mkv')
         self.add('Film.2020.2160p.mkv', category='B', content=b'other release')

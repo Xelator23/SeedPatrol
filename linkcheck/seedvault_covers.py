@@ -65,7 +65,7 @@ class VaultCovers:
 
     def __init__(self, vault, snapshot):
         self.vault = vault
-        self.config = vault.scans.config
+        self.config = vault.config
         self.scanned_at = snapshot['scanned_at']
         self.titles = {}
         self.posters = {}

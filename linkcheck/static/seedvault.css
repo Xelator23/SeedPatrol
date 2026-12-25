@@ -1,4 +1,4 @@
-/* SeedVault uses the active Checker or Encoder palette. */
+/* SeedVault inventory and transfer controls */
 :is(#sv-settings, #page-seedvault, #sv-dialog, #sv-details) { min-width: 0; overflow-wrap: anywhere; }
 :is(#sv-settings, #page-seedvault, #sv-dialog, #sv-details) summary { cursor: pointer; }
 :is(#sv-settings, #page-seedvault, #sv-dialog, #sv-details) h3 { font-size: 15px; }
@@ -16,11 +16,10 @@
 }
 .sv-panel > summary { font-weight: 600; }
 .sv-panel > p { margin: 5px 0 0; }
-#sv-summary, .sv-panel .small, .sv-entry .small { margin: 0; }
-#sv-summary { color: var(--muted); font-size: 13px; }
+.sv-panel .small, .sv-entry .small { margin: 0; }
 #sv-configure, .sv-method summary { color: var(--cyan); font-size: 13px; }
 .sv-grid, #sv-sources { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
-.sv-inventory.sv-panel { container: inventory / inline-size; display: flex; flex-wrap: wrap; padding: 0; margin: 18px 0; }
+.sv-inventory.sv-panel { container: inventory / inline-size; display: flex; flex-wrap: wrap; padding: 0; margin: 0 0 14px; }
 .sv-inventory button {
   display: grid; align-content: center; justify-content: center; text-align: left;
   min-width: 0; min-height: 48px; padding: 14px 5px; background: transparent;
@@ -82,33 +81,46 @@
 .sv-method p { margin: 7px 0; max-width: 90ch; }
 /* Leave the focus outline clear of the sticky selection bar below. */
 #sv-report { container: sv-report / inline-size; }
-.sv-toolbar { padding-bottom: 8px; }
-.sv-toolbar :is(select, #sv-search, #sv-view) { min-height: 42px; }
+.sv-toolbar .field-inline:has(#sv-status[hidden]) { display: none; }
+#page-seedvault .sv-toolbar :is(select, #sv-search) {
+  min-height: 38px; padding: 7px 11px; font-size: 12px;
+}
+#page-seedvault .sv-toolbar #sv-status { width: 198px; }
+#page-seedvault .sv-toolbar #sv-search { flex: 0 1 320px; }
+.sv-toolbar #sv-size[hidden] + #sv-view { margin-inline-start: auto; }
 .sv-toolbar :is(select, #sv-search):focus-visible { outline-offset: 2px; }
 .sv-selection {
-  position: sticky; top: 0; z-index: 3; background: var(--glass-overlay, var(--background));
+  position: sticky; top: 0; z-index: 3; background: var(--background);
   padding: 12px 0; border-bottom: 1px solid var(--line);
 }
-.sv-selection p { margin: 0; }
+.sv-results { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.sv-results h2 { font-size: 15px; color: var(--text); }
+.sv-results :is(p, h2) { margin: 0; }
 .sv-release-filters { display: grid; min-width: 0; gap: 2px; }
 .sv-release-filters:not(:has(label:not([hidden]))) { display: none; }
-.sv-release-filter { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 13px; cursor: pointer; }
+.sv-release-filter { display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 12px; cursor: pointer; }
 .sv-release-filter:has(input:checked) { color: var(--cyan); }
-@container sv-report (width < 1320px) {
-  .sv-toolbar:has(.sv-release-filter:not([hidden])) #sv-list-heading { flex-basis: 100%; }
-  .sv-toolbar #sv-search { flex: 1 1 150px; }
+@container sv-report (width >= 1100px) {
+  .sv-toolbar:has(#sv-torrent-filters[hidden]) { flex-wrap: nowrap; }
+  .sv-release-filters, #sv-resolution, #sv-view { flex-shrink: 0; }
 }
-@container sv-report (width < 1120px) {
-  .sv-toolbar #sv-list-heading { flex-basis: 100%; }
+@container sv-report (1100px <= width < 1340px) {
+  #page-seedvault .sv-toolbar #sv-status { width: 150px; }
+}
+@container sv-report (width < 1100px) {
+  .sv-release-filters { flex: 1 1 48%; }
+}
+@container sv-report (width < 760px) {
   .sv-release-filters { flex-basis: 100%; display: flex; gap: 4px 20px; flex-wrap: wrap; }
-}
-@container sv-report (width < 890px) {
-  .sv-toolbar :is(select, #sv-size, #sv-view) { flex: 1 1 40%; }
-  .sv-toolbar #sv-search { flex-basis: 100%; }
+  .sv-toolbar :is(.field-inline, #sv-resolution, #sv-size, #sv-view) { flex: 1 1 40%; }
+  #page-seedvault .sv-toolbar #sv-status { flex: 1; }
+  #page-seedvault .sv-toolbar #sv-search { flex: 1 1 100%; }
   .sv-view button { flex: 1; }
 }
-@container sv-report (width < 390px) {
-  .sv-toolbar :is(select, #sv-search, #sv-size, #sv-view) { flex-basis: 100%; }
+@container sv-report (width < 450px) {
+  .sv-toolbar :is(.field-inline, #sv-resolution, #sv-size, #sv-view) { flex-basis: 100%; }
+  #page-seedvault .sv-toolbar #sv-status { flex: auto; width: 100%; }
+  .sv-selection .sv-grow { flex-basis: 100%; }
 }
 #sv-torrent-filters { display: flex; gap: 6px; flex-wrap: wrap; }
 #sv-torrent-filters button { background: var(--panel); font-weight: 400; padding-inline: 9px; }
@@ -126,7 +138,7 @@
 .sv-view button:hover { color: var(--text); }
 .sv-view button[aria-pressed=true] { color: var(--cyan); background: color-mix(in srgb, var(--cyan) 13%, transparent); }
 .sv-view svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; }
-#sv-cover-size { display: block; width: 100%; margin: 0; height: 22px; accent-color: var(--cyan); }
+#sv-cover-size { display: block; width: 100%; margin: 0; height: 24px; accent-color: var(--cyan); }
 #sv-list.movie-grid { margin-top: 20px; }
 .sv-card { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .sv-tile { width: 100%; text-align: left; padding: 0; background: transparent; color: var(--text); border: 0; border-radius: 10px; }
@@ -192,6 +204,11 @@
 :is(#sv-dialog, #sv-details) .repair-actions { position: sticky; bottom: -22px; padding: 14px 0; background: var(--panel); }
 #sv-settings { margin: 26px 0 18px; }
 #sv-preferences { padding: 8px 0 18px; }
+#sv-instances { margin: 8px 0 20px; }
+#sv-instances p { margin: 6px 0 12px; }
+#sv-instances select, #sv-dialog .sv-target-pickers select { min-width: 0; width: 100%; }
+#sv-dialog .sv-target-pickers { margin: 16px 0 8px; }
+#sv-dialog .sv-destination { color: var(--cyan); font-weight: 600; }
 #sv-preferences > h3 { margin: 22px 0 10px; }
 #sv-preferences .sv-field, .sv-field { display: grid; flex: 1; gap: 5px; min-width: 0; font-size: 13px; color: var(--muted); margin: 0; }
 #sv-preferences > p { margin: 7px 0; }
@@ -210,7 +227,6 @@
 @media (max-width: 620px) {
   .sv-entry { display: grid; grid-template-columns: minmax(0, 1fr); }
   .sv-entry .button { justify-self: start; margin-left: 18px; }
-  #page-seedvault :where(select, input[type=search]) { flex: 1 1 120px; }
   :is(#sv-dialog, #sv-details) .repair-actions { bottom: -16px; }
   .sv-release-filter { min-height: 34px; }
   #sv-settings .sv-field { flex-basis: 100%; }

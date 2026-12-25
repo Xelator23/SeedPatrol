@@ -142,7 +142,6 @@
 #sv-preferences > :is(h3, .sv-row) { border-top: 1px solid var(--line); padding-top: 18px; }
 #sv-connection-hint { color: var(--theme-info, var(--cyan)); margin-top: 8px; }
 #sv-unsaved-hint { color: var(--theme-warn, var(--amber)); margin-top: 18px; }
-#appearance-status:empty { display: none; }
 @media (max-width: 1010px) {
   .service-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-service summary { grid-template-columns: auto minmax(0, 1fr) auto 12px; gap: 0 12px; }
@@ -153,8 +152,8 @@
   .service-host { grid-column: 2; grid-row: 2; font-size: 12px; }
 }
 @media (max-width: 680px) {
-  .settings-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; border: 0; margin-bottom: 20px; }
-  .settings-tabs button { font-size: 13px; gap: 6px; border: 1px solid var(--line); border-radius: 7px; margin: 0; padding: 10px 2px; }
+  .settings-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; border: 0; margin-bottom: 20px; }
+  .settings-tabs button { flex-direction: column; font-size: 13px; gap: 6px; border: 1px solid var(--line); border-radius: 7px; margin: 0; padding: 10px 2px; }
   .settings-tabs [aria-selected=true] { background: var(--theme-soft, #153542); }
   .service-inputs { grid-template-columns: 1fr; gap: 12px; }
   .service-body .qui-instance-controls { align-items: stretch; }
@@ -169,4 +168,8 @@
   #settings-form .button { padding-inline: 8px; }
   #page-settings .system-panel dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   #page-settings .system-panel dd { margin-bottom: 8px; }
+}
+@media (max-width: 510px) {
+  .settings-tabs { grid-template-columns: 1fr; }
+  .settings-tabs button { flex-direction: row; justify-content: flex-start; min-height: 44px; padding-inline: 12px; }
 }

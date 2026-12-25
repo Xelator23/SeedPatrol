@@ -12,6 +12,7 @@ from unittest.mock import patch, Mock
 from linkcheck.app import create_app
 from linkcheck.clients import _Client, ClientError
 from linkcheck.config import Config
+from linkcheck.instances import initial
 from linkcheck.store import Store
 
 
@@ -548,6 +549,47 @@ class VaultFlow(unittest.TestCase):
         self.assertEqual(len(report['items']), 1)
         self.assertEqual(report['stats']['torrents']['total'], 1)
         self.assertEqual(report['torrents'][0]['hash'], row['hash'])
+
+    def test_alternate_instance_import_preserves_other_version_in_default_radarr(self):
+        extra = self.movies.parent / '4k'
+        extra.mkdir()
+        registry = initial(self.config)
+        endpoint = 'http://4k.example'
+        registry['instances']['radarr'].append(dict(registry['instances']['radarr'][0], id='4k', name='4K',
+                                                   radarr_url=endpoint, radarr_api_key='4k-key', movie_root=str(extra)))
+        self.store.set_settings({}, instance_registry=registry)
+        self.open()
+        self.client.environ_base['HTTP_X_SEEDPATROL_REVISION'] = registry['revision']
+        original = self.movies / 'Example.1080p.mkv'
+        original.write_bytes(b'old')
+        infohash = self.add('Example.2020.2160p.mkv')
+
+        def route(client, method, path, **kwargs):
+            if client.service == 'Radarr':
+                if client.base_url == self.config.radarr_url:
+                    self.assertEqual((method, path), ('GET', 'api/v3/movie'))
+                    return Mock(json=Mock(return_value=[dict(id=1, title='Example', tmdbId=12, year=2020,
+                                hasFile=True, movieFile=dict(id=6, path=str(original), size=3))]))
+                self.assertEqual(client.base_url, endpoint)
+                if path == 'api/v3/rootfolder':
+                    return Mock(json=Mock(return_value=[dict(path=str(extra))]))
+            return self.api(client, method, path, **kwargs)
+
+        with patch.object(_Client, '_request', new=route):
+            row, = self.scan()
+            self.assertEqual(row['status'], 'other')
+            self.post('preview', dict(targets=dict(radarr='4k', sonarr='default'),
+                                      items=[dict(id=row['id'], profile_id=4, root=str(extra))]))
+            plan = self.wait()['plan']
+            self.assertEqual(plan['targets']['radarr'], '4k')
+            self.assertFalse(plan['entries'][0]['error'], plan)
+            result = self.confirm(plan)
+        self.assertEqual(result['results'][0]['status'], 'completed', result)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+        self.assertEqual(original.read_bytes(), b'old')
+        self.assertTrue(next(extra.rglob('*.mkv')).samefile(self.torrents / 'Example.2020.2160p.mkv'))
+        self.assertEqual(self.scans.config.radarr_url, self.config.radarr_url)
+        self.assertEqual(self.get('settings')['targets']['radarr'], 'default')
 
     def test_new_film_and_sidecar_links_only_after_confirmation(self):
         infohash = self.add('Example.2020.mkv', 'Example.2020.nfo', 'Example.2020.de.forced.srt')

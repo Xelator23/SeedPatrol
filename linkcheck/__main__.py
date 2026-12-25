@@ -22,7 +22,7 @@ def _port(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Xelavie Link Check – Radarr und qBittorrent abgleichen.')
+    parser = argparse.ArgumentParser(description='SeedPatrol – Radarr und Sonarr mit qBittorrent oder Qui abgleichen.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('--host', default=os.getenv('HOST', '0.0.0.0'), help='HTTP-Bind-Adresse (Standard: alle Interfaces)')
     parser.add_argument('--port', type=_port, help='HTTP-Port; überschreibt PORT (Standard: 8090)')

@@ -1,99 +1,173 @@
-# SeedPatrol · Galerie
+# SeedPatrol 1.1.0 in Bildern
 
-[Projektübersicht](../../README.md) · [Handbuch](../handbuch.md)
+[Zur Projektübersicht](../../README.md) · [Bibliotheken](#bibliotheken) · [Instanzen](#instanzen) · [SeedVault](#seedvault) · [Reparaturen](#reparaturen) · [NFOs](#nfos) · [Cross-Seeding](#cross-seeding) · [Torrent-Import](#torrent-import) · [Tracker und Verlauf](#tracker-und-verlauf)
 
-Alle 24 Screenshots zeigen **Version 0.19.12**. Für die Aufnahmen lief die Oberfläche mit fiktiven Bibliotheken, selbst gestalteten Covern und simulierten Diensten. Ein Klick auf ein Bild öffnet die volle Größe.
+Alle 25 Aufnahmen zeigen SeedPatrol mit fiktiven Bibliotheken, Beispieladressen und eigens gestalteten Covern. Klicke auf eine Aufnahme, um sie in voller Größe zu öffnen.
 
-[Radarr und Sonarr](#radarr-und-sonarr) · [SeedVault](#seedvault) · [Hardlinks](#hardlinks) · [NFOs](#nfos) · [Torrent-Import](#torrent-import) · [Tracker und Qui](#tracker-und-qui) · [Cross-Seed-Suche](#cross-seed-suche) · [Darstellung](#darstellung)
+## Bibliotheken
 
-## Radarr und Sonarr
+### Radarr
 
-Prüfe am Cover, welche Dateien noch offen sind. Bei „Echo im Eis“ lässt sich die zweite Staffel direkt unter der Serienübersicht aufklappen.
+Sechs offene Filme in der 1080p-Bibliothek. Auf jedem Cover siehst du den Status pro Tracker. Bei „Echo im Eis“ steht die Inhaltsprüfung noch aus, bei „Der letzte Hafen“ ist die Kopie schon bestätigt.
 
-| Radarr | Sonarr |
-| --- | --- |
-| [![Radarr – Sechs offene Filme und die passende Aktion pro Tracker.](dashboard.png)](dashboard.png) | [![Sonarr – Die ausgewählte Staffel zeigt vier offene Folgen und ihren Prüfstatus.](sonarr.png)](sonarr.png) |
-| Sechs offene Filme und die passende Aktion pro Tracker. | Die ausgewählte Staffel zeigt vier offene Folgen und ihren Prüfstatus. |
+[![Radarr](dashboard.png)](dashboard.png)
+
+### Sonarr
+
+Wähle die Serie und dann die Staffel. Bei „Nordlicht“ ist Staffel 2 geöffnet. Die Aktionszeilen trennen die ganze Serie, die Staffel und die einzelne Folge.
+
+[![Sonarr](sonarr.png)](sonarr.png)
+
+## Instanzen
+
+### Verbindungen prüfen
+
+Unter Settings siehst du, welche Dienste eingerichtet sind. Prüfe die Verbindung, bevor du den Entwurf speicherst.
+
+[![Verbindungen prüfen](settings.png)](settings.png)
+
+### Zwei Radarr-Bibliotheken
+
+Die Instanzen 1080p und 4K haben eigene Adressen und Filmordner. Die Namen erscheinen links unter Radarr. Für Sonarr kannst du zum Beispiel Serien und Anime trennen.
+
+[![Zwei Radarr-Bibliotheken](instances.png)](instances.png)
+
+### Standard für den Abgleich
+
+SeedVault vergleicht die Kategorien Archiv und Langzeit mit Radarr 1080p und Sonarr Serien. Ein Wechsel links in der Navigation lässt diese Auswahl bestehen.
+
+[![Standard für den Abgleich](seedvault-settings.png)](seedvault-settings.png)
 
 ## SeedVault
 
-Vergleiche den Bestand zweier Kategorien. „Dämmerung“ zählt als ein Film mit zwei Releases. Der Wechsel zu 1080p blendet die 4K-Fassung aus. Die Zahl der Torrents bleibt bei 14.
+### Bestand und Releases vergleichen
 
-| Alle Auflösungen | Auf 1080p gefiltert |
-| --- | --- |
-| [![Alle Auflösungen – Sieben offene Titel, darunter zwei Staffelpacks.](seedvault.png)](seedvault.png) | [![Auf 1080p gefiltert – Fünf Titel enthalten eine passende Version.](resolution.png)](resolution.png) |
-| Sieben offene Titel, darunter zwei Staffelpacks. | Fünf Titel enthalten eine passende Version. |
+14 Torrents enthalten Filme, Staffelpacks und Discs. Über die Zähler wechselst du die Ansicht. „Dämmerung“ ist in zwei Fassungen vorhanden.
 
-| Discs als Cover | Discs als Liste |
-| --- | --- |
-| [![Discs als Cover – Sechs Discs, verteilt auf ISO, Blu-ray, UHD Blu-ray und DVD.](discs.png)](discs.png) | [![Discs als Liste – Prüfe den Pfad und die Quellkategorie direkt neben dem Vorschaubild.](disc-list.png)](disc-list.png) |
-| Sechs Discs, verteilt auf ISO, Blu-ray, UHD Blu-ray und DVD. | Prüfe den Pfad und die Quellkategorie direkt neben dem Vorschaubild. |
+[![Bestand und Releases vergleichen](seedvault.png)](seedvault.png)
 
-## Hardlinks
+### Auflösung eingrenzen
 
-Lies die Pfade in der Vorschau von der Torrent-Quelle zum Ziel in der Bibliothek. Der Checker prüft die Dateien vor dem Austausch erneut.
+Der Filter 1080p grenzt die sichtbaren Fassungen ein. Die Zähler oben zeigen weiterhin den gesamten Bestand.
 
-| Ein Film | Eine Staffel |
-| --- | --- |
-| [![Ein Film – „Der letzte Hafen“ mit Videodatei, Original-NFO und Untertitel.](hardlink-repair.png)](hardlink-repair.png) | [![Eine Staffel – Für S02E04 und S02E05 von „Echo im Eis“ ist jeweils die Quelle aufgeklappt.](sonarr-repair.png)](sonarr-repair.png) |
-| „Der letzte Hafen“ mit Videodatei, Original-NFO und Untertitel. | Für S02E04 und S02E05 von „Echo im Eis“ ist jeweils die Quelle aufgeklappt. |
+[![Auflösung eingrenzen](resolution.png)](resolution.png)
+
+### Ein anderes Ziel für die Übernahme wählen
+
+Für „Neonstadt“ ist Radarr 4K ausgewählt. Das Qualitätsprofil und der Filmordner stammen aus dieser Instanz. Vor dem Verlinken kannst du die Vorschau prüfen.
+
+[![Ein anderes Ziel für die Übernahme wählen](seedvault-transfer.png)](seedvault-transfer.png)
+
+### Discs mit Covern
+
+SeedVault erkennt ISO-Dateien und Disc-Strukturen. Sie bleiben vom Import in Radarr und Sonarr ausgeschlossen.
+
+[![Discs mit Covern](discs.png)](discs.png)
+
+### Disc-Pfade vergleichen
+
+In der Liste siehst du dieselben sechs Discs mit ihren Pfaden und Formaten.
+
+[![Disc-Pfade vergleichen](disc-list.png)](disc-list.png)
+
+## Reparaturen
+
+### Hardlink für einen Film herstellen
+
+Prüfe bei „Der letzte Hafen“ Quelle und Ziel für Film, NFO und Untertitel, bevor du die Reparatur bestätigst.
+
+[![Hardlink für einen Film herstellen](hardlink-repair.png)](hardlink-repair.png)
+
+### Mehrere Folgen gemeinsam verlinken
+
+Bei „Echo im Eis“ umfasst der Plan zwei bestätigte Kopien aus Staffel 2. Die Vorschau zeigt beide Dateipaare.
+
+[![Mehrere Folgen gemeinsam verlinken](sonarr-repair.png)](sonarr-repair.png)
+
+### Eine andere Fassung übernehmen
+
+Vergleiche bei „Fernlicht“ die vorhandene 1080p-Fassung mit dem 2160p-Release. Prüfe die Formate und die Bewertung vor dem Austausch.
+
+[![Eine andere Fassung übernehmen](release.png)](release.png)
 
 ## NFOs
 
-Die Richtung steht oben im Dialog. Wenn im Torrent eine NFO fehlt, kann der Checker einen laufenden Torrent anhalten und nach der Prüfung bei bestätigten 100 % wieder starten. Ein zuvor gestoppter Torrent bleibt gestoppt.
+### Vom Torrent zum Film
 
-| Sonarr → qBittorrent | qBittorrent → Sonarr |
-| --- | --- |
-| [![Sonarr → qBittorrent – Die Vorschau zeigt, welcher Torrent für die Reparatur pausiert.](sonarr-nfo.png)](sonarr-nfo.png) | [![qBittorrent → Sonarr – Zwei Original-NFOs aus „Nachtflug“ landen in den zugehörigen Staffelordnern.](sonarr-nfo-repair.png)](sonarr-nfo-repair.png) |
-| Die Vorschau zeigt, welcher Torrent für die Reparatur pausiert. | Zwei Original-NFOs aus „Nachtflug“ landen in den zugehörigen Staffelordnern. |
+Eine fehlende NFO lässt sich mit ihrem ursprünglichen Namen im Radarr-Filmordner verlinken.
+
+[![Vom Torrent zum Film](radarr-nfo-repair.png)](radarr-nfo-repair.png)
+
+### Vom Torrent zur Serie
+
+Prüfe, welche NFOs der Checker mit ihren Originalnamen im Serienordner ergänzen kann.
+
+[![Vom Torrent zur Serie](sonarr-nfo-repair.png)](sonarr-nfo-repair.png)
+
+### Von der Serie zum Torrent
+
+In der Gegenrichtung ergänzt SeedPatrol fehlende NFOs aus Sonarr im Torrent. Laufende Torrents hält der Checker dafür an und startet sie erst nach bestätigten 100 % wieder. Bereits gestoppte bleiben gestoppt.
+
+[![Von der Serie zum Torrent](sonarr-nfo.png)](sonarr-nfo.png)
+
+## Cross-Seeding
+
+### Mehrere Filme prüfen
+
+Die Auswahl für die Sammelsuche ergibt sich aus dem aktuellen Filter. Kontrolliere den Umfang vor dem Start.
+
+[![Mehrere Filme prüfen](qui-batch.png)](qui-batch.png)
+
+### Kategorie und Tags festlegen
+
+Wenn du die automatische Übernahme aktivierst, legst du für bestätigte Treffer die Kategorie und die Tags fest.
+
+[![Kategorie und Tags festlegen](qui-cross-seed.png)](qui-cross-seed.png)
+
+### Suchergebnisse prüfen
+
+Die Dateiprüfung zeigt, welche Kandidaten zu den vorhandenen Daten passen und wo die Bestätigung noch fehlt.
+
+[![Suchergebnisse prüfen](qui-results.png)](qui-results.png)
+
+### Staffelpacks zuerst
+
+Bei der Suche für eine Serie oder Staffel haben bestätigte Staffelpacks Vorrang. Die Suche nach Einzelfolgen deckt die verbleibenden Lücken ab.
+
+[![Staffelpacks zuerst](sonarr-auto.png)](sonarr-auto.png)
 
 ## Torrent-Import
 
-Für „Fernlicht“ siehst du die einzelnen Schritte vom gewählten Speicherort bis zur Prüfung der Zielpfade.
+### Torrent-Datei hinzufügen
 
-| Kategorie und Ziel | Importvorschau |
-| --- | --- |
-| [![Kategorie und Ziel – Prüfe die gewählte Torrent-Datei, die Kategorie, die Tags und den vorgeschlagenen Pfad.](torrent-import.png)](torrent-import.png) | [![Importvorschau – Video, NFO und Untertitel haben je eine eigene Quelle und ein Ziel.](torrent-preview.png)](torrent-preview.png) |
-| Prüfe die gewählte Torrent-Datei, die Kategorie, die Tags und den vorgeschlagenen Pfad. | Video, NFO und Untertitel haben je eine eigene Quelle und ein Ziel. |
+Wähle die Torrent-Datei, die Kategorie und bei Bedarf Tags. Prüfe den vorgeschlagenen Speicherort.
 
-| qBittorrent → Radarr | History |
-| --- | --- |
-| [![qBittorrent → Radarr – Wenn nur die NFO fehlt, kannst du sie unter dem Originalnamen im Filmordner verlinken.](radarr-nfo-repair.png)](radarr-nfo-repair.png) | [![History – Öffne nach dem Import den Verlauf und prüfe das Ergebnis des Vorgangs.](history.png)](history.png) |
-| Wenn nur die NFO fehlt, kannst du sie unter dem Originalnamen im Filmordner verlinken. | Öffne nach dem Import den Verlauf und prüfe das Ergebnis des Vorgangs. |
+[![Torrent-Datei hinzufügen](torrent-import.png)](torrent-import.png)
 
-## Tracker und Qui
+### Zielpfade kontrollieren
 
-Bei direkter qBittorrent-Anbindung kannst du zusammengehörige Adressen gruppieren. Für die Suche über Qui wählst du die passenden Indexer aus.
+Vergleiche die Bibliotheksdateien mit den vorgesehenen Torrent-Pfaden, bevor du den Import bestätigst.
 
-| Tracker verwalten | Such-Indexer zuordnen |
-| --- | --- |
-| [![Tracker verwalten – IPv4- und IPv6-Adresse eines Trackers zusammenfassen.](tracker-management.png)](tracker-management.png) | [![Such-Indexer zuordnen – Die Zuordnung gilt für die Suche im Checker.](tracker-qui.png)](tracker-qui.png) |
-| IPv4- und IPv6-Adresse eines Trackers zusammenfassen. | Die Zuordnung gilt für die Suche im Checker. |
+[![Zielpfade kontrollieren](torrent-preview.png)](torrent-preview.png)
 
-## Cross-Seed-Suche
+## Tracker und Verlauf
 
-Die Trefferliste trennt gefundene Releases von inhaltlich bestätigten Treffern. Beim automatischen Import wartet der Checker auf den Abschluss der gesamten Suche.
+### Tracker gruppieren
 
-| Ein Film | Mehrere Filme |
-| --- | --- |
-| [![Ein Film – Für „Fernlicht“ vergleicht der Checker zwei Kandidaten mit den vorhandenen Dateien.](qui-cross-seed.png)](qui-cross-seed.png) | [![Mehrere Filme – Zwei von sechs Filmen sind bearbeitet. Der automatische Import ist aktiviert.](qui-batch.png)](qui-batch.png) |
-| Für „Fernlicht“ vergleicht der Checker zwei Kandidaten mit den vorhandenen Dateien. | Zwei von sechs Filmen sind bearbeitet. Der automatische Import ist aktiviert. |
+Fasse bei direkter qBittorrent-Verbindung zusammengehörige IPv4- und IPv6-Adressen unter einem Namen zusammen.
 
-| Ergebnisse vergleichen | Staffelpack übernehmen |
-| --- | --- |
-| [![Ergebnisse vergleichen – Ein Treffer wurde übernommen. Beim zweiten weichen die Prüfsummen ab.](qui-results.png)](qui-results.png) | [![Staffelpack übernehmen – Ein bestätigtes Paket mit sechs Episodendateien, der Kategorie Serien und zwei Tags.](sonarr-auto.png)](sonarr-auto.png) |
-| Ein Treffer wurde übernommen. Beim zweiten weichen die Prüfsummen ab. | Ein bestätigtes Paket mit sechs Episodendateien, der Kategorie Serien und zwei Tags. |
+[![Tracker gruppieren](tracker-management.png)](tracker-management.png)
 
-## Darstellung
+### Zuordnung über Qui
 
-Die folgenden Aufnahmen zeigen dieselben Beispieldaten in verschiedenen Farbschemata. Mit dem Regler über den Covern bestimmst du, wie viele Titel nebeneinander Platz finden.
+Prüfe die Zuordnung zwischen Trackern und Such-Indexern für die Cross-Seed-Suche.
 
-| Verbindungen | Farbschema wählen |
-| --- | --- |
-| [![Verbindungen – Radarr, Sonarr und die ausgewählte Qui-Instanz mit Beispieladressen.](settings.png)](settings.png) | [![Farbschema wählen – Unter Settings → Darstellung stehen elf Themes zur Auswahl.](themes.png)](themes.png) |
-| Radarr, Sonarr und die ausgewählte Qui-Instanz mit Beispieladressen. | Unter Settings → Darstellung stehen elf Themes zur Auswahl. |
+[![Zuordnung über Qui](tracker-qui.png)](tracker-qui.png)
 
-| Glas Hell | Ember Glas |
-| --- | --- |
-| [![Glas Hell – Heller Hintergrund mit blauen Akzenten.](theme-glass-light.png)](theme-glass-light.png) | [![Ember Glas – Dunkle Glasflächen mit roten Akzenten.](theme-glass-ember.png)](theme-glass-ember.png) |
-| Heller Hintergrund mit blauen Akzenten. | Dunkle Glasflächen mit roten Akzenten. |
+### Vorgänge nachvollziehen
+
+Öffne in der History einen Scan, eine Reparatur oder einen Import, um das Ergebnis zu prüfen.
+
+[![Vorgänge nachvollziehen](history.png)](history.png)
+
+[Zurück zur Übersicht](#seedpatrol-110-in-bildern) · [Projekt öffnen](../../README.md)

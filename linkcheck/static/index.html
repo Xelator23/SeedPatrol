@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#090f16">
-  <title>Xelavie Link Check</title>
-  <link rel="icon" type="image/png" href="/icon.png">
-  <script src="/static/appearance.js"></script>
+  <meta name="theme-color" content="#070f20">
+  <title>SeedPatrol</title>
+  <link rel="icon" type="image/png" href="/icon.png?orbit">
   <link rel="stylesheet" href="/static/style.css">
-  <link rel="stylesheet" href="/static/themes.css">
   <link rel="stylesheet" href="/static/seedvault.css">
   <link rel="stylesheet" href="/static/settings.css">
+  <link rel="stylesheet" href="/static/instances.css">
   <link rel="stylesheet" href="/static/release.css">
+  <link rel="stylesheet" href="/static/orbit.css">
   <script src="/static/sonarr.js" defer></script>
   <script src="/static/seedvault.js" defer></script>
   <script src="/static/release.js" defer></script>
@@ -22,21 +22,47 @@
   <a class="skip-link" href="#page-heading">Zum Inhalt</a>
   <div class="app-shell classic-shell">
     <aside class="app-nav-panel" aria-label="App-Navigation">
-      <a class="app-brand" href="#movies" aria-label="Xelavie Link Check Startseite"><span class="brand-emblem" aria-hidden="true">X</span><span class="brand-copy"><strong>Xelavie</strong><small>LINK CHECK</small></span></a>
+      <a class="app-brand" href="#movies" aria-label="SeedPatrol Startseite">
+        <picture>
+          <source media="(max-width: 760px)" srcset="/icon.png?orbit">
+          <img src="/static/orbit-logo.png" alt="SeedPatrol">
+        </picture>
+      </a>
       <nav class="app-nav" aria-label="Hauptnavigation">
-        <a href="#movies" data-page-link="movies" aria-controls="page-movies" aria-current="page"><span class="nav-symbol" aria-hidden="true">▦</span><span>Radarr</span><span id="nav-movie-count" class="nav-count"></span></a>
-        <a href="#sonarr" data-page-link="sonarr" aria-controls="page-sonarr"><span class="nav-symbol" aria-hidden="true">▣</span><span>Sonarr</span><span id="nav-series-count" class="nav-count"></span></a>
-        <a id="nav-seedvault" href="#seedvault" data-page-link="seedvault" aria-controls="page-seedvault" hidden><span class="nav-symbol" aria-hidden="true">▤</span><span>SeedVault</span><span id="sv-busy" class="nav-count" hidden>…</span></a>
-        <a href="#trackers" data-page-link="trackers" aria-controls="page-trackers"><span class="nav-symbol" aria-hidden="true">◈</span><span>Tracker</span></a>
-        <a href="#history" data-page-link="history" aria-controls="page-history"><span class="nav-symbol" aria-hidden="true">↶</span><span>History</span></a>
-        <a href="#settings" data-page-link="settings" aria-controls="page-settings"><span class="nav-symbol" aria-hidden="true">⚙</span><span>Settings</span></a>
+        <a href="#movies" data-page-link="movies" aria-controls="page-movies" aria-current="page"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM7 3V21M17 3V21M7 12H17M3 8H7M3 16H7M17 8H21M17 16H21"/></svg><span>Radarr</span><span id="nav-movie-count" class="nav-count"></span></a>
+        <a href="#sonarr" data-page-link="sonarr" aria-controls="page-sonarr"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5ZM8 22H16M9 2L12 5 15 2"/></svg><span>Sonarr</span><span id="nav-series-count" class="nav-count"></span></a>
+        <a id="nav-seedvault" href="#seedvault" data-page-link="seedvault" aria-controls="page-seedvault" hidden><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3H19Q21 3 21 5V18Q21 20 19 20H5Q3 20 3 18V5Q3 3 5 3ZM6 20V22M18 20V22M3 8H5M3 15H5M16 11.5A4 4 0 1 1 8 11.5 4 4 0 1 1 16 11.5ZM12 10V13M10.5 11.5H13.5"/></svg><span>SeedVault</span><span id="sv-busy" class="nav-count" hidden>…</span></a>
+        <a href="#trackers" data-page-link="trackers" aria-controls="page-trackers"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3A11 11 0 0 0 5 17M8 6A7 7 0 0 0 8 14M19 3A11 11 0 0 1 19 17M16 6A7 7 0 0 1 16 14M14 10A2 2 0 1 1 10 10 2 2 0 1 1 14 10ZM8 22L12 12 16 22M10 19H14"/></svg><span>Tracker</span></a>
+        <a href="#history" data-page-link="history" aria-controls="page-history"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4V10H9M3 10A9 9 0 1 1 5 18M12 7V12L16 14"/></svg><span>History</span></a>
+        <a href="#settings" data-page-link="settings" aria-controls="page-settings"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4L10 2H14L15 4 17 5 19 5 21 8 20 11V13L21 16 19 19 16 19 15 20 14 22H10L9 20 8 19 5 19 3 16 4 13V11L3 8 5 5 7 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12 3.5 3.5 0 1 1 15.5 12Z"/></svg><span>Settings</span></a>
       </nav>
       <div class="nav-bottom"><span class="connection-label"><span id="connection-dot" class="connection-dot"></span><span id="connection-label">Verbinde …</span></span><span id="app-version"></span></div>
     </aside>
     <main class="classic-main">
       <div id="notice" class="notice" role="alert" hidden></div>
       <section id="setup-panel" class="setup-panel" aria-labelledby="setup-heading" hidden><div><h2 id="setup-heading">Verbindungen hinterlegen</h2><p>Verbinde Radarr und qBittorrent auf der Settings-Seite.</p><p id="missing-settings" class="muted"></p></div><button id="setup-test" class="button secondary" type="button">Settings öffnen</button></section>
-      <header class="overview classic-heading"><div class="overview-copy"><h1 id="page-heading" tabindex="-1">Radarr</h1><p id="page-description">Filme mit fehlenden oder ungeprüften Hardlinks.</p><p id="last-scan" class="last-scan">Noch kein Scan vorhanden.</p></div><div class="scan-actions"><button id="scan-fast" class="button primary" type="button">↻ Scan starten</button><button id="scan-deep" class="button secondary" type="button">◇ SHA-Tiefenscan</button><button id="sonarr-nfo-open" class="button secondary" type="button" aria-haspopup="dialog" hidden>NFOs aller Serien prüfen</button><button id="qui-batch-open" class="button secondary" type="button" aria-haspopup="dialog" disabled>Treffer auf Cross-Seeds prüfen</button><span class="action-hint">Qui prüft die Auswahl · SHA prüft die Bibliothek</span></div></header>
+      <header class="overview classic-heading">
+        <div class="overview-copy">
+          <h1 id="page-heading" tabindex="-1">Radarr</h1>
+          <p id="page-description">Filme mit fehlenden oder ungeprüften Hardlinks.</p>
+          <p id="last-scan" class="last-scan">Noch kein Scan vorhanden.</p>
+          <p id="sv-header-info" class="last-scan" hidden>
+            <span id="sv-summary" role="status">SeedVault wird geladen …</span>
+            <a id="sv-configure" href="#settings" hidden>SeedVault einrichten</a>
+          </p>
+        </div>
+        <div class="scan-actions">
+          <button id="scan-fast" class="button primary" type="button">↻ Scan starten</button>
+          <button id="scan-deep" class="button secondary" type="button">◇ SHA-Tiefenscan</button>
+          <button id="sonarr-nfo-open" class="button secondary" type="button" aria-haspopup="dialog" hidden>NFOs aller Serien prüfen</button>
+          <button id="qui-batch-open" class="button secondary" type="button" aria-haspopup="dialog" disabled>Treffer auf Cross-Seeds prüfen</button>
+          <span class="action-hint">Qui prüft die Auswahl · SHA prüft die Bibliothek</span>
+        </div>
+        <div id="sv-actions" hidden>
+          <select id="sv-category" aria-label="Quellkategorie anzeigen" hidden></select>
+          <button id="sv-scan" class="button primary" type="button" disabled>Abgleichen</button>
+        </div>
+      </header>
       <section id="scan-panel" class="scan-panel" aria-label="Scan-Fortschritt" hidden><div class="scan-top"><div><span class="scan-indicator" aria-hidden="true"></span><strong id="scan-phase">Scan läuft</strong></div><button id="scan-cancel" class="button compact secondary" type="button">Abbrechen</button></div><div class="scan-track"><progress id="scan-progress" max="100" aria-label="Scan-Fortschritt"></progress></div><div class="scan-bottom"><span id="scan-detail">Dateien werden geprüft.</span><span id="scan-count" class="tabular"></span></div></section>
       <section id="qui-batch-summary" class="operation-row qui-batch-summary" aria-label="Qui-Warteschlange" hidden><div><strong>Bestehende Qui-Warteschlange</strong><p id="qui-batch-summary-text" class="small muted"></p></div><button id="qui-batch-review" class="button secondary compact" type="button" aria-haspopup="dialog">Warteschlange ansehen</button></section>
       <section id="qui-search-summary" class="operation-row qui-batch-summary" aria-label="Gezielte Cross-Seed-Suche" hidden><div><strong>Cross-Seed-Suche</strong><p id="qui-search-summary-text" class="small muted"></p></div><button id="qui-search-review" class="button secondary compact" type="button" aria-haspopup="dialog">Suchergebnisse ansehen</button></section>
@@ -47,15 +73,30 @@
       <p id="scan-announcement" class="sr-only" aria-live="polite"></p>
       <section id="page-movies" class="app-page" data-page="movies" aria-labelledby="movies-heading">
         <h2 id="movies-heading" class="sr-only">Radarr</h2>
-        <div class="movie-controls"><label class="field-inline" for="movie-status">Status<select id="movie-status"><option value="all">Offene Filme</option><option value="linked">Verknüpfte Filme</option><option value="missing">Hardlink fehlt</option><option value="candidate">SHA-Scan nötig</option><option value="copy">SHA-Kopie bestätigt</option><option value="unknown">Unklar</option></select></label><label class="search"><span class="sr-only">Filmtitel suchen</span><input id="movie-search" type="search" placeholder="Film suchen …" autocomplete="off"></label></div>
-        <p id="result-description" class="small muted"></p>
-        <div class="library-summary"><span><strong id="stat-total">—</strong> Filme im Scan</span><span><strong id="stat-open">—</strong> offen</span><span><strong id="stat-unknown">—</strong> unklar</span></div>
-        <div class="result-toolbar"><span id="result-count" class="small muted" aria-live="polite"></span><div class="cover-size-control"><div class="cover-size-heading"><label for="cover-size">Covergröße</label><output id="cover-size-label" for="cover-size">Standard</output></div><input id="cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard"></div></div>
+        <div class="movie-controls library-filters">
+          <label class="field-inline" for="movie-status">Status
+            <select id="movie-status"><option value="all">Offene Filme</option><option value="linked">Verknüpfte Filme</option><option value="missing">Hardlink fehlt</option><option value="candidate">SHA-Scan nötig</option><option value="copy">SHA-Kopie bestätigt</option><option value="unknown">Unklar</option></select>
+          </label>
+          <label class="search"><span class="sr-only">Filmtitel suchen</span><input id="movie-search" type="search" placeholder="Film suchen …" autocomplete="off"></label>
+          <div class="cover-size-control">
+            <div class="cover-size-heading"><label for="cover-size">Covergröße</label><output id="cover-size-label" for="cover-size">Standard</output></div>
+            <input id="cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard">
+          </div>
+        </div>
+        <div class="library-results small muted">
+          <span id="result-count" aria-live="polite"></span>
+          <div class="library-summary">
+            <span><strong id="stat-total">—</strong> Filme im Scan</span>
+            <span><strong id="stat-open">—</strong> offen</span>
+            <span><strong id="stat-unknown">—</strong> unklar</span>
+          </div>
+          <span id="result-description"></span>
+        </div>
         <div id="movie-grid" class="movie-grid"></div><div id="empty-state" class="empty-state"><span class="empty-symbol" aria-hidden="true">◇</span><h3 id="empty-title">Bibliothek wird geladen</h3><p id="empty-description">Die letzte Auswertung wird abgerufen.</p><a class="button secondary compact empty-tracker-link" href="#trackers">Tracker auswählen</a></div>
         <details id="warnings" class="warnings" hidden><summary id="warnings-heading">Hinweise zum Scan</summary><ul id="warnings-list"></ul></details>
       </section>
       <section id="page-sonarr" class="app-page" data-page="sonarr" aria-label="Sonarr" hidden>
-        <div class="movie-controls series-controls">
+        <div class="movie-controls library-filters">
           <label class="field-inline" for="series-status">Status
             <select id="series-status"><option value="all">Nur offene Serien</option><option value="library">Alle Serien inkl. verlinkter</option><option value="missing">Hardlink fehlt</option><option value="candidate">SHA-Scan nötig</option><option value="copy">SHA-Kopie bestätigt</option><option value="unknown">Unklar</option></select>
           </label>
@@ -65,17 +106,12 @@
             <input id="series-cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard">
           </div>
         </div>
-        <p id="series-count" class="small muted" aria-live="polite"></p>
+        <p id="series-count" class="library-results small muted" aria-live="polite"></p>
         <div id="series-grid" class="movie-grid"></div>
         <div id="series-empty" class="empty-state" hidden></div>
         <details id="series-warnings" class="warnings" hidden><summary></summary><ul></ul></details>
       </section>
       <section id="page-seedvault" class="app-page" data-page="seedvault" aria-label="SeedVault" hidden>
-        <div class="sv-row">
-          <div class="sv-grow"><p id="sv-summary" role="status">SeedVault wird geladen …</p><a id="sv-configure" href="#settings" hidden>SeedVault einrichten</a></div>
-          <select id="sv-category" aria-label="Quellkategorie anzeigen" hidden></select>
-          <button id="sv-scan" class="button primary" type="button" disabled>Abgleichen</button>
-        </div>
         <div id="sv-error" class="notice" role="alert" hidden></div>
         <div id="sv-operation" class="sv-panel" hidden>
           <div class="sv-row"><div class="sv-grow"><strong id="sv-phase" role="status"></strong><p id="sv-detail" class="small muted"></p></div><button id="sv-cancel" type="button" class="button secondary compact">Abbrechen</button></div>
@@ -113,16 +149,17 @@
               <div id="sv-disc-stats"></div>
             </section>
           </div>
-          <div class="sv-row sv-toolbar">
-            <h2 id="sv-list-heading" class="sv-grow">Offene Einträge</h2>
+          <div class="sv-row sv-toolbar library-filters">
             <div id="sv-torrent-filters" role="group" aria-label="Ergebnis des Torrent-Abgleichs" hidden></div>
+            <label class="field-inline" for="sv-status">Status
+              <select id="sv-status"><option value="">Alle offenen</option><option value="unlisted">Nicht gelistet</option><option value="missing">Datei fehlt</option><option value="copy">Kopie</option><option value="other">Andere Version</option><option value="unknown">Unklar</option><option id="sv-linked-filter" value="linked" hidden>Verlinkt</option></select>
+            </label>
+            <select id="sv-resolution" aria-label="Auflösung" aria-controls="sv-list"><option value="">Alle Auflösungen</option></select>
+            <input id="sv-search" type="search" aria-label="Titel oder Torrent suchen" placeholder="Titel oder Torrent suchen …">
             <div class="sv-release-filters" role="group" aria-label="Mehrere Releases">
               <label class="sv-release-filter"><input type="checkbox" id="sv-multiple-releases" aria-controls="sv-list">Nur Filme mit mehreren Releases</label>
               <label class="sv-release-filter"><input type="checkbox" id="sv-multiple-packs" aria-controls="sv-list">Nur Staffeln mit mehreren Releases</label>
             </div>
-            <select id="sv-status" aria-label="Status"><option value="">Alle offenen</option><option value="unlisted">Nicht gelistet</option><option value="missing">Datei fehlt</option><option value="copy">Kopie</option><option value="other">Andere Version</option><option value="unknown">Unklar</option></select>
-            <select id="sv-resolution" aria-label="Auflösung" aria-controls="sv-list"><option value="">Alle Auflösungen</option></select>
-            <input id="sv-search" type="search" aria-label="Titel oder Torrent suchen" placeholder="Titel oder Torrent suchen …">
             <div class="cover-size-control" id="sv-size">
               <div class="cover-size-heading"><label for="sv-cover-size">Covergröße</label><output id="sv-cover-size-label" for="sv-cover-size">Standard</output></div>
               <input id="sv-cover-size" type="range" min="0" max="4" step="1" value="2" aria-valuetext="Standard">
@@ -139,7 +176,11 @@
             </div>
           </div>
           <div class="sv-row sv-selection">
-            <div class="sv-grow small muted"><p id="sv-count" role="status"></p><p id="sv-metadata" hidden></p></div>
+            <div class="sv-grow sv-results small muted">
+              <h2 id="sv-list-heading">Offene Einträge</h2>
+              <p id="sv-count" role="status"></p>
+              <p id="sv-metadata" hidden></p>
+            </div>
             <button id="sv-clear" class="button quiet compact" type="button" hidden>Auswahl aufheben</button>
             <button id="sv-prepare" class="button secondary compact" type="button" aria-haspopup="dialog" disabled>Übernahme vorbereiten</button>
           </div>
@@ -164,7 +205,6 @@
           <button type="button" role="tab" id="settings-tab-connections" aria-controls="settings-connections" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v4m8-4v4M5 7h14v3a7 7 0 0 1-14 0zm7 10v4"/></svg>Verbindungen</button>
           <button type="button" role="tab" id="settings-tab-paths" aria-controls="settings-paths" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Ordner &amp; Rechte</button>
           <button type="button" role="tab" id="settings-tab-vault" aria-controls="settings-vault" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="11" cy="12" r="3.5"/><path d="M18 10v4m-7-8v2.5m0 7V18m-6-6h2.5m7 0H16"/></svg>SeedVault</button>
-          <button type="button" role="tab" id="settings-tab-appearance" aria-controls="settings-appearance" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 2-2.7l-.5-1.6a2 2 0 0 1 1.9-2.7H18a3 3 0 0 0 3-3c0-4-4-8-9-8Z"/><path stroke-width="2.8" d="M7.5 10.5h.01M11 7h.01M16 8.5h.01M8 15h.01"/></svg>Darstellung</button>
         </div>
         <form id="settings-form" autocomplete="off" novalidate>
           <section id="settings-connections" role="tabpanel" aria-labelledby="settings-tab-connections">
@@ -178,6 +218,7 @@
                   <span class="service-state" id="radarr-state"></span>
                 </summary>
                 <div class="service-body">
+                  <div id="radarr-active-connection"></div>
                   <div class="service-inputs">
                     <label>API-Adresse<input id="setting-radarr_url" name="radarr_url" type="url" placeholder="http://radarr.example:7878" required></label>
                     <label>Adresse für Film-Links<input id="setting-radarr_public_url" name="radarr_public_url" type="url" placeholder="http://radarr.example:7878" required></label>
@@ -187,6 +228,8 @@
                       <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_radarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label>
                     </div>
                   </div>
+                  <div id="radarr-extra-connections"></div>
+                  <button type="button" class="button secondary add-connection" id="add-radarr-instance" hidden>+ Radarr-Instanz hinzufügen</button>
                 </div>
               </details>
               <details class="settings-service" id="settings-sonarr-fields">
@@ -197,6 +240,7 @@
                   <span class="service-state" id="sonarr-state"></span>
                 </summary>
                 <div class="service-body">
+                  <div id="sonarr-active-connection"></div>
                   <div class="service-inputs">
                     <label>API-Adresse<input id="setting-sonarr_url" name="sonarr_url" type="url" placeholder="http://sonarr.example:8989"></label>
                     <label>Adresse für Serien-Links<input id="setting-sonarr_public_url" name="sonarr_public_url" type="url" placeholder="Wie API-Adresse"></label>
@@ -206,7 +250,9 @@
                       <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_sonarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label>
                     </div>
                   </div>
-                  <p class="small muted">Eine leere API-Adresse deaktiviert Sonarr.</p>
+                  <p class="small muted">Eine leere API-Adresse deaktiviert diese Sonarr-Instanz.</p>
+                  <div id="sonarr-extra-connections"></div>
+                  <button type="button" class="button secondary add-connection" id="add-sonarr-instance" hidden>+ Sonarr-Instanz hinzufügen</button>
                 </div>
               </details>
             </div>
@@ -271,10 +317,10 @@
               <div class="settings-path-grid">
                 <label>Gemeinsamer Datenordner<input id="setting-data_root" name="data_root" type="text" placeholder="/data" required></label>
                 <label>Torrent-Ordner<input id="setting-torrent_root" name="torrent_root" type="text" placeholder="/data/torrents" required></label>
-                <label>Radarr-Ordner<input id="setting-movie_root" name="movie_root" type="text" placeholder="/data/media/movies" required></label>
-                <label>Sonarr-Ordner<input id="setting-series_root" name="series_root" type="text" placeholder="/data/media/series"></label>
+                <label><span id="movie_root-label">Radarr-Ordner</span><input id="setting-movie_root" name="movie_root" type="text" placeholder="/data/media/movies" required></label>
+                <label><span id="series_root-label">Sonarr-Ordner</span><input id="setting-series_root" name="series_root" type="text" placeholder="/data/media/series"></label>
               </div>
-              <p class="small muted">Alle drei Unterordner müssen im gemeinsamen Datenordner liegen. Die Docker-Pfade legst du in Unraid oder Compose fest.</p>
+              <p class="small muted">Hier bearbeitest du die Ordner der aktiven Instanzen. Alle Medienordner und der Torrent-Ordner müssen im gemeinsamen Datenordner liegen. Die Docker-Pfade legst du in Unraid oder Compose fest.</p>
             </div>
             <h2>Schreibzugriff</h2>
             <div class="settings-section">
@@ -301,6 +347,11 @@
               <p class="small muted">Gleicht MKV- und MP4-Dateien aus ausgewählten qBittorrent-Kategorien mit Radarr und Sonarr ab.</p>
               <p class="small" id="sv-connection-hint" hidden>Speichere zuerst deine Änderungen unter „Verbindungen“ oder „Ordner &amp; Rechte“.</p>
               <div id="sv-preferences" hidden>
+                <section id="sv-instances" hidden>
+                  <h3>Instanzen für den Abgleich</h3>
+                  <p class="small muted">Die Auswahl in der Seitenleiste hat keinen Einfluss auf SeedVault. Bei der Übernahme kannst du ein anderes Ziel wählen.</p>
+                  <div id="sv-instance-fields" class="sv-grid"></div>
+                </section>
                 <div class="sv-row"><h3 class="sv-grow" id="sv-sources-title">Quellkategorien aus qBittorrent</h3><span id="sv-source-count" class="small muted" role="status"></span><button type="button" class="button secondary compact" id="sv-options">Neu laden</button></div>
                 <div id="sv-options-info" role="status"></div>
                 <div id="sv-sources" role="group" aria-labelledby="sv-sources-title"></div>
@@ -316,24 +367,8 @@
             <div id="sv-settings-error" role="alert" class="notice" hidden></div>
           </form>
         </section>
-        <section class="appearance-panel" id="settings-appearance" role="tabpanel" aria-labelledby="settings-tab-appearance" hidden>
-          <h2 id="appearance-heading">Farbschema</h2>
-          <p class="small muted">Das Farbschema gilt sofort und nur in diesem Browser.</p>
-          <div id="appearance-themes" class="appearance-themes" role="group" aria-label="Farbschema auswählen"></div>
-          <div class="appearance-options">
-            <label for="appearance-pattern" hidden><input id="appearance-pattern" type="checkbox"><span>Dezentes Hintergrundmuster</span></label>
-            <label for="appearance-dim" hidden><input id="appearance-dim" type="checkbox"><span>OLED-Text etwas abdunkeln</span></label>
-          </div>
-          <div id="appearance-glass" class="appearance-glass" hidden>
-            <div class="appearance-glass-heading"><label for="appearance-glass-strength">Deckkraft der Glasflächen</label><output id="appearance-glass-value" for="appearance-glass-strength">60 %</output></div>
-            <input id="appearance-glass-strength" type="range" min="0" max="100" step="1" value="60" aria-describedby="appearance-glass-help">
-            <div class="appearance-glass-scale" aria-hidden="true"><span>Transparent</span><span>Deckend</span></div>
-            <p id="appearance-glass-help" class="small muted">0 % transparent · 100 % deckend. Schrift und Bedienelemente bleiben sichtbar.</p>
-          </div>
-          <p id="appearance-status" class="small muted" role="status" aria-live="polite" aria-atomic="true"></p>
-        </section>
       </section>
-      <footer><span>Xelavie Link Check</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>
+      <footer><span>SeedPatrol</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>
     </main>
   </div>
   <dialog id="tracker-manager" class="tracker-manager" aria-labelledby="tracker-manager-heading" aria-describedby="tracker-manager-description">

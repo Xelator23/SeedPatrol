@@ -7,6 +7,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
+from linkcheck import __version__
 from linkcheck.app import create_app
 from linkcheck.clients import ClientError
 from linkcheck.config import Config
@@ -417,12 +418,34 @@ class ApplicationTests(unittest.TestCase):
         self.assertEqual(self.client.post('/api/trackers/rocket.example/split', json={'unexpected': True},
                          headers=self.headers).status_code, 400)
 
+    def test_orbit_loads_without_a_saved_appearance_or_theme_picker(self):
+        with self.client.get('/') as page:
+            html = page.get_data(as_text=True)
+        self.assertIn('href="/static/orbit.css"', html)
+        self.assertIn('src="/static/orbit-logo.png"', html)
+        self.assertNotIn('appearance.js', html)
+        self.assertNotIn('themes.css', html)
+        self.assertNotIn('settings-appearance', html)
+        for panel in ('connections', 'paths', 'vault'):
+            self.assertIn(f'aria-controls="settings-{panel}"', html)
+            self.assertIn(f'id="settings-{panel}"', html)
+        with self.client.get('/static/orbit.css') as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'orbit-himmel.png', response.data)
+            self.assertNotIn(b'[data-theme', response.data)
+        for image in ('orbit-logo.png', 'orbit-himmel.png'):
+            with self.subTest(image=image), self.client.get('/static/' + image) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.mimetype, 'image/png')
+
     def test_optional_login_and_healthcheck(self):
         protected = create_app(replace(self.config, app_password='local-password'), self.store,
                                scanner=lambda *a, **k: {})
         client = protected.test_client()
-        self.assertEqual(client.get('/api/state').status_code, 401)
-        self.assertEqual(client.get('/healthz').status_code, 200)
+        challenge = client.get('/api/state')
+        self.assertEqual(challenge.status_code, 401)
+        self.assertEqual(challenge.headers['WWW-Authenticate'], 'Basic realm="SeedPatrol"')
+        self.assertEqual(client.get('/healthz').get_json(), {'status': 'ok', 'version': __version__})
         with client.get('/icon.png') as icon:
             self.assertEqual(icon.status_code, 200)
             self.assertEqual(icon.mimetype, 'image/png')

@@ -53,8 +53,14 @@ class QuiSearchManager:
         self._refs = OrderedDict()
         self._load()
 
-    def _scope(self):
-        return _digest([self.config.qui_url.rstrip('/'), self.config.qui_instance_id])
+    def _scope(self, *, library_specific=True):
+        scope = [self.config.qui_url.rstrip('/'), self.config.qui_instance_id]
+        if library_specific and hasattr(self.store, 'active_instance'):
+            for library in ('radarr', 'sonarr'):
+                identity = self.store.active_instance(library)
+                if identity != 'default':
+                    scope.append([library, identity])
+        return _digest(scope)
 
     def _binding(self):
         return _digest([self.config.qui_url, self.config.qui_api_key, self.config.qui_instance_id,
@@ -63,7 +69,8 @@ class QuiSearchManager:
                         getattr(self.config, 'series_root', '')])
 
     def _key(self, suffix):
-        return 'qui_search_' + suffix + ':' + self._scope()
+        # Indexer mappings belong to Qui. Search receipts contain local Arr IDs.
+        return 'qui_search_' + suffix + ':' + self._scope(library_specific=suffix != 'mappings')
 
     def _safe(self, value, maximum=240):
         return _text(value, maximum, [getattr(self.config, key, '') for key in

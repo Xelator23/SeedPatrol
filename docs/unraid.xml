@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
-  <Name>xelavie-link-check</Name>
-  <Repository>xelavie-link-check:local</Repository>
+  <Name>seedpatrol</Name>
+  <Repository>seedpatrol:local</Repository>
   <Registry />
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Support>https://github.com/Xelator23/SeedPatrol/issues</Support>
   <Project>https://github.com/Xelator23/SeedPatrol</Project>
-  <Overview>Finde fehlende Hardlinks und identische Kopien zwischen Radarr, Sonarr und qBittorrent. Mit Qui kannst du Cross-Seeds prüfen. SeedVault vergleicht ausgewählte Torrent-Kategorien mit deiner Bibliothek und zeigt auch Discs an. Baue das Image vorab lokal nach der Anleitung im Repository. Richte Verbindungen und Ordner unter Settings ein. Der erste Scan benötigt nur Lesezugriff auf /data. Aktiviere für Reparaturen und Importe die Schreibfunktionen und binde /data schreibbar ein. /config muss für UID 99 und GID 100 beschreibbar sein.</Overview>
+  <Overview>SeedPatrol prüft Hardlinks zwischen qBittorrent und einer oder mehreren Radarr- und Sonarr-Instanzen. Finde Cross-Seeds über Qui, vergleiche Releases in SeedVault und wähle für jede Übernahme die passende Bibliothek. Baue das Image seedpatrol:local vorab aus dem Quellcode. Richte Verbindungen und Ordner unter Settings ein. Der erste Scan benötigt nur Lesezugriff auf /data. Aktiviere für Reparaturen und Importe die Schreibfunktionen und binde /data schreibbar ein. /config muss für UID 99 und GID 100 beschreibbar sein. Verwende bei einem Update deinen bisherigen Appdata-Ordner.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8090]/</WebUI>
-  <Icon>http://unraid.example:8090/icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/docs/icon.png</Icon>
   <ExtraParams>--user=99:100 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --tmpfs=/tmp:rw,noexec,nosuid,size=64m</ExtraParams>
   <Config Name="WebUI Port" Target="8090" Default="8090" Mode="tcp" Description="Port fuer die Weboberflaeche" Type="Port" Display="always" Required="true" Mask="false">8090</Config>
   <Config Name="Medien" Target="/data" Default="/mnt/user/data" Mode="ro" Description="Gemeinsamer Datenordner. Fuer bestaetigte Hardlink-Reparaturen Access Mode auf Read/Write stellen; ansonsten Read Only belassen." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data</Config>
-  <Config Name="App-Konfiguration" Target="/config" Default="/mnt/user/appdata/xelavie-link-check" Mode="rw" Description="SQLite, Einstellungen und Hash-Cache; Besitzer 99:100" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/xelavie-link-check</Config>
+  <Config Name="App-Konfiguration" Target="/config" Default="/mnt/user/appdata/seedpatrol" Mode="rw" Description="SQLite, Einstellungen und Hash-Cache; Besitzer 99:100" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/seedpatrol</Config>
   <Config Name="Torrent-Verbindung" Target="TORRENT_BACKEND" Default="qbit" Mode="" Description="Ausgangswert qbit oder qui; gespeicherte Settings haben Vorrang. Qui-URL, API-Key und Instanz in Settings eintragen." Type="Variable" Display="advanced" Required="true" Mask="false">qbit</Config>
   <Config Name="App-Benutzer" Target="APP_USERNAME" Default="linkcheck" Mode="" Description="Benutzername fuer optionalen HTTP-Basic-Login" Type="Variable" Display="always" Required="false" Mask="false">linkcheck</Config>
   <Config Name="App-Passwort" Target="APP_PASSWORD" Default="" Mode="" Description="Leer deaktiviert den App-Login" Type="Variable" Display="always" Required="false" Mask="true" />

@@ -1,3 +1,3 @@
-"""Xelavie Link Check: local media evidence, no tracker-site requests."""
+"""SeedPatrol: local media evidence, no tracker-site requests."""
 
-__version__ = "0.19.12"
+__version__ = "1.1.0"
