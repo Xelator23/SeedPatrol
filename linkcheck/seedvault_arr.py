@@ -311,6 +311,29 @@ def confirm(client, title, videos, *, verified=False, wait=False):
             time.sleep(1)
 
 
+def movie_files(client, title):
+    return client._list('api/v3/moviefile', params={'movieId': title['arr_id']})
+
+
+def wait_movie_scan(client, title):
+    """Adding a movie queues a RefreshMovie which can index the new link itself."""
+    def active(command):
+        body = command.get('body')
+        if (not isinstance(body, dict) or command.get('name') not in ('RefreshMovie', 'RescanMovie')
+                or command.get('status') not in ('queued', 'started')):
+            return False
+        ids = body.get('movieIds')
+        return (body.get('movieId') == title['arr_id']
+                or isinstance(ids, list) and title['arr_id'] in ids)
+
+    for attempt in range(61):
+        if not any(active(command) for command in client._list('api/v3/command')):
+            return
+        if attempt < 60:
+            time.sleep(1)
+    raise ClientError('Radarr prüft diesen Film noch. Nach Abschluss erneut fortsetzen.')
+
+
 def rescan(client, title, *, wait=False):
     if title['library'] == 'sonarr':
         command = dict(name='RescanSeries', seriesId=title['arr_id'])

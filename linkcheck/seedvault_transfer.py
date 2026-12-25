@@ -196,7 +196,46 @@ def apply(imports, settings, qbit, prepared, created, cancel):
                                                    'season', 'episodes')} for v in videos])
 
 
-def finish(imports, settings, qbit, proof, *, wait, checkpoint, allow_move=False):
+def pending_movie(proof):
+    return (proof['title']['library'] == 'radarr' and bool(proof.get('naming'))
+            and proof.get('complete', True) and len(proof['videos']) == 1)
+
+
+def _check_files(torrent, files, targets):
+    with links._errors():
+        catalog = links._catalog(files, Path(torrent['save_path']))
+    for item in targets:
+        if item['action'] == 'skip':
+            continue
+        row = catalog.get(Path(item['source']))
+        if (not row or row.get('size') != item['size'] or row.get('priority') == 0
+                or not _complete(torrent, row)):
+            raise ClientError('Die Torrent-Dateien sind am aktuellen Speicherort nicht vollständig bestätigt.')
+
+
+def completed_movie(config, settings, qbit, proof):
+    """A later run may have completed this torrent under a different retry ID."""
+    source, destination = proof['category'], proof['destination']
+    if (source not in settings['categories'] or destination in settings['categories']
+            or not destination or destination != settings['radarr_category']):
+        return None
+    infohash = proof['infohash']
+    torrent = _torrent(qbit, infohash, {source, destination})
+    if torrent['category'] == source:
+        return None
+    save = torrent['save_path']
+    videos, linked = move.relocated(proof, save)
+    files = qbit.files(infohash)
+    _check_files(torrent, files, linked)
+    if not _whole(torrent, files, videos):
+        raise ClientError('Die Dateien in der Zielkategorie sind noch nicht vollständig bestätigt.')
+    with closing(arr.client_for(config, 'radarr')) as client:
+        name = naming.completed_movie(client, config, proof, videos[0], linked)
+    _torrent(qbit, infohash, {destination}, save)
+    return name
+
+
+def finish(imports, settings, qbit, proof, *, wait, checkpoint, allow_move=False, restore_link=False):
     """Idempotent recovery also covers a lost reply after a successful category change."""
     title = proof['title']
     library = title['library']
@@ -205,24 +244,23 @@ def finish(imports, settings, qbit, proof, *, wait, checkpoint, allow_move=False
     if (source not in settings['categories'] or destination in settings['categories']
             or not destination or destination != settings[library + '_category']):
         raise ClientError('Die Kategorien haben sich geändert. Ursprüngliche Auswahl prüfen.')
+    if not wait and pending_movie(proof):
+        name = completed_movie(imports.config, settings, qbit, proof)
+        if name:
+            proof['names'] = [name]
+            return
     _guard(imports, infohash, proof['videos'], proof['files'])
 
     def guard_targets(targets):
         _guard(imports, infohash, proof['videos'], targets)
         torrent = _torrent(qbit, infohash, {source}, save)
-        files = qbit.files(infohash)
-        catalog = links._catalog(files, Path(save))
-        for item in targets:
-            if item['action'] == 'skip':
-                continue
-            row = catalog.get(Path(item['source']))
-            if (not row or row.get('size') != item['size'] or row.get('priority') == 0
-                    or not _complete(torrent, row)):
-                raise ClientError('Torrent-Dateien vor der Umbenennung nicht mehr bestätigt.')
+        _check_files(torrent, qbit.files(infohash), targets)
 
     with closing(arr.client_for(imports.config, library)) as client:
+        if library == 'radarr' and (proof.get('naming') or wait):
+            arr.wait_movie_scan(client, title)
         if proof.get('naming'):
-            naming.finish(client, imports.config, proof, checkpoint, guard_targets)
+            naming.finish(client, imports.config, proof, checkpoint, guard_targets, restore_link=restore_link)
         else:
             if wait:
                 arr.rescan(client, title)

@@ -421,6 +421,9 @@ test('disabled naming, existing videos and old plans keep the exact target', () 
 });
 
 test('retry labels distinguish incomplete naming from a pending category change', () => {
+  const missing = { retry_id: 'missing', naming_pending: true, restore_link: true };
+  assert.equal(seedVaultRetryLabel(missing), 'Hardlink wiederherstellen und fortsetzen');
+  assert.deepEqual({ ...seedVaultRetryRequest(missing) }, { retry_id: 'missing', restore_link: true });
   assert.equal(seedVaultRetryLabel({ naming_pending: true }), 'Benennung fortsetzen');
   assert.equal(seedVaultRetryLabel({}), 'Kategoriewechsel wiederholen');
   const legacy = { retry_id: 'old', confirm_move: true, destination: 'Movies', title: 'Example' };

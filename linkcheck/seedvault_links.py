@@ -309,6 +309,20 @@ def verify_links(config, plan):
                 raise ClientError('Der Hardlink zur ursprünglichen SeedVault-Datei ist nicht bestätigt.')
 
 
+def missing_movie(config, item):
+    """Revalidate the original inode, allowing ctime to change as links come and go."""
+    with _errors():
+        source, target = _inspect(config, item)
+        if target is not None:
+            return None
+        if list(_content_stamp(source)) != item['stamp']:
+            raise ClientError('Die Torrent-Datei hat sich geändert. Kein Hardlink wurde erstellt.')
+        folder = Path(item['target']).parent
+        if folder.is_dir() and any(p.suffix.casefold() in _VIDEO for p in folder.iterdir()):
+            raise ClientError('Im Filmordner liegt bereits eine Videodatei. Bitte die Zuordnung prüfen.')
+        return dict(item, source_signature=_signature(source))
+
+
 def check_existing_extras(videos, moves):
     """Arr may clean up associated extras when a provisional path disappears."""
     with _errors():

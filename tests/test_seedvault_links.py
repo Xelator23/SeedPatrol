@@ -115,7 +115,8 @@ class SeedVaultLinksTest(unittest.TestCase):
                      videos=self.videos, files=self.plan())
         row = dict(movieId=1, movieFileId=2, existingPath='Film.MP4', newPath='New.mp4')
         client = Mock()
-        client._list.return_value = [row]
+        record = dict(movieId=1, id=2, path=str(target), relativePath=target.name, size=source.stat().st_size)
+        client._list.side_effect = lambda path, **kwargs: [record] if path.endswith('/moviefile') else [row]
         self.assertEqual(_proposals(client, proof, {str(source): 2}), {str(source): 'New.MP4'})
         row['newPath'] = 'New.mkv'
         with self.assertRaisesRegex(ClientError, 'Dateiendung'):

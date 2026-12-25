@@ -19,6 +19,7 @@ from .history import record_history
 from .scanner import _Cancelled, _check_cancel
 from .seedvault_artwork import load_poster
 from .seedvault_covers import VaultCovers
+from .seedvault_naming import MissingMovieLink
 
 
 def _text(value, maximum=255, *, empty=False):
@@ -97,8 +98,8 @@ def _validate_job(action, data):
     if action == 'apply':
         return set(data) == {'token'} and _text(data['token'], 32)
     if action == 'retry':
-        return (set(data) <= {'retry_id', 'allow_move'} and _text(data.get('retry_id'), 32)
-                and type(data.get('allow_move', False)) is bool)
+        return (set(data) <= {'retry_id', 'allow_move', 'restore_link'} and _text(data.get('retry_id'), 32)
+                and type(data.get('allow_move', False)) is bool and type(data.get('restore_link', False)) is bool)
     if action != 'preview' or set(data) - {'targets'} != {'items'}:
         return False
     items = data['items']
@@ -284,6 +285,7 @@ class SeedVault:
                     if 'Automatische Torrentverwaltung aktiv oder unbekannt.' in message:
                         message = 'Hardlinks erstellt. Kategoriewechsel offen.'
                     entry = dict(retry_id=key, title=proof['title']['title'], message=message,
+                                 restore_link=bool(proof.get('restore_link')),
                                  naming_pending=bool(proof.get('naming')), destination=proof['destination'],
                                  confirm_move=bool(proof.get('complete', True) and not proof.get('category_path')
                                                    and proof.get('auto_tmm') is not False))
@@ -324,6 +326,8 @@ class SeedVault:
                 proof = self.pending.get(data['retry_id'])
                 if not proof:
                     raise ClientError('Diese Übernahme ist nicht mehr offen.')
+                if data.get('restore_link') and not proof.get('restore_link'):
+                    raise ClientError('Bitte zuerst die Wiederherstellung des Film-Hardlinks prüfen.')
                 library = proof['title']['library']
                 targets = {**self.targets, library: proof['targets'][library]}
             config = self._resolve(targets)
@@ -352,12 +356,43 @@ class SeedVault:
 
     def _scan(self, settings):
         snapshot = inventory.scan(self.config, self.store, settings['categories'], self._progress, self.scans.cancel)
+        self._reconcile_movies(settings, snapshot)
         snapshot.update(scanned_at=datetime.now(timezone.utc).isoformat(), categories=sorted(settings['categories']))
         with self.scans.lock:
             self._save('snapshot', snapshot)
             if self.covers and not self.covers.reuse(snapshot):
                 self._retire_covers()
         return snapshot
+
+    def _reconcile_movies(self, settings, snapshot):
+        # A missing hash in the source categories is a reason to check, never proof of success.
+        present = {t['hash'] for t in snapshot.get('torrents', [])}
+        current = {row.get('retry_id') for row in self.job['results']}
+        candidates = [(key, proof) for key, proof in self.pending.items()
+                      if key not in current and transfer.pending_movie(proof) and proof['infohash'] not in present]
+        if not candidates:
+            return
+        try:
+            with closing(create_torrent_client(self.config)) as qbit:
+                qbit.login()
+                for key, proof in candidates:
+                    _check_cancel(self.scans.cancel)
+                    instance = proof['targets']['radarr']
+                    try:
+                        config = self._resolve({**self.targets, 'radarr': instance})
+                        if proof['binding'] != _binding(config, 'radarr'):
+                            continue
+                        name = transfer.completed_movie(config, settings, qbit, proof)
+                    except (ClientError, OSError, ValueError):
+                        continue
+                    if name:
+                        self._remember(key)
+                        record_history(self.store, dict(kind='seedvault', title='SeedVault · Übernahme bestätigt',
+                            library='radarr', instance_id=instance, movie_title=proof['title']['title'],
+                            summary='Filmdatei, Hardlinks und Zielkategorie beim Abgleich bestätigt.',
+                            status='success', details=dict(stage='recovery')), config)
+        except ClientError as error:
+            snapshot['warnings'].append('Offene Übernahmen konnten nicht geprüft werden. ' + str(error))
 
     def _history(self, summary, *, error=False, cancelled=False, title='', library='radarr', retry_id=None):
         action = self.job['action']
@@ -419,14 +454,18 @@ class SeedVault:
                 self.store._put(self.pending_key, updated)
             self.pending = updated
 
-    def _finish(self, settings, qbit, key, proof, wait, allow_move=False):
+    def _finish(self, settings, qbit, key, proof, wait, allow_move=False, restore_link=False):
         proof = deepcopy(proof)
+        proof.pop('restore_link', None)
         try:
             transfer.finish(self.transfer, settings, qbit, proof, wait=wait, allow_move=allow_move,
+                            restore_link=restore_link,
                             checkpoint=lambda current: self._remember(key, current))
         except Exception as exc:
-            phase = 'Dateibenennung offen.' if proof.get('naming') else 'Kategoriewechsel offen.'
-            detail = 'Hardlinks erstellt. ' + phase + ' ' + transfer.message(exc)
+            if isinstance(exc, MissingMovieLink):
+                proof['restore_link'] = True
+            phase = 'Dateibenennung offen.' if proof.get('naming') else 'Hardlinks erstellt. Kategoriewechsel offen.'
+            detail = phase + ' ' + transfer.message(exc)
             self._remember(key, dict(proof, message=detail))
             self._result(proof['title'], 'pending', detail, key, proof.get('names'))
             return
@@ -474,7 +513,8 @@ class SeedVault:
                         self._apply(settings, qbit, data)
                     else:
                         key = data['retry_id']
-                        self._finish(settings, qbit, key, self.pending[key], False, data.get('allow_move', False))
+                        self._finish(settings, qbit, key, self.pending[key], False,
+                                     allow_move=data.get('allow_move', False), restore_link=data.get('restore_link', False))
                 if action in ('apply', 'retry'):
                     with self.scans.lock:
                         self._retire_covers()

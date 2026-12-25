@@ -40,6 +40,7 @@ class VaultFlow(unittest.TestCase):
                            animeEpisodeFormat='{Series Title} - S{season:00}E{episode:00} - {Episode Title}')
         self.rename_queries = []
         self.command_status = 'completed'
+        self.active_commands = []
         self.command_checks = 0
         self.scan_contents = []
         self.movie_name = 'Example (2020) - [WEBDL-1080p].mkv'
@@ -139,6 +140,12 @@ class VaultFlow(unittest.TestCase):
             return reply(self.rename(client.service, params))
         if path == 'api/v3/episode':
             return reply(list(self.episodes()))
+        if path == 'api/v3/command' and method == 'GET':
+            return reply(self.active_commands.pop(0) if self.active_commands else [])
+        if path == 'api/v3/moviefile' and method == 'GET':
+            row = self.catalog['movie']
+            self.assertEqual(params, dict(movieId=row['id']))
+            return reply(self.movie_files(row))
         if path == 'api/v3/command':
             if 'movieId' in json:
                 row = self.catalog['movie']
@@ -162,6 +169,9 @@ class VaultFlow(unittest.TestCase):
             self.catalog[name] = dict(json, id=1, hasFile=False)
             return reply(self.catalog[name])
         raise AssertionError(path)
+
+    def movie_files(self, movie):
+        return [dict(movie['movieFile'], movieId=movie['id'])] if movie.get('movieFile') else []
 
     def get(self, action):
         return self.client.get('/api/seedvault/' + action).get_json()
@@ -1027,6 +1037,89 @@ class VaultFlow(unittest.TestCase):
         self.assertFalse(self.writes)
         self.assertFalse(list(self.movies.iterdir()))
 
+    def missing_movie_link(self, *, review=True):
+        infohash, plan = self.named_movie()
+        foreign = dict(movieId=1, movieFileId=555, existingPath='Example.2020.mkv', newPath='Wrong.mkv')
+        with patch.object(self, 'rename', return_value=[foreign]):
+            status = self.confirm(plan)
+        pending, = status['pending']
+        self.assertEqual(status['results'][0]['status'], 'pending', status)
+        key = pending['retry_id']
+        movie = self.catalog['movie']
+        old = Path(movie['path']) / 'Example.2020.mkv'
+        self.assertTrue(old.samefile(self.torrents / old.name))
+        old.unlink()
+        movie.pop('movieFile')
+        movie['hasFile'] = False
+        if review:
+            writes = list(self.writes)
+            self.post('retry', dict(retry_id=key))
+            pending, = self.wait()['pending']
+            self.assertEqual(pending['retry_id'], key)
+            self.assertIs(pending['restore_link'], True)
+            self.assertEqual(self.writes, writes)
+            self.assertEqual(list(old.parent.iterdir()), [])
+            self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        return infohash, key, old
+
+    def test_missing_movie_link_requires_explicit_restore_and_resumes_naming_after_restart(self):
+        infohash, key, old = self.missing_movie_link()
+        self.open()
+        self.assertIs(self.get('status')['pending'][0]['restore_link'], True)
+        self.post('retry', dict(retry_id=key, restore_link=True))
+        status = self.wait()
+        self.assertEqual(status['pending'], [], status)
+        self.assertEqual(status['results'][0]['names'], [self.movie_name])
+        target = old.with_name(self.movie_name)
+        self.assertEqual(list(old.parent.iterdir()), [target])
+        self.assertTrue(target.samefile(self.torrents / old.name))
+        self.assertEqual(Path(self.catalog['movie']['movieFile']['path']), target)
+        self.assertEqual(sum(path == 'api/v3/movie' for path, _ in self.writes), 1)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+
+    def test_missing_movie_link_rejects_restore_without_review(self):
+        infohash, key, old = self.missing_movie_link(review=False)
+        writes = list(self.writes)
+        self.post('retry', dict(retry_id=key, restore_link=True), 400)
+        self.assertEqual(self.writes, writes)
+        self.assertEqual(list(old.parent.iterdir()), [])
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        self.assertEqual(self.get('status')['pending'][0]['retry_id'], key)
+
+    def assert_movie_restore_blocked(self, infohash, key):
+        writes = list(self.writes)
+        self.post('retry', dict(retry_id=key, restore_link=True))
+        status = self.wait()
+        self.assertEqual(status['pending'][0]['retry_id'], key, status)
+        self.assertEqual(self.writes, writes)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+
+    def test_movie_restore_rechecks_source_identity_even_at_same_size(self):
+        infohash, key, old = self.missing_movie_link()
+        source = self.torrents / old.name
+        source.rename(source.with_suffix('.original'))
+        source.write_bytes(b'other media')
+        self.assertEqual(source.stat().st_size, self.files[infohash][0]['size'])
+        self.assert_movie_restore_blocked(infohash, key)
+        self.assertEqual(list(old.parent.iterdir()), [])
+        self.assertEqual(source.read_bytes(), b'other media')
+
+    def test_movie_restore_does_not_replace_new_occupant_of_reviewed_path(self):
+        infohash, key, old = self.missing_movie_link()
+        old.write_bytes(b'other media')
+        self.assert_movie_restore_blocked(infohash, key)
+        self.assertEqual(list(old.parent.iterdir()), [old])
+        self.assertEqual(old.read_bytes(), b'other media')
+        self.assertEqual((self.torrents / old.name).read_bytes(), b'local media')
+
+    def test_movie_restore_rechecks_radarr_for_foreign_movie_file(self):
+        infohash, key, old = self.missing_movie_link()
+        foreign = dict(id=555, path=str(old.with_name('Other.mkv')), size=11)
+        self.catalog['movie'].update(hasFile=True, movieFile=foreign)
+        self.assert_movie_restore_blocked(infohash, key)
+        self.assertEqual(list(old.parent.iterdir()), [])
+        self.assertEqual(self.catalog['movie']['movieFile'], foreign)
+
     def test_naming_cannot_escape_movie_folder(self):
         self.movie_name = '../Outside.mkv'
         infohash, plan = self.named_movie()
@@ -1047,6 +1140,77 @@ class VaultFlow(unittest.TestCase):
         self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
         folder = Path(self.catalog['movie']['path'])
         self.assertEqual(list(folder.iterdir()), [folder / 'Example.2020.mkv'])
+
+    def test_radarr_duplicate_ids_share_one_verified_rename_then_one_final_record(self):
+        infohash, plan = self.named_movie('Example.2020.nfo')
+        rename, records = self.rename, self.movie_files
+
+        def duplicate(movie):
+            file, = records(movie)
+            if Path(file['path']).name == self.movie_name:
+                return [file]
+            return [dict(file, id=7), file]
+
+        def suggestions(service, params):
+            proposal, = rename(service, params)
+            return [dict(proposal, movieFileId=7), proposal]
+
+        with patch.object(self, 'rename', side_effect=suggestions), patch.object(self, 'movie_files', side_effect=duplicate):
+            status = self.confirm(plan)
+        self.assertEqual(status['pending'], [], status)
+        self.assertEqual(status['results'][0]['names'], [self.movie_name])
+        folder = Path(self.catalog['movie']['path'])
+        self.assertEqual({p.name for p in folder.iterdir()}, {self.movie_name, 'Example.2020.nfo'})
+        self.assertTrue((folder / self.movie_name).samefile(self.torrents / 'Example.2020.mkv'))
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+        self.assertEqual(len(self.rename_queries), 1)
+
+    def test_conflicting_radarr_previews_do_not_rename_or_change_category(self):
+        infohash, plan = self.named_movie()
+        rename, records = self.rename, self.movie_files
+
+        def conflicting(service, params):
+            proposal, = rename(service, params)
+            return [proposal, dict(proposal, movieFileId=7, newPath='Different.mkv')]
+
+        def duplicate(movie):
+            file, = records(movie)
+            return [file, dict(file, id=7)]
+
+        with patch.object(self, 'rename', side_effect=conflicting), patch.object(self, 'movie_files', side_effect=duplicate):
+            status = self.confirm(plan)
+        self.assertTrue(status['pending'][0]['naming_pending'])
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        folder = Path(self.catalog['movie']['path'])
+        self.assertEqual(list(folder.iterdir()), [folder / 'Example.2020.mkv'])
+
+    def test_radarr_refresh_already_indexed_link_skips_redundant_initial_scan(self):
+        infohash, plan = self.named_movie()
+        self.active_commands = [[dict(name='RefreshMovie', status='started', body=dict(movieIds=[1]))],
+                                [dict(name='RescanMovie', status='queued', body=dict(movieId=2))]]
+
+        def index_during_refresh(_):
+            movie = self.catalog['movie']
+            path = Path(movie['path']) / 'Example.2020.mkv'
+            movie.update(hasFile=True, movieFile=dict(id=5, path=str(path), size=path.stat().st_size))
+
+        with patch('linkcheck.seedvault_arr.time.sleep', side_effect=index_during_refresh) as sleep:
+            status = self.confirm(plan)
+        sleep.assert_called_once_with(1)
+        self.assertEqual(status['pending'], [], status)
+        self.assertEqual(self.scan_contents, [{self.movie_name}])
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+
+    def test_radarr_scan_timeout_is_retryable_without_triggering_a_parallel_scan(self):
+        infohash, plan = self.named_movie()
+        self.active_commands = [[dict(name='RescanMovie', status='started', body=dict(movieId=1))]] * 61
+        pending, = self.confirm(plan)['pending']
+        self.assertEqual(self.scan_contents, [])
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        self.post('retry', dict(retry_id=pending['retry_id']))
+        self.assertEqual(self.wait()['pending'], [])
+        self.assertEqual(sum(p == 'api/v3/movie' for p, _ in self.writes), 1)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
 
     def test_existing_nfo_protected_before_rescanning_renamed_video(self):
         infohash, plan = self.named_movie()
@@ -1198,6 +1362,101 @@ class VaultFlow(unittest.TestCase):
         row, = self.scan()
         plan = self.preview([dict(id=row['id'], profile_id=4, root=str(self.movies))])
         return infohash, plan
+
+    def pending_automatic_movie(self):
+        self.naming['renameMovies'] = True
+        infohash, plan = self.automatic_movie()
+        foreign = dict(movieId=1, movieFileId=555, existingPath='Example.2020.mkv', newPath='Wrong.mkv')
+        with patch.object(self, 'rename', return_value=[foreign]):
+            status = self.confirm(plan)
+        pending, = status['pending']
+        self.assertTrue(pending['naming_pending'])
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        old = Path(self.catalog['movie']['path']) / 'Example.2020.mkv'
+        self.assertTrue(old.samefile(self.torrents / old.name))
+        return infohash, pending['retry_id'], old
+
+    def externally_completed_movie(self):
+        infohash, key, old = self.pending_automatic_movie()
+        target = old.rename(old.with_name(self.movie_name))
+        self.catalog['movie']['movieFile'].update(path=str(target))
+        self.torrent_rows[infohash]['category'] = 'Movies'
+        self.move_torrent(infohash)
+        self.moving_reads = 0
+        source = self.torrents / 'Movies' / old.name
+        self.assertTrue(target.samefile(source))
+        self.writes.clear()
+        self.open()
+        self.assertEqual(self.get('status')['pending'][0]['retry_id'], key)
+        return infohash, key, target, source
+
+    def test_scan_retires_stale_naming_after_external_completion_and_move(self):
+        infohash, key, target, source = self.externally_completed_movie()
+        self.post('scan')
+        self.assertEqual(self.wait()['pending'], [])
+        self.open()
+        self.assertEqual(self.get('status')['pending'], [])
+        self.post('retry', dict(retry_id=key), 400)
+        self.assertFalse(self.writes)
+        self.assertTrue(target.samefile(source))
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+
+    def test_retry_recognizes_already_completed_naming_and_move_without_writes(self):
+        infohash, key, target, source = self.externally_completed_movie()
+        self.post('retry', dict(retry_id=key))
+        status = self.wait()
+        self.assertEqual(status['results'][0]['status'], 'completed', status)
+        self.assertEqual(status['pending'], [], status)
+        self.open()
+        self.assertEqual(self.get('status')['pending'], [])
+        self.assertFalse(self.writes)
+        self.assertTrue(target.samefile(source))
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+
+    def test_moved_movie_with_identical_copy_is_not_a_completed_hardlink(self):
+        _, key, target, source = self.externally_completed_movie()
+        target.unlink()
+        target.write_bytes(source.read_bytes())
+        self.assertFalse(target.samefile(source))
+        self.post('scan')
+        self.assertEqual(self.wait()['pending'][0]['retry_id'], key)
+        self.post('retry', dict(retry_id=key))
+        self.assertEqual(self.wait()['pending'][0]['retry_id'], key)
+        self.assertFalse(self.writes)
+        self.assertFalse(target.samefile(source))
+        self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    def test_incomplete_moved_torrent_keeps_naming_pending_despite_hardlink(self):
+        infohash, key, target, source = self.externally_completed_movie()
+        self.torrent_rows[infohash].update(progress=0.99, state='downloading')
+        self.files[infohash][0]['progress'] = 0.99
+        self.post('scan')
+        self.assertEqual(self.wait()['pending'][0]['retry_id'], key)
+        self.post('retry', dict(retry_id=key))
+        self.assertEqual(self.wait()['pending'][0]['retry_id'], key)
+        self.assertFalse(self.writes)
+        self.assertTrue(target.samefile(source))
+
+    def test_second_successful_apply_retires_previous_naming_for_same_movie(self):
+        infohash, key, old = self.pending_automatic_movie()
+        old.unlink()
+        movie = self.catalog['movie']
+        movie.pop('movieFile')
+        movie['hasFile'] = False
+        row, = self.scan()
+        self.assertEqual((row['status'], row['arr_id']), ('missing', movie['id']))
+        self.assertEqual(self.get('status')['pending'][0]['retry_id'], key)
+        plan = self.preview([dict(id=row['id'])])
+        self.assertFalse(plan['entries'][0]['error'], plan)
+        status = self.confirm(plan)
+        self.assertEqual(status['results'][0]['status'], 'completed', status)
+        self.assertEqual(status['pending'], [], status)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+        self.assertTrue(old.with_name(self.movie_name).samefile(self.torrents / 'Movies' / old.name))
+        self.assertEqual(sum(p == 'api/v3/movie' for p, _ in self.writes), 1)
+        self.assertEqual(sum(p == 'api/v2/torrents/setCategory' for p, _ in self.writes), 1)
+        self.open()
+        self.assertEqual(self.get('status')['pending'], [])
 
     def test_automatic_move_waits_for_client_and_verifies_final_library_names(self):
         self.naming['renameMovies'] = True

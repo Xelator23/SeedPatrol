@@ -76,12 +76,14 @@ function appendSeedVaultFiles(el, panel, files) {
 }
 
 function seedVaultRetryLabel(entry) {
+  if (entry.restore_link) return 'Hardlink wiederherstellen und fortsetzen';
   if (entry.confirm_move && !entry.naming_pending) return 'Kategoriewechsel erlauben';
   return entry.naming_pending ? 'Benennung fortsetzen' : 'Kategoriewechsel wiederholen';
 }
 
 function seedVaultRetryRequest(entry) {
   const body = { retry_id: entry.retry_id };
+  if (entry.restore_link) body.restore_link = true;
   if (entry.confirm_move) body.allow_move = true;
   return body;
 }

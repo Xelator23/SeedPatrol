@@ -1,4 +1,4 @@
-# SeedPatrol 1.1.0 · Handbuch
+# SeedPatrol 1.1.1 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -452,6 +452,14 @@ Für Serien wählst du zusätzlich den Serientyp. Vorlagen wie **Anime** speiche
 - Bei manueller Verwaltung bleibt der Speicherort gleich. Bei automatischer Verwaltung muss qBittorrent für den Kategoriewechsel auf **Torrent verschieben** eingestellt sein. Die Vorschau zeigt den erwarteten Zielordner. Der Checker setzt ausschließlich die Kategorie des einzelnen Torrents. qBittorrent übernimmt die Verschiebung und die automatische Verwaltung bleibt aktiv.
 - Der Zielordner muss innerhalb des freigegebenen Torrent-Ordners auf demselben Dateisystem liegen. Bei belegten Dateizielen oder einem von mehreren Torrents derselben Instanz gemeinsam genutzten Dateipfad bleibt der Wechsel offen. Nach dem Wechsel prüft SeedVault die Hardlinks am neuen Ort, einschließlich verlinkter NFOs und Untertitel. Die Bibliotheksdateien bleiben an ihrem Platz.
 - Bei unklaren Einstellungen oder ausstehender Bestätigung findest du den Grund unter **SeedVault → Offene Kategoriewechsel**. Dort oder im zugehörigen **History**-Eintrag kannst du den Vorgang fortsetzen. Wähle bei älteren Übernahmen **Kategoriewechsel erlauben**, damit qBittorrent die Dateien bei Bedarf verschieben darf. Ein erneuter Import ist dafür nicht nötig.
+
+### Offene Filmübernahmen prüfen
+
+Ist der Film bereits in Radarr und steht der Torrent in der Zielkategorie? Klicke in **SeedVault** auf **Abgleichen**. SeedVault prüft den aktuellen Speicherort anhand des Torrent-Hashes. Stimmen der endgültige Dateiname in Radarr und alle vorgesehenen Hardlinks, verschwindet die offene Benennung. Die History bleibt erhalten. Du musst den Film dafür weder löschen noch neu importieren.
+
+Zeigt Radarr denselben Pfad zweimal, prüft SeedVault, ob beide Einträge denselben Namen vorschlagen. Bei widersprüchlichen Angaben bleibt der Vorgang offen. Der Kategoriewechsel wartet auf einen eindeutigen Dateieintrag.
+
+Fehlt der vorläufige Film-Hardlink, wähle **Benennung fortsetzen**. Wenn Radarr keine Filmdatei mehr meldet, der Zielpfad frei und die ursprüngliche Torrent-Datei unverändert und vollständig ist, erscheint **Hardlink wiederherstellen und fortsetzen**. Erst mit dieser Bestätigung legt SeedVault den Link erneut an.
 
 ## Hardlinks am einzelnen Film herstellen
 

@@ -353,17 +353,24 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
   font-variant-numeric: tabular-nums;
 }
 
-/* Frame library cards without shrinking posters or changing the grid. */
+/* Sonarr highlights the poster itself when a series is expanded. */
 .movie-grid > :is(.movie-card, .series-tile, .sv-card) {
-  --orbit-frame: 4px;
-  --orbit-edge: var(--line);
   background: var(--panel);
   border-radius: 10px;
+}
+.movie-grid > :is(.movie-card, .sv-card) {
+  --orbit-frame: 4px;
+  --orbit-edge: var(--line);
   box-shadow: 0 0 0 var(--orbit-frame) var(--panel),
               0 0 0 calc(var(--orbit-frame) + 1px) var(--orbit-edge);
 }
-.movie-grid > :is(.movie-card, .series-tile, .sv-card):is(:focus-within, .is-selected, [aria-expanded="true"]) {
+.movie-grid > :is(.movie-card, .sv-card):is(:focus-within, .is-selected, [aria-expanded="true"]) {
   --orbit-edge: var(--cyan);
+}
+.series-tile:focus-visible { outline-color: transparent; }
+.series-tile:focus-visible .movie-title {
+  text-decoration: underline 2px var(--cyan);
+  text-underline-offset: 3px;
 }
 .movie-grid > :is(.movie-card, .series-tile, .sv-card) :is(.movie-title, .movie-meta, .movie-details) {
   padding-inline: 5px;
@@ -407,7 +414,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
   }
   .app-brand { width: 47px; margin: -6px auto 19px; }
   .app-brand img { aspect-ratio: 1; }
-  .movie-grid > :is(.movie-card, .series-tile, .sv-card) { --orbit-frame: 3px; }
+  .movie-grid > :is(.movie-card, .sv-card) { --orbit-frame: 3px; }
 }
 @media (max-width: 545px) {
   .classic-main .classic-heading {
