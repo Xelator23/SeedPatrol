@@ -6,7 +6,7 @@
 
 | Aufgabe | Anleitung |
 | --- | --- |
-| Installieren | [Unraid und Docker Compose](#auf-unraid-starten) · [Bestehende Installation übernehmen](#bestehende-installation-übernehmen) · [Unraid-Vorlage](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
+| Installieren | [Docker Compose](#auf-unraid-starten) · [Unraid Template](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
 | Dienste verbinden | [Settings](#konfiguration) · [Mehrere Instanzen](#mehrere-radarr--und-sonarr-instanzen) · [qBittorrent oder Qui](#torrent-verbindung-wählen) · [Tracker](#tracker-benennen-und-zusammenfassen) |
 | Dateien prüfen | [Scan und Auswertung](#scan-und-auswertung) · [Filmcover](#medienangaben-auf-den-filmcovern) · [Serien und Staffeln](#sonarr-einrichten) |
 | Kategorien abgleichen | [SeedVault einrichten](#seedvault) · [Discs](#discs-erkennen) · [Auflösung und Releases](#cover-und-liste) · [Titel übernehmen](#aus-seedvault-übernehmen) |
@@ -20,8 +20,6 @@ Beginne mit einem normalen Scan. Er verändert keine Mediendateien. Für eine Re
 
 Für den Start auf Unraid kannst du Docker Compose oder die [Unraid-Vorlage](#unraid-docker-template) nutzen. In beiden Fällen baust du das Image `seedpatrol:local` auf deinem Server. Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien. Die Hostnamen unter `.example` sind Platzhalter.
 
-**Hast du bereits eine Installation?** [Sichere zuerst den bestehenden Konfigurationsordner](#bestehende-installation-übernehmen).
-
 | Dienst oder Pfad | Wert |
 | --- | --- |
 | Radarr | `http://radarr.example:7878` |
@@ -34,16 +32,6 @@ Für den Start auf Unraid kannst du Docker Compose oder die [Unraid-Vorlage](#un
 | Torrents | `/data/torrents` |
 | Dashboard | `http://unraid.example:8090` |
 | App-Daten auf Unraid | `/mnt/user/appdata/seedpatrol` |
-
-### Bestehende Installation übernehmen
-
-1. Warte, bis laufende Scans und Importe abgeschlossen sind. Prüfe in Unraid oder der bisherigen Compose-Datei, welchen Ordner du nach `/config` eingebunden hast. Stoppe den bisherigen Container.
-2. Sichere den **gesamten bisherigen Ordner** einschließlich Datenbank, Cache und Wiederherstellungsjournalen. Sichere bei Compose auch deine lokale `.env`. Die Sicherung enthält Zugangsdaten.
-3. Verwende den bisherigen Ordner weiter. Lag er zum Beispiel unter `/mnt/user/appdata/xelavie-link-check`, trage in deiner vorhandenen `.env` die Zeile `SEEDPATROL_APPDATA=/mnt/user/appdata/xelavie-link-check` ein. Bei der Unraid-Vorlage setzt du den Hostpfad für `/config` auf denselben bisherigen Ordner. Der Containerpfad bleibt `/config`.
-4. Aktualisiere den Quellcode, bei einem Git-Checkout mit `git pull --ff-only`. Behalte deine `.env` und die bisherigen Medienpfade. Folge dann den Schritten für [Compose](#lokal-bauen) oder das [Unraid-Template](#unraid-docker-template). Verwende den Konfigurationsordner immer nur mit einem laufenden Container.
-5. Prüfe unter **Settings → Verbindungen**, ob deine bisherigen Dienste vorhanden sind. Falls die Einrichtung leer erscheint, stoppe den Container und prüfe die Zuordnung von `/config`, bevor du etwas speicherst.
-
-Zusätzliche Radarr- und Sonarr-Instanzen sind optional. Deine bisherigen Verbindungen heißen zunächst **Standard**. Für eine Installation ohne Docker bleiben die [bisherigen Konfigurationsorte](#ohne-docker-mit-pythonuv-starten) erhalten.
 
 ### Quellcode holen und Konfiguration anlegen
 
@@ -625,7 +613,7 @@ Die Oberfläche verwendet durchgehend das Design **Orbit**. In [Radarr](screensh
 - **Hardlink-Reparatur deaktiviert:** Schreibfunktionen in **Settings** aktivieren und den `/data`-Mount auf Read/Write setzen. Bei einer bestehenden Unraid-Installation die gespeicherten Container-Einstellungen bearbeiten; ein neues Image reicht nicht aus.
 - **Hardlink lässt sich nicht anlegen:** Schreibrechte und das tatsächliche Dateisystem von Quelle und Ziel prüfen. Auch unter einem gemeinsamen `/mnt/user/data`-Pfad kann eine Dateisystemgrenze die Verbindung verhindern. Die Link-Vorbereitung muss auf der laufenden Linux-/Unraid-Installation erfolgreich sein.
 - **Reparaturkonflikt oder offene Sicherung.** Prüfe die Meldung im Reparaturdialog. Abweichende Begleitdateien und Hauptfilmdateien mit anderen Hardlinks bleiben erhalten. Bewahre die Journale unter `/config/repairs` und die zugehörigen Sicherungen bis zur Klärung auf.
-- **Keine Daten nach dem Start.** Prüfe bei einem Update zuerst die [Zuordnung des bisherigen Konfigurationsordners](#bestehende-installation-übernehmen). Für neu hinzugefügte Instanzen öffnest du links die gewünschte Bibliothek und startest dort einen Scan.
+- **Keine Daten in einer neuen Instanz.** Öffne links die gewünschte Bibliothek und starte dort einen Scan.
 - **Lokales Image fehlt.** Baue das Image mit `docker compose build --pull` oder folge der [Anleitung für die Unraid-Vorlage](#unraid-docker-template).
 
 ```bash

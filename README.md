@@ -10,8 +10,6 @@ Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf diesel
 
 ## Installation
 
-> **Update von Xelavie Link Check** · Sichere den bisherigen Appdata-Ordner bei gestopptem Container und binde ihn wieder unter `/config` ein. [Bestehende Installation übernehmen](docs/handbuch.md#bestehende-installation-übernehmen)
-
 Der Checker braucht Zugriff auf dieselben Dateien unter denselben Pfaden wie deine Mediendienste. Wenn Radarr einen Film unter `/data/media/movies` meldet, muss der Checker ihn dort ebenfalls finden. Für Hardlinks müssen Quelle und Ziel auf demselben Dateisystem liegen.
 
 | Umgebung | So startest du |
