@@ -1,8 +1,10 @@
-![Xelavie Link Check für Radarr, Sonarr, qBittorrent und Qui](docs/banner.png)
+![SeedPatrol für Radarr, Sonarr, qBittorrent und Qui](docs/banner.png)
 
-# Xelavie Link Check
+# SeedPatrol
 
-Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **Xelavie Link Check** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
+Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
+
+> **Xelavie Link Check heißt jetzt SeedPatrol.** Bestehende Installationen behalten ihre Einstellungen. Das Docker-Image, die Konfigurationspfade und der Startbefehl verwenden vorerst den bisherigen Namen `xelavie-link-check`.
 
 **[Installation](#installation) · [Erster Scan](#erster-scan) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [24 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)**
 
@@ -19,8 +21,8 @@ Der Checker braucht Zugriff auf dieselben Dateien unter denselben Pfaden wie dei
 Für einen lokalen Test mit [uv](https://docs.astral.sh/uv/getting-started/installation/) genügen diese Befehle.
 
 ```bash
-git clone https://github.com/Xelator23/xelavie-link-check-public.git
-cd xelavie-link-check-public
+git clone https://github.com/Xelator23/SeedPatrol.git
+cd SeedPatrol
 uv sync --locked
 uv run --locked xelavie-link-check --host localhost --port 8090
 ```

@@ -1,4 +1,4 @@
-# Xelavie Link Check · Galerie
+# SeedPatrol · Galerie
 
 [Projektübersicht](../../README.md) · [Handbuch](../handbuch.md)
 

@@ -1,4 +1,4 @@
-# Xelavie Link Check · Handbuch
+# SeedPatrol · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -40,8 +40,8 @@ Beispiel für einen Unraid-Aufbau. Die Hostnamen unter `.example` sind Platzhalt
 Klone das Repository oder entpacke das ZIP von **Code → Download ZIP**. Wechsle dann in den Projektordner.
 
 ```bash
-git clone https://github.com/Xelator23/xelavie-link-check-public.git
-cd xelavie-link-check-public
+git clone https://github.com/Xelator23/SeedPatrol.git
+cd SeedPatrol
 umask 077
 cp .env.example .env
 nano .env
@@ -105,8 +105,8 @@ Bei einem bereits eingerichteten Unraid-Container nach dem Image-Update **Bearbe
 [Installiere uv](https://docs.astral.sh/uv/getting-started/installation/) und starte den Checker aus dem Projektordner.
 
 ```bash
-git clone https://github.com/Xelator23/xelavie-link-check-public.git
-cd xelavie-link-check-public
+git clone https://github.com/Xelator23/SeedPatrol.git
+cd SeedPatrol
 uv sync --locked
 uv run --locked xelavie-link-check
 ```
