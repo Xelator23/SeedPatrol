@@ -257,7 +257,7 @@ class _Catalog:
 
     def __init__(self, config, library, link_sizes, links):
         self.config = config
-        self.yearless = {}
+        self.movie_lookups = {}
         self.lookup_failures = 0
         self.library = library
         self.db = 'tmdbId' if library == 'radarr' else 'tvdbId'
@@ -342,31 +342,37 @@ class _Catalog:
             return
         self.available = True
 
-    def resolve_yearless(self, item, title, nfo_hint):
+    def resolve_movie_hint(self, item, title, nfo_hint):
         """Only reuse live Radarr results within this scan, never the poster cache."""
         key = normalized(title)
-        if not self.available or (self.lookup_failures >= 3 and key not in self.yearless):
-            raise ClientError('Radarr ist für die Zuordnung ohne Erscheinungsjahr nicht verfügbar.')
-        if key not in self.yearless:
+        if not self.available or (self.lookup_failures >= 3 and key not in self.movie_lookups):
+            raise ClientError('Radarr ist für die automatische Filmzuordnung nicht verfügbar.')
+        if key not in self.movie_lookups:
             try:
                 with closing(RadarrClient(self.config)) as client:
-                    self.yearless[key] = seedvault_arr.yearless_movie(client, title)
+                    self.movie_lookups[key] = seedvault_arr.lookup_unique_movie(client, title)
             except ClientError:
                 self.lookup_failures += 1
-                raise ClientError('Radarr konnte den Film ohne Erscheinungsjahr nicht prüfen.') from None
+                raise ClientError('Radarr konnte die automatische Filmzuordnung nicht prüfen.') from None
             self.lookup_failures = 0
-        row = self.yearless[key]
+        row = self.movie_lookups[key]
         if not row:
-            raise ClientError('Erscheinungsjahr fehlt. Radarr liefert keinen eindeutigen Treffer mit Jahr und TMDB-ID.')
+            reason = 'Dateiname abgekürzt.' if item['year'] else 'Erscheinungsjahr fehlt.'
+            raise ClientError(f'{reason} Radarr liefert keinen eindeutigen Treffer mit Jahr und TMDB-ID.')
+        if item['year'] and item['year'] != row['year']:
+            raise ClientError('Das Erscheinungsjahr im Torrent widerspricht dem Radarr-Treffer.')
         # A sidecar can contradict an inferred ID, never supply or select one.
         if nfo_hint and any(row.get(field) and row[field] != value for field, value in nfo_hint.items()):
             raise ClientError('Die Filmkennung in der NFO widerspricht dem Radarr-Treffer.')
         candidate = dict(item, external_id=row['tmdbId'], year=row['year'])
         owner = self.find(candidate)
+        localized = self.by_localized_year.get((umlaut_key(title), row['year']), set())
         if ((row.get('id') and (not owner or owner['id'] != row['id']))
-                or (owner and owner.get('year') != row['year']) or len(self.by_title.get(key, ())) > 1):
+                or (owner and owner.get('year') != row['year']) or len(self.by_title.get(key, ())) > 1
+                or (localized and (not owner or localized != {owner['id']}))):
             raise ClientError('Radarr-Suche und Bibliothek bestätigen den Film nicht eindeutig.')
-        item.update(external_id=row['tmdbId'], year=row['year'], inferred_movie=title)
+        item.update(external_id=row['tmdbId'], year=row['year'], inferred_movie=title,
+                    display_title=seedvault_arr.matching_movie_title(row, title))
         item.pop('cover_key')
         return owner
 
@@ -463,12 +469,12 @@ def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_
         if catalog.library == 'sonarr':
             item.update(season=target['season'], episodes=sorted(e['number'] for e in target['episodes']))
     else:
-        yearless_title = release(item, single_video=single_video)
+        lookup_title = release(item, single_video=single_video)
         catalog = catalogs[item['library']]
-        if yearless_title:
+        if lookup_title:
             if nfo:
                 item['cover_hint'] = movie_hint(source, *nfo)
-            owner = catalog.resolve_yearless(item, yearless_title, item.get('cover_hint'))
+            owner = catalog.resolve_movie_hint(item, lookup_title, item.get('cover_hint'))
             item.pop('cover_hint', None)
         else:
             owner = catalog.find(item)

@@ -22,6 +22,7 @@ _GROUP_PREFIX = re.compile(r'^([a-z0-9]{2,24})-', re.I)
 _SERIES_GROUP_PREFIX = re.compile(r'^([a-z0-9]{2,24})([-._])', re.I)
 _GROUP_SUFFIX = re.compile(r'-([a-z0-9]{2,24})(?:\.(?:mkv|mp4))?\Z', re.I)
 _SCENE_DIGITS = str.maketrans('013457', 'oieast')
+_SCENE_CODEC = re.compile(r'(?<![a-z0-9])x26[45](?![a-z0-9])')
 _ARTICLES = {'a', 'an', 'the', 'der', 'die', 'das', 'ein', 'eine'}
 _LEADING_ARTICLES = _ARTICLES | {'el', 'la', 'los', 'las', 'le', 'les', 'il', 'lo', 'gli'}
 _OMITTED = _ARTICLES | {'des', 'dein', 'in', 'im', 'und'}
@@ -34,7 +35,7 @@ def normalized(title):
 
 
 def umlaut_key(title):
-    """Secondary full-title comparison only, always paired with an exact year."""
+    """Compare full titles across German umlaut spellings, never choose between remakes."""
     return normalized(title).translate(SPELLED)
 
 
@@ -300,8 +301,68 @@ def _movie_title(filename, hints, single_release):
     return file_title, year
 
 
+def _movie_label(name, year):
+    # Some releases place the language between the title and year.
+    return re.sub(r'\s+German(?:\s+DL)?$', '', name, flags=re.I) if year else name
+
+
+def _compact_group(prefix, group):
+    return (len(prefix) >= 3 and prefix not in _ARTICLES and group.startswith(prefix[0])
+            and group.endswith(prefix[-1]) and prefix[1:-1] in group[1:-1])
+
+
+def _scene_lookup(filename, file_title, release, release_hint):
+    """Require independent filename evidence before asking Radarr to confirm a single release."""
+    prefix = _GROUP_PREFIX.match(file_title)
+    suffix = _GROUP_SUFFIX.search(release)
+    if not prefix or not suffix or filename == release or '/' in release or '\\' in release:
+        return None
+    code, group = prefix[1].casefold(), suffix[1].casefold()
+    name, year = release_hint
+    if code in _ARTICLES or len(code) < 3 or _SCENE_TAG.search(name):
+        return None
+    stem = file_title[prefix.end():].casefold()
+    key = normalized(stem)
+    if not _same_resolution(filename, release):
+        # Older DVD releases can omit the resolution on both sides. Require the
+        # same codec and a long, encoded final word, including its genitive form.
+        text = f'{filename} {release}'
+        if not year or code != group or _RESOLUTION.search(text) or _UHD.search(text):
+            return None
+        # Only strip a language before the year if the filename independently
+        # confirms the preceding title word. "German" can itself end a title.
+        name = _movie_label(name, year)
+        words = _abbreviable_words(name)
+        tags = set(_SCENE_CODEC.findall(filename.casefold()))
+        decoded = key.translate(_SCENE_DIGITS)
+        if (words and len(tags) == 1 and tags == set(_SCENE_CODEC.findall(release.casefold()))
+                and decoded != key and len(decoded) >= 9 and decoded.isalpha()
+                and (words[-1] == decoded or words[-2:] == ['des', decoded + 's'])):
+            return name, year
+        return None
+    words = _abbreviable_words(name)
+    if not words:
+        return None
+    if not year:
+        if len(key) >= 6 and key == normalized(name) and (code == group or _compact_group(code, group)):
+            return name, None
+        # A long main word may precede a subtitle, with a shortened group prefix.
+        if (len(words) >= 3 and len(key) >= 8 and key == words[0]
+                and (code == group or (len(code) == 3 and group.startswith(code)))):
+            return name, None
+    elif code == group:
+        # A source tag is removable only when it also occurs after the release year.
+        if (stem.endswith('-web') and normalized(stem[:-4]) == normalized(name)
+                and re.search(r'(?<!\w)web(?!\w)', release[:suffix.start()].rsplit(str(year), 1)[-1], re.I)):
+            return name, year
+        if (len(words) >= 3 and len(words[0]) >= 6
+                and key == words[0] + ''.join(w[0] for w in words[1:]) + str(year)):
+            return name, year
+    return None
+
+
 def _movie_cover_hint(filename, hints, single_release):
-    """A disguised word or abbreviated group can help artwork, never enable a transfer."""
+    """These weaker patterns may supply artwork only."""
     title = hints[filename][0]
     group = _GROUP_PREFIX.match(title)
     if not group or not _SCENE_TAG.search(filename):
@@ -317,9 +378,7 @@ def _movie_cover_hint(filename, hints, single_release):
         if not suffix:
             continue
         group_name = suffix[1].casefold()
-        if year:
-            # Some releases place the language between the title and year.
-            name = re.sub(r'\s+German(?:\s+DL)?$', '', name, flags=re.I)
+        name = _movie_label(name, year)
         if (release == single_release and prefix == group_name and _same_resolution(filename, release)
                 and not re.search(r'\b(?:teil|part|[ivx]+|\d+)\b', name, re.I)):
             # We can show the client title even for an unfamiliar scene stem.
@@ -329,9 +388,7 @@ def _movie_cover_hint(filename, hints, single_release):
                 and {decoded, decoded + 's'}.intersection(map(normalized, name.split()))):
             candidates.add((name, year))
         # A compact group signature needs the entire title as corroboration.
-        elif (len(prefix) >= 3 and prefix not in _ARTICLES and len(word) >= 6 and word == normalized(name)
-              and group_name.startswith(prefix[0]) and group_name.endswith(prefix[-1])
-              and prefix[1:-1] in group_name[1:-1]):
+        elif len(word) >= 6 and word == normalized(name) and _compact_group(prefix, group_name):
             candidates.add((name, year))
     return candidates.pop() if len(candidates) == 1 else (title, None)
 
@@ -398,7 +455,7 @@ def _torrent_title(path, label, hints, *, series, single_video):
 
 
 def release(item, *, single_video=False):
-    """Parse the release. Return a title only when Radarr must supply the missing year."""
+    """Parse the release. Return a title only when a live Radarr check is required."""
     path = PurePosixPath(item['relative_path'])
     label = item['torrent']
     text = f'{path} {label}'
@@ -459,17 +516,23 @@ def release(item, *, single_video=False):
     year = next(iter(years), year)
     if not series and not year and not external:
         # Keep the display-only hint unless a separate catalog lookup succeeds.
-        hint_title, hint_year = _movie_cover_hint(path.name, hints, single_release)
-        if not preferred:
+        # For abbreviations, require a matching release folder as well as the editable client label.
+        scene = None
+        if single_video and root_matches:
+            scene = _scene_lookup(path.name, original_title, label, hints[label])
+        hint_title, hint_year = scene or _movie_cover_hint(path.name, hints, single_release)
+        if scene or not preferred:
             title = hint_title or title
         if item.get('id') and len(normalized(title)) > 2 and not _SCENE_TAG.search(title):
             # A corrected title must not reuse a cached miss for the old filename.
             identity = title.casefold() + (f':{hint_year}' if hint_year else '')
             hint = sha256(identity.encode()).hexdigest()
             item.update(title=title, year=hint_year, library='radarr', cover_key='radarr:hint:' + hint)
+            if scene:
+                return title
             if hint_year:
                 raise ClientError('Titel und Jahr sind nur Hinweise für das Cover. Die Videodatei ist nicht sicher zugeordnet.')
-            # Never elevate an artwork suggestion or an expanded scene abbreviation.
+            # Otherwise both full titles must agree independently of any artwork suggestion.
             if single_release and preferred and normalized(original_title) == normalized(title):
                 resolutions = {release_resolution(name, '') for name in (path.name, label)}
                 if len(resolutions - {''}) > 1:

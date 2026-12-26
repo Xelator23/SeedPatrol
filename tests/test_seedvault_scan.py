@@ -404,6 +404,91 @@ class SeedVaultScan(unittest.TestCase):
             self.assertFalse(item['ready'])
         self.radarr._list.assert_not_called()
 
+    def test_single_movies_with_scene_names_require_the_full_radarr_title(self):
+        examples = [
+            ('4.Koenige.German.AC3.1080p.WebHD.h264-EXaMPLE',
+             '4.Koenige.German.AC3.1080p.WebHD.h264-EXaMPLE.mkv', '4 Könige', 2015),
+            ('Die.Spur.des.Bernsteinzimmers.German.1992.DVDRiP.x264.iNTERNAL-AbC',
+             'abc-b3rnsteinz1mmer-x264.mkv', 'Die Spur des Bernsteinzimmers', 1992),
+            ('Dracula.Die.wahre.Geschichte.2026.GERMAN.DOKU.1080p.WEB.h264-MOCK',
+             'mock-draculadwg2026-1080p.mkv', 'Dracula – Die wahre Geschichte', 2026),
+            ('Maedelsabend.Nuechtern.zu.schuechtern.German.DL.1080p.BluRay.x264-SamPleTeam',
+             'sam-maedelsabend-1080p.mkv', 'Mädelsabend – Nüchtern zu schüchtern!', 2014),
+            ('Rohbau.2023.GERMAN.720p.WEB.h264-demHD', 'demhd-rohbau-web-720p.mkv', 'Rohbau', 2023),
+            ('Sightseers.German.DL.1080p.BluRay.x264-ABC', 'abc-sightseers-1080p.mkv', 'Sightseers', 2012),
+            ('The.International.German.DL.1080p.BluRay.x264-DEMOBAND',
+             'dmd-the.international-1080p.mkv', 'The International', 2009),
+            ('', 'traeume_leben_weiter_1080p-demo.mkv', 'Träume leben weiter', 2020),
+        ]
+        for folder, filename, _, _ in examples:
+            self.add(f'{folder}/{filename}' if folder else filename)
+        # A poster or a year in a folder alone cannot authorize any of these.
+        for item in self.scan()['items']:
+            self.assertFalse(item['ready'])
+            self.assertIn('cover_key', item)
+        self.radarr._list.return_value = [
+            dict(title=f'Original {i}', year=year, tmdbId=i, translations=[dict(title=title)])
+            for i, (_, _, title, year) in enumerate(examples, 1)
+        ]
+        for i, (item, (_, filename, title, year)) in enumerate(zip(self.scan()['items'], examples, strict=True), 1):
+            with self.subTest(filename=filename):
+                self.assertEqual((item['status'], item['ready']), ('unlisted', True), item['reason'])
+                self.assertEqual((item['display_title'], item['year'], item['external_id']), (title, year, i))
+                self.assertTrue(item['inferred_movie'])
+                self.assertNotIn('cover_key', item)
+
+    def test_scene_lookup_rejects_unconfirmed_words_years_groups_and_formats(self):
+        self.add('Dracula.Die.wahre.Geschichte.2026.GERMAN.1080p-MOCK/mock-draculadwg2025-1080p.mkv')
+        self.add('Dracula.Die.wahre.Geschichte.2026.GERMAN.1080p-MOCK/mock-draculadw2026-1080p.mkv')
+        self.add('Dracula.Die.wahre.Geschichte.II.2026.GERMAN.1080p-MOCK/mock-draculadwgi2026-1080p.mkv')
+        self.add('Die.Spur.des.Bernsteinzimmers.German.1992.DVDRiP.x265-AbC/abc-b3rnsteinz1mmer-x264.mkv')
+        self.add('Rohbau.2023.GERMAN.720p.BluRay-demHD/demhd-rohbau-web-720p.mkv')
+        self.add('Rohbau.2023.GERMAN.720p.WEB-demHD/demhd-rohbau-web-1080p.mkv')
+        self.add('The.Good.German.2006.720p.WEB-GRP/grp-the.good-web-720p.mkv')
+        self.add('Operation.Gold.Rush.German.1080p-GRP/grp-operation-1080p.mkv',
+                 label='Operation.Other.Movie.German.1080p-GRP')
+        self.add('grp-operation-1080p.mkv', label='Operation.Gold.Rush.German.1080p-GRP')
+        self.add('The.International.German.DL.1080p-DEMOBAND/dmd-international-1080p.mkv')
+        self.add('Sightseers.German.1080p-ABC/abc-sightseers-720p.mp4')
+        self.add('Sightseers.German.1080p-ABC/other-sightseers-1080p.mkv')
+        self.add('Sightseers.German.1080p-ABC/abc-sightseers-1080p.mkv', 'other.mp4')
+        self.add('Maedelsabend.Teil.2.German.1080p-SamPleTeam/sam-maedelsabend-1080p.mkv')
+        for item in self.scan()['items']:
+            self.assertFalse(item['ready'], item['relative_path'])
+        self.radarr._list.assert_not_called()
+
+    def test_scene_lookup_keeps_release_year_and_rejects_remakes(self):
+        folder = 'Rohbau.2023.GERMAN.720p.WEB.h264-demHD'
+        self.add(f'{folder}/demhd-rohbau-web-720p.mp4')
+        hit = dict(title='Rohbau', year=2023, tmdbId=123)
+        other = dict(hit, year=2020, tmdbId=456)
+        for rows in ([other], [hit, other], [dict(hit, title='Rohbau II')]):
+            self.radarr._list.return_value = rows
+            item, = self.scan()['items']
+            self.assertEqual((item['year'], item['ready'], item['external_id']), (2023, False, None))
+        film = self.movie('Rohbau', year=2023)
+        self.radarr._list.return_value = [film]
+        item, = self.scan()['items']
+        self.assertEqual((item['status'], item['arr_id']), ('missing', film['id']))
+
+    def test_yearless_german_spellings_must_agree_across_queries_and_library(self):
+        self.add('traeume_leben_weiter_1080p-demo.mkv')
+        film = dict(title='Träume leben weiter', tmdbId=77, year=2020)
+        for first, second, ready in (([], [film], True), ([film], [film], True),
+                                     ([film], [dict(film, tmdbId=78)], False),
+                                     ([film], [dict(film, year=1990)], False),
+                                     ([film], ClientError('lookup failed'), False)):
+            self.radarr._list.side_effect = [first, second]
+            item, = self.scan()['items']
+            self.assertEqual(item['ready'], ready)
+            self.assertEqual([call.kwargs['params']['term'] for call in self.radarr._list.call_args_list[-2:]],
+                             ['traeume leben weiter', 'träume leben weiter'])
+        self.movie('Träume leben weiter', year=2020)
+        self.radarr._list.side_effect = [[], [film]]
+        item, = self.scan()['items']
+        self.assertFalse(item['ready'])
+        self.assertIsNone(item['external_id'])
+
     def test_yearless_movie_cannot_use_a_conflicting_nfo_or_break_a_tie_with_it(self):
         video = 'Secret.Division.749.German.1080p.mkv'
         self.add(video, 'info.nfo', content=b'https://www.themoviedb.org/movie/1234')

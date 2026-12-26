@@ -60,7 +60,7 @@ function seedVaultResultsPath(category, tag) {
 
 function appendSeedVaultMovieMatch(el, container, item) {
   if (!item.inferred_movie || !Number.isInteger(item.external_id) || item.external_id <= 0) return;
-  const line = el('p', 'small sv-destination', 'Automatisch zugeordnet · ' + item.inferred_movie + ' (' + item.year + ') · ');
+  const line = el('p', 'small sv-destination', 'Automatisch zugeordnet · ' + (item.display_title || item.inferred_movie) + ' (' + item.year + ') · ');
   const link = el('a', '', 'TMDB ' + item.external_id + ' ↗');
   link.href = 'https://www.themoviedb.org/movie/' + item.external_id + '?language=de-DE';
   link.target = '_blank';
@@ -833,7 +833,8 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     return item.library === 'radarr' ? 'movie' : item.library === 'sonarr' ? (item.pack ? 'pack' : 'episode') : 'unknown';
   }
   function displayName(item) {
-    return item.inferred_movie || metadata[item.key || item.cover_key]?.title || item.display_title ||
+    if (item.inferred_movie) return item.display_title || item.inferred_movie;
+    return metadata[item.key || item.cover_key]?.title || item.display_title ||
       (item.path ? seedVaultDiscName(item) : item.title || item.torrent);
   }
   function appendTags(container, item) {

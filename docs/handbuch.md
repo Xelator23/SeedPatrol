@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.2 · Handbuch
+# SeedPatrol 1.2.3 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -447,7 +447,9 @@ Beispiel aus der [Galerie](screenshots/resolution.png) – „Dämmerung“ lieg
 
 SeedVault nutzt für **MKV und MP4** vorrangig den Torrentnamen aus qBittorrent, auch über Qui. Bei Serien prüft es Staffel und Folge anhand der Dateipfade. Beispielsweise wird `grp.nord.licht.s02e01.mp4` im Staffelpack `Nord.Licht.Am.Hafen.S02.1080p-GRP` als **Nord Licht Am Hafen · S02E01** erkannt. Stimmen die Angaben zum Torrent nicht überein, bleibt ein eindeutiger Dateititel erhalten. Widersprüche bei Staffel, Folge oder Erscheinungsjahr verhindern die Übernahme.
 
-**Filme ohne Erscheinungsjahr** · Enthält ein Torrent einen einzelnen Film und stimmen die Titel in Torrent- und Dateinamen überein, sucht SeedVault beim Abgleich in Radarr nach diesem Titel. Passt genau ein Film mit Jahr und TMDB-ID, übernimmt SeedVault die Zuordnung automatisch. Auch vollständige Alternativtitel und Übersetzungen zählen. Bei mehreren passenden Filmen bleibt der Eintrag **Unklar**. Ein Cover allein genügt für die Zuordnung nicht.
+**Filme ohne Erscheinungsjahr** · Bei einem einzelnen Film sucht SeedVault in Radarr nach dem vollständigen Titel aus qBittorrent, wenn der Dateiname dazu passt. Bei Schreibweisen wie „4 Koenige“ prüft SeedVault auch „4 Könige“. Über alle Suchergebnisse hinweg muss genau ein Film mit Jahr und TMDB-ID passen. Vollständige Alternativtitel und Übersetzungen zählen mit. Bei mehreren passenden Filmen bleibt der Eintrag **Unklar**. Ein Cover allein genügt für die Zuordnung nicht.
+
+**Abgekürzte Dateinamen** · Auch bei einem Namen wie `grp-rohbau-web-720p.mkv` kann SeedVault den vollständigen Torrentnamen nutzen. Dafür müssen die Release-Gruppe, die Auflösung und der Zusatz WEB zum Torrent passen. SeedVault erkennt auch Kürzel aus dem ersten Titelwort, den übrigen Anfangsbuchstaben und dem Jahr. Bei diesen Zuordnungen muss Radarr den vollständigen Titel bestätigen. Ein Jahr im Torrent muss mit dem Treffer übereinstimmen.
 
 Widerspricht eine lesbare Filmkennung aus der zugehörigen NFO dem Radarr-Treffer, bleibt die Zuordnung offen. In den Dateidetails und der Übernahmevorschau siehst du die automatische Zuordnung mit Jahr und Link zu TMDB. SeedVault prüft den Treffer in der Zielinstanz bei der Vorschau und nach deiner Bestätigung erneut. Erst dann legt es bei Bedarf den Film an und erstellt den Hardlink.
 

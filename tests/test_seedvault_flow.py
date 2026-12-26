@@ -1024,9 +1024,26 @@ class VaultFlow(unittest.TestCase):
         self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
         self.assertFalse(self.writes)
 
-    def test_yearless_release_can_have_a_cover_but_stays_unavailable_for_transfer(self):
+    def test_yearless_release_shows_confirmed_spelling_and_rechecks_both_queries(self):
         self.add('4.Koenige.German.AC3.1080p.WebHD.h264-EXaMPLE.mkv')
         self.lookup_rows = [dict(tmdbId=42, title='4 Könige', year=2015,
+                                 remotePoster='https://image.tmdb.org/t/p/original/demo.jpg')]
+        item, = self.scan()
+        self.assertEqual((item['inferred_movie'], item['display_title']), ('4 Koenige', '4 Könige'))
+        selection = [dict(id=item['id'], profile_id=4, root=str(self.movies))]
+        plan = self.preview(selection)
+        entry, = plan['entries']
+        self.assertFalse(entry['error'], entry)
+        self.assertEqual((entry['inferred_movie'], entry['year'], entry['external_id']), ('4 Könige', 2015, 42))
+        self.lookup_rows.append(dict(tmdbId=99, title='4 Koenige', year=1999))
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
+        # Scan, preview, confirmation and the automatic inventory refresh after failure.
+        self.assertEqual([params['term'] for _, _, params in self.lookups], ['4 Koenige', '4 Könige'] * 4)
+        self.assertFalse(self.writes)
+
+    def test_yearless_release_can_have_a_cover_but_stays_unavailable_for_transfer(self):
+        self.add('4.Koenige.German.AC3.1080p.WebHD.h264-EXaMPLE.mkv')
+        self.lookup_rows = [dict(tmdbId=42, title='4 Könige',
                                  remotePoster='https://image.tmdb.org/t/p/original/demo.jpg')]
         item, = self.scan()
         self.assertEqual((item['title'], item['status'], item['key'], item['ready']), ('4 Koenige', 'unknown', '', False))
@@ -1045,6 +1062,9 @@ class VaultFlow(unittest.TestCase):
         self.add('Maedelsabend.Nuechtern.zu.schuechtern.German.DL.1080p.BluRay.x264-SamPleTeam/'
                  'sam-maedelsabend-1080p.mkv')
         elser, yearless = self.scan()
+        self.assertEqual([params['term'] for _, _, params in self.lookups],
+                         ['Maedelsabend Nuechtern zu schuechtern', 'Mädelsabend Nüchtern zu schüchtern'])
+        self.lookups.clear()
         vault = self.app.extensions['linkcheck_seedvault']
         vault._save('metadata', {
             'radarr:hint:' + row['id']: dict(status='missing', candidates=[], lookup_version=2, expires=9999999999)

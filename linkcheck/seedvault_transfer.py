@@ -175,7 +175,7 @@ def preview(imports, settings, qbit, rows, issue, cancel):
                      add_tags=tag_plan.get('add', []), remove_tags=tag_plan.get('remove', []),
                      files=list(naming.preview_files(plan)))
         if item.get('inferred_movie'):
-            entry['inferred_movie'] = item['inferred_movie']
+            entry['inferred_movie'] = item.get('display_title') or item['inferred_movie']
         return entry, (rows, plan)
     except Exception as error:
         _check_cancel(cancel)

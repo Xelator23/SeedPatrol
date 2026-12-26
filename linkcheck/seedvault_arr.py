@@ -70,17 +70,32 @@ def catalog_rows(client, item, *, german=False):
             yield row[field], row
 
 
-def yearless_movie(client, title):
-    """Require one ID and year across all exact titles, including localized Radarr aliases."""
-    expected = normalized(title)
+def matching_movie_title(row, title):
+    """Keep the complete matching alias for display, even if the primary title is in English."""
+    expected = umlaut_key(title)
+    year = row.get('year')
+    for name in localized_titles(row):
+        if isinstance(name, str):
+            name = name.strip().removesuffix(f' ({year})')
+            if expected and umlaut_key(name) == expected:
+                return name
+    return None
+
+
+def lookup_unique_movie(client, title):
+    """Require one ID and year across both spellings and all full Radarr titles."""
+    if not normalized(title):
+        return None
+    # Even an exact first result can have a competing ID under the umlaut spelling.
+    rows = []
+    for term in dict.fromkeys((title, german_query(title))):
+        rows.extend(client._list('api/v3/movie/lookup', params={'term': term}))
     match = None
-    for row in client._list('api/v3/movie/lookup', params={'term': title}):
+    for row in rows:
         if not isinstance(row.get('title'), str):
             continue
         year = row.get('year')
-        # A localized title may include its own catalog year, e.g. "Title (2024)".
-        if not any(isinstance(name, str) and normalized(name.strip().removesuffix(f' ({year})')) == expected
-                   for name in localized_titles(row)):
+        if not matching_movie_title(row, title):
             continue
         if (not identifier(row.get('tmdbId')) or not identifier(year) or not 1800 <= year <= 2099
                 or not normalized(row['title'])):
@@ -301,7 +316,7 @@ def prepare(client, config, selected, choices, created):
     inferred = None
     if item.get('inferred_movie'):
         # Searching by ID or filtering by the inferred year would hide newly found remakes.
-        inferred = yearless_movie(client, item['inferred_movie'])
+        inferred = lookup_unique_movie(client, item['inferred_movie'])
         if (not inferred or inferred['tmdbId'] != item['external_id'] or inferred['year'] != item['year']
                 or inferred.get('id') and inferred['id'] != item['arr_id']):
             raise ClientError('Radarr bestätigt die automatische Filmzuordnung nicht mehr eindeutig. Erneut abgleichen.')

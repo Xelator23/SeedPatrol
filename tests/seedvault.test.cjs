@@ -89,6 +89,8 @@ test('only an inferred movie gets a review link with the confirmed year and TMDB
   const [link] = line.children;
   assert.equal(link.href, 'https://www.themoviedb.org/movie/1033462?language=de-DE');
   assert.equal(link.rel, 'noopener noreferrer');
+  appendSeedVaultMovieMatch(el, panel, { year: 2015, external_id: 42, inferred_movie: '4 Koenige', display_title: '4 Könige' });
+  assert.match(panel.children[1].text, /Automatisch zugeordnet · 4 Könige \(2015\)/);
 });
 
 test('transfer previews show the actual tag changes and never announce changes for partial packs', () => {
