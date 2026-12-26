@@ -79,7 +79,7 @@
 .nav-count { color: var(--cyan); }
 .library-summary { color: var(--muted); }
 .library-summary strong { color: var(--text); }
-:is(.settings-section legend,.system-panel dd,.repair-file dd,.movie-details dt,.settings-section label) { color: var(--text); }
+:is(.settings-section legend,.system-panel dd,.repair-file dd,.settings-section label) { color: var(--text); }
 :is(.app-nav a:hover,.view-tab:hover,.icon-button:hover) { background: var(--theme-hover); color: var(--text); }
 :is(.app-nav a[aria-current="page"],.view-tab.active) {
   background: var(--theme-soft); border-color: var(--cyan); color: var(--cyan);
@@ -87,7 +87,7 @@
 :is(.stat,.settings-section,.classic-main .tracker-row,.tracker-row,.tracker-panel,.system-panel,.operation-row,.qui-auto-import,.qui-search-film,.qui-search-mapping-row) {
   background: var(--panel); border-color: var(--line);
 }
-:is(.repair-file,.movie-tracker-entry,.torrent-import-tag,.qui-directories li,.qui-injection,.movie-details dl) { background: var(--background); border-color: var(--line); }
+:is(.repair-file,.movie-tracker-entry,.torrent-import-tag,.qui-directories li,.qui-injection) { background: var(--background); border-color: var(--line); }
 :is(.manager-tracker-row,.merge-source) { background: var(--background); border-color: var(--line); }
 :is(.manager-hosts li,.tracker-addresses li) { background: var(--panel-raised); border-color: var(--line); color: var(--text); }
 .manager-notice { background: var(--theme-info-bg); border-color: var(--theme-info-line); color: var(--theme-info); }
@@ -376,7 +376,56 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .movie-grid > :is(.movie-card, .series-tile, .sv-card) :is(.movie-title, .movie-meta, .movie-details) {
   padding-inline: 5px;
 }
-.movie-grid .movie-details[open] > summary { color: var(--cyan); }
+.movie-grid .movie-details {
+  display: flex; align-items: center; justify-content: space-between; gap: 5px;
+  width: 100%; padding-block: 6px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--cyan); font-size: 12px; font-weight: 600;
+}
+.movie-grid .movie-details::after {
+  content: ""; width: 6px; height: 6px; margin-right: 4px;
+  border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
+}
+.movie-grid .movie-details:hover { background: var(--panel-raised); }
+
+/* Radarr film check */
+.repair-dialog.movie-check { max-width: 680px; overflow-wrap: anywhere; }
+#movie-details-meta { margin-top: 2px; color: var(--muted); font-size: 13px; }
+.movie-check .movie-tracker-entry { background: var(--theme-input); }
+.movie-check .movie-tracker-heading { justify-content: flex-start; align-items: center; }
+.movie-check .movie-tracker-status {
+  margin: 0 0 0 auto; border-radius: 20px; padding: 3px 10px;
+  background: var(--theme-unknown-bg); color: var(--theme-unknown); font-size: 12px; font-weight: 600;
+}
+.movie-check .missing .movie-tracker-status { background: var(--theme-bad-bg); color: var(--theme-bad); }
+.movie-check :is(.linked, .shared) .movie-tracker-status { background: var(--theme-good-bg); color: var(--theme-good); }
+.movie-check :is(.copy, .candidate) .movie-tracker-status { background: var(--theme-warn-bg); color: var(--theme-warn); }
+.movie-check .movie-tracker-reason { font-size: 13px; }
+.movie-check summary { color: var(--cyan); font-size: 13px; cursor: pointer; }
+.movie-check summary:hover { color: var(--text); }
+.movie-check-torrents { margin-top: 6px; }
+#movie-details-media:not(:empty) { margin-top: 18px; }
+.movie-check-format {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 12px; margin: 0 0 9px;
+}
+.movie-check-format dt, .movie-check-source, #movie-details-actions { color: var(--muted); font-size: 12px; }
+.movie-check-format dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; }
+#movie-details-file { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+#movie-details-file summary span {
+  display: inline-block; vertical-align: bottom; margin-left: 8px; max-width: calc(100% - 122px);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted);
+}
+#movie-details-file[open] summary span { display: none; }
+#movie-details-file code {
+  display: block; margin-top: 9px; padding: 10px 12px; border-radius: 6px;
+  background: var(--background); font-size: 12px; user-select: all;
+}
+#movie-details-actions:not(:empty) { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.movie-check .movie-nfo-button { width: auto; margin: 0 0 0 auto; }
+@media (max-width: 620px) {
+  .movie-check-format { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .movie-check .movie-nfo-button { width: 100%; }
+}
 .movie-grid :is(.movie-title, .movie-meta) { overflow-wrap: anywhere; }
 .classic-main .tracker-row:has(input:checked) { border-color: #21606b; }
 :is(.history-status, .status-line) { font-variant-numeric: tabular-nums; }

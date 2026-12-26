@@ -60,13 +60,21 @@ function seedVaultResultsPath(category, tag) {
 
 function appendSeedVaultMovieMatch(el, container, item) {
   if (!item.inferred_movie || !Number.isInteger(item.external_id) || item.external_id <= 0) return;
-  const line = el('p', 'small sv-destination', 'Automatisch zugeordnet · ' + (item.display_title || item.inferred_movie) + ' (' + item.year + ') · ');
+  const label = item.review_movie ? 'Vorschlag prüfen' : 'Automatisch zugeordnet';
+  const line = el('p', 'small sv-destination', label + ' · ' + (item.display_title || item.inferred_movie) + ' (' + item.year + ') · ');
   const link = el('a', '', 'TMDB ' + item.external_id + ' ↗');
   link.href = 'https://www.themoviedb.org/movie/' + item.external_id + '?language=de-DE';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   line.append(link);
   container.append(line);
+  if (item.torrent_year) {
+    container.append(el('p', 'small muted', 'Radarr bestätigt ' + item.torrent_year +
+      ' aus dem Torrent als alternatives Jahr. Für die Bibliothek gilt ' + item.year + '.'));
+  }
+  if (item.review_movie) {
+    container.append(el('p', 'small sv-warning', 'Im Torrent fehlen Jahr und Untertitel. Prüfe den vollständigen Filmtitel vor der Übernahme.'));
+  }
 }
 
 function seedVaultChanges(entry) {
@@ -776,7 +784,9 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       selected.clear(); drafts.clear();
       $('sv-report').hidden = true;
       $('sv-pending').replaceChildren(); $('sv-outcome').replaceChildren();
+      if (state.data) state.data.seedvault_open_count = null;
       setConfig(data);
+      refresh();
       $('sv-save-info').textContent = data.enabled && !seedVaultReady(data) ? 'Gespeichert. ' + seedVaultSourcePrompt(data) : 'SeedVault gespeichert.';
       if (state.page !== 'settings') navigate();
     } catch (error) {
@@ -795,6 +805,10 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     for (const select of sourceFilters) select.disabled = busy();
     $('sv-operation').hidden = !job.running;
     $('sv-busy').hidden = !job.running;
+    const open = state.data?.seedvault_open_count;
+    const badge = $('nav-seedvault-count');
+    badge.hidden = Boolean(job.running) || !Number.isSafeInteger(open);
+    badge.textContent = badge.hidden ? '' : count(open);
     $('sv-cancel').hidden = !['scan', 'preview'].includes(job.action);
     $('sv-cancel').disabled = launching;
     $('sv-save').disabled = Boolean(busy() || $('sv-options').disabled);
@@ -1088,12 +1102,12 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const subtitle = parts.length === 1 && first.library === 'sonarr' && number == null ?
       [kinds[kind(first)], category].join(' · ') : category;
     const ready = items.filter(eligible);
-    const action = parts.length === 1 && ready.length ? selectButton(ready) :
+    const action = parts.length === 1 && ready.length && !first.review_movie ? selectButton(ready) :
       button(parts.length > 1 ? 'Quellen ansehen' : 'Details', () => showDetails(row, tile), 'quiet');
     const resolve = button('Zuordnung prüfen', () => showDetails(row, tile), 'sv-resolve');
     resolve.setAttribute('aria-haspopup', 'dialog');
     const tile = coverTile(row, [top, bottom], info, subtitle, match => {
-      action.hidden = match?.status === 'ambiguous';
+      action.hidden = first.review_movie || match?.status === 'ambiguous';
       resolve.hidden = !action.hidden;
     });
     card.append(tile, action, resolve);
@@ -1148,9 +1162,9 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const swarm = el('span', 'sv-tag sv-seeders', seedVaultSeederText(first));
     swarm.title = seedVaultSeederText(first, true) + ' · Letzter Abgleich · Gilt für den gesamten Torrent';
     badges.append(swarm);
-    if (!collection && first.status === 'unlisted') {
+    if (first.review_movie || (!collection && first.status === 'unlisted')) {
       const hint = el('span', 'sv-tag unlisted', 'Zuordnung prüfen');
-      bindMetadata(hint, first, match => { hint.hidden = match?.status !== 'ambiguous'; });
+      bindMetadata(hint, first, match => { hint.hidden = !first.review_movie && match?.status !== 'ambiguous'; });
       badges.append(hint);
     }
     statuses.forEach(status => badges.append(el('span', 'sv-tag ' + status, labels[status] || 'Unklar')));
@@ -1629,6 +1643,15 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       if (entry.error) panel.append(el('p', 'notice', entry.error));
       else {
         appendSeedVaultMovieMatch(el, panel, entry);
+        if (entry.review_movie) {
+          const label = el('label', 'settings-checkbox');
+          const check = el('input');
+          check.type = 'checkbox';
+          check.required = true;
+          check.dataset.reviewMovie = entry.id;
+          label.append(check, el('span', '', 'Ich bestätige die Zuordnung zu „' + entry.inferred_movie + '“ (' + entry.year + ').'));
+          panel.append(label);
+        }
         const meta = [entry.profile_name || (entry.profile_id && 'Profil ' + entry.profile_id), entry.library === 'sonarr' && seriesTypes[entry.series_type], entry.root].filter(Boolean);
         if (meta.length) panel.append(el('p', 'small muted', meta.join(' · ')));
         if (entry.folder) panel.append(el('p', 'small', entry.folder));
@@ -1644,7 +1667,18 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   $('sv-next').addEventListener('click', () => {
     if (busy() || !writesEnabled()) return;
     if (mode === 'select') preview();
-    if (mode === 'plan' && reviewToken && job.plan?.token === reviewToken) launch('apply', { token: reviewToken });
+    if (mode === 'plan' && reviewToken && job.plan?.token === reviewToken) {
+      const checks = Array.from($('sv-review').querySelectorAll('input[data-review-movie]'));
+      const missing = checks.find(check => !check.checked);
+      if (missing) {
+        missing.focus();
+        missing.reportValidity();
+        return;
+      }
+      const body = { token: reviewToken };
+      if (checks.length) body.reviewed_movies = checks.map(check => check.dataset.reviewMovie);
+      launch('apply', body);
+    }
   });
   $('sv-close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => { transferRequest++; mode = null; returnFocus($('sv-prepare')); });

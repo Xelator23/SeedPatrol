@@ -32,6 +32,7 @@
   const importView = { sourceCandidate: null, context: null, choosing: false, pending: '', loading: false, options: null, error: '', validationError: false, trigger: null, signature: '', requestId: 0, preferenceVersion: 0, preferenceNote: '', pathNote: '', pathRequestId: 0, pathLoading: false, pathManual: false };
   let importPreferenceQueue = Promise.resolve();
   let movieTrackersTrigger = null;
+  let movieDetailsTrigger = null;
   const coverObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
     entries.forEach(entry => updateCoverCapsules(entry.target, entry.contentRect.width));
   }) : null;
@@ -313,19 +314,38 @@
     movieTrackersTrigger = trigger;
     $('movie-trackers-title').textContent = String(movie.title || 'Film');
     $('movie-trackers-description').textContent = `${results.length} Tracker · Ausgewählte Tracker und weitere bestätigte Verbindungen.`;
-    const list = $('movie-trackers-list'); list.replaceChildren();
+    renderMovieTrackers($('movie-trackers-list'), results);
+    $('movie-trackers-dialog').showModal();
+  }
+  function renderMovieTrackers(list, results, compact = false) {
+    list.replaceChildren();
     results.forEach(({ tracker, result, selected }) => {
       const item = el('li', `movie-tracker-entry ${result.status}`);
       const heading = el('div', 'movie-tracker-heading');
-      heading.append(el('strong', '', trackerName(tracker)), el('span', 'movie-tracker-kind', selected ? 'Ausgewählt' : 'Weitere Verbindung'));
-      item.append(heading, el('p', 'movie-tracker-status', `${icons[result.status]} ${labels[result.status]}`));
-      if (result.reason) item.append(el('p', 'movie-tracker-reason', result.reason));
+      heading.append(el('strong', '', trackerName(tracker)));
+      if (!compact || !selected) heading.append(el('span', 'movie-tracker-kind', selected ? 'Ausgewählt' : 'Weitere Verbindung'));
+      item.append(heading);
+      if (compact) {
+        const status = el('span', 'movie-tracker-status', coverLabels[result.status]);
+        status.title = labels[result.status];
+        heading.append(status);
+      } else {
+        item.append(el('p', 'movie-tracker-status', `${icons[result.status]} ${labels[result.status]}`));
+      }
+      const reason = String(result.reason || '').trim();
+      const repeatsStatus = [labels[result.status], coverLabels[result.status]].includes(reason.replace(/\.$/, ''));
+      if (reason && !(compact && repeatsStatus)) item.append(el('p', 'movie-tracker-reason', reason));
       if (Array.isArray(result.torrent_names) && result.torrent_names.length) {
-        const torrents = el('ul', 'movie-tracker-torrents'); result.torrent_names.forEach(name => torrents.append(el('li', '', name))); item.append(torrents);
+        const torrents = el('ul', 'movie-tracker-torrents');
+        result.torrent_names.forEach(name => torrents.append(el('li', '', name)));
+        if (compact) {
+          const names = el('details', 'movie-check-torrents');
+          names.append(el('summary', '', result.torrent_names.length === 1 ? '1 Torrent' : result.torrent_names.length + ' Torrents'), torrents);
+          item.append(names);
+        } else item.append(torrents);
       }
       list.append(item);
     });
-    $('movie-trackers-dialog').showModal();
   }
   function appendCoverLabels(frame, poster, movie, results) {
     if (results.length) {
@@ -572,13 +592,71 @@
     return changeTracker(`/api/trackers/${encodeURIComponent(id)}/split`, 'POST', {}, 'Adressen wieder getrennt.', () => { state.managerSources.clear(); state.managerDrafts.delete(id); });
   }
   function addDetail(dl, title, text) { dl.append(el('dt', '', title), el('dd', '', text || 'Keine weiteren Angaben.')); }
-  function mediaSourceLabel(source) {
-    return source === 'filename' ? 'Aus dem Dateinamen abgeleitet; nicht an der Datei geprüft.' : source === 'radarr' ? 'Quelle: Radarr-Metadaten.' : source === 'quality' ? 'Quelle: Radarr-Qualität.' : 'Quelle im gespeicherten Scan nicht angegeben.';
+  function renderMovieMedia(media) {
+    const section = $('movie-details-media');
+    section.replaceChildren();
+    const fields = el('dl', 'movie-check-format');
+    const channels = media.audioChannels;
+    const channelLabel = /^\d+$/.test(channels) ? channels + (channels === '1' ? ' Kanal' : ' Kanäle') : channels;
+    for (const [label, value] of [
+      ['Qualität', media.quality], ['Auflösung', media.resolution],
+      ['Video', [media.video, media.range].filter(Boolean).join(' · ')],
+      ['Audio', [media.audioCodec, channelLabel].filter(Boolean).join(' · ')]
+    ]) {
+      if (!value) continue;
+      const field = el('div');
+      addDetail(field, label, value);
+      fields.append(field);
+    }
+    if (!fields.childElementCount) return;
+    section.append(fields);
+    const origins = new Map();
+    const names = { resolution: 'Auflösung', video: 'Videocodec', range: 'Dynamikumfang', audioCodec: 'Toncodec', audioChannels: 'Tonkanäle' };
+    for (const [key, name] of Object.entries(names)) {
+      if (!media[key]) continue;
+      const source = media.sources[key];
+      if (!origins.has(source)) origins.set(source, []);
+      origins.get(source).push(name);
+    }
+    const sources = { radarr: 'Radarr-Metadaten', sonarr: 'Sonarr-Metadaten', quality: 'Radarr-Qualität', filename: 'Dateiname (ungeprüft)' };
+    for (const [source, attributes] of origins) {
+      const group = origins.size > 1 || source !== 'radarr' ? attributes.join(', ') : 'Quelle';
+      section.append(el('p', 'movie-check-source', group + ' · ' + (sources[source] || 'Quelle unbekannt')));
+    }
   }
-  function addMediaDetail(dl, title, value, source) {
-    if (!value) return;
-    addDetail(dl, title, value);
-    dl.lastElementChild.append(el('span', 'media-source', mediaSourceLabel(source)));
+  function updateMovieReview() {
+    const note = $('movie-details-review');
+    const review = pendingImportForMovie(Number(note.dataset.movieId));
+    note.hidden = !review;
+    note.textContent = review ? importReviewMessage(review) : '';
+  }
+  function movieNfoButton(movie, title) {
+    const nfo = el('button', 'button secondary compact movie-nfo-button', 'NFO aus Torrent');
+    nfo.type = 'button'; nfo.setAttribute('aria-haspopup', 'dialog'); nfo.setAttribute('aria-label', 'NFO aus Torrent · ' + title);
+    nfo.addEventListener('click', () => openNfoRepair('radarr', movie));
+    return nfo;
+  }
+  function openMovieDetails(trigger, { movie, title, meta, results, media }) {
+    movieDetailsTrigger = trigger;
+    $('movie-details-title').textContent = title;
+    $('movie-details-meta').textContent = meta.join(' · ');
+    $('movie-details-review').dataset.movieId = String(movie.id);
+    updateMovieReview();
+    renderMovieTrackers($('movie-details-trackers'), results, true);
+    renderMovieMedia(media);
+    const file = $('movie-details-file');
+    const path = String(movie.path || '');
+    file.open = false;
+    file.hidden = !path;
+    file.querySelector('summary span').textContent = path.split(/[\\/]/).pop();
+    file.querySelector('code').textContent = path;
+    const actions = $('movie-details-actions');
+    actions.replaceChildren();
+    if (movie.sha_scanned_at) actions.append(el('span', '', 'Letzter SHA-Scan · ' + formatDate(movie.sha_scanned_at)));
+    if (state.view !== 'linked' && Number.isSafeInteger(movie.id) && movie.id > 0) actions.append(movieNfoButton(movie, title));
+    const dialog = $('movie-details-dialog');
+    dialog.showModal();
+    dialog.scrollTop = 0;
   }
   function createMovieCard(movie, selected) {
     const article = el('article', 'movie-card');
@@ -607,12 +685,8 @@
     if (movie.size) meta.push(formatBytes(movie.size));
     article.append(frame, el('h3', 'movie-title', title), el('p', 'movie-meta', meta.join(' · ')));
     const linkedView = state.view === 'linked';
-    const details = el('details', 'movie-details'); details.append(el('summary', '', 'Prüfdetails'));
     if (Number.isSafeInteger(movie.id) && movie.id > 0) {
-      const nfo = el('button', 'button secondary compact movie-nfo-button', 'NFO aus Torrent');
-      nfo.type = 'button'; nfo.setAttribute('aria-haspopup', 'dialog'); nfo.setAttribute('aria-label', 'NFO aus Torrent · ' + title);
-      nfo.addEventListener('click', () => openNfoRepair('radarr', movie));
-      (linkedView ? article : details).append(nfo);
+      if (linkedView) article.append(movieNfoButton(movie, title));
       if (movie.path && selected.length) {
         const replace = el('button', 'button secondary compact movie-release-button', 'Release ersetzen');
         replace.type = 'button';
@@ -653,28 +727,12 @@
       const hint = el('p', 'repair-disabled-hint', 'Torrent-Import deaktiviert'); hint.id = `import-disabled-${movie.id}`;
       importButton.setAttribute('aria-describedby', hint.id); article.append(importButton, hint);
     }
-    const statusList = el('div', 'status-list');
-    const dl = el('dl');
-    for (const { tracker, result } of results) {
-      const line = el('div', `status-line ${result.status}`);
-      const copy = el('span'); copy.append(el('span', 'status-tracker', trackerName(tracker)), document.createTextNode(labels[result.status]));
-      const icon = el('span', 'status-icon', icons[result.status]); icon.setAttribute('aria-hidden', 'true');
-      line.append(icon, copy); statusList.append(line);
-      addDetail(dl, trackerName(tracker), result.reason || labels[result.status]);
-      if (Array.isArray(result.torrent_names) && result.torrent_names.length) {
-        const list = el('ul'); result.torrent_names.forEach(name => list.append(el('li', '', name))); dl.lastElementChild.append(list);
-      }
-    }
-    if (media.quality) addDetail(dl, 'Qualität', media.quality);
-    addMediaDetail(dl, 'Auflösung', media.resolution, media.sources.resolution);
-    addMediaDetail(dl, 'Dynamikumfang', media.range, media.sources.range);
-    addMediaDetail(dl, 'Videocodec', media.video, media.sources.video);
-    addMediaDetail(dl, 'Toncodec', media.audioCodec, media.sources.audioCodec);
-    addMediaDetail(dl, 'Tonkanäle', media.audioChannels, media.sources.audioChannels);
-    if (movie.sha_scanned_at) addDetail(dl, 'Letzter SHA-Scan dieses Films', formatDate(movie.sha_scanned_at));
-    if (movie.path) addDetail(dl, 'Radarr-Datei', movie.path);
-    const importReview = el('p', 'movie-import-review'); importReview.dataset.importReviewMovie = String(movie.id); importReview.hidden = true;
-    details.append(importReview, statusList, dl); article.append(details);
+    const details = el('button', 'movie-details', 'Prüfdetails');
+    details.type = 'button';
+    details.setAttribute('aria-haspopup', 'dialog');
+    details.setAttribute('aria-label', 'Prüfdetails · ' + title);
+    details.addEventListener('click', () => openMovieDetails(details, { movie, title, meta, results, media }));
+    article.append(details);
     return article;
   }
   function empty(title, description) { $('empty-state').hidden = false; $('empty-title').textContent = title; $('empty-description').textContent = description; }
@@ -698,6 +756,7 @@
     const { snapshot, movies, selected, open, unknown, eligible, source, query, filtered } = movieList();
     const signature = JSON.stringify([snapshot, activeTrackers().map(t => [t.id, t.name]), selected.map(t => t.id), missingMode(), state.view, state.query]);
     if (!force && signature === state.movieSignature) return;
+    if ($('movie-details-dialog').open) $('movie-details-dialog').close();
     state.movieSignature = signature;
     $('stat-total').textContent = snapshot ? movies.length.toLocaleString('de-DE') : '—';
     $('stat-open').textContent = snapshot && selected.length ? open.length.toLocaleString('de-DE') : '—';
@@ -2133,10 +2192,7 @@
       const hint = $(button.getAttribute('aria-describedby'));
       if (hint) { hint.hidden = !review && repairEnabled && !torrentImportIsBlocked() && manualImportSupported(); hint.textContent = review ? importReviewMessage(review) : !manualImportSupported() ? 'Diese Torrent-Verbindung unterstützt den geprüften .torrent-Import derzeit nicht.' : torrentImportIsBlocked() ? 'Import gesperrt: Sicherung prüfen' : 'Torrent-Import deaktiviert'; }
     });
-    $('movie-grid').querySelectorAll('[data-import-review-movie]').forEach(node => {
-      const review = pendingImportForMovie(Number(node.dataset.importReviewMovie));
-      node.hidden = !review; node.textContent = review ? importReviewMessage(review) : '';
-    });
+    if ($('movie-details-dialog').open) updateMovieReview();
   }
   function renderScan() {
     renderNfo();
@@ -2916,6 +2972,12 @@
   $('tracker-manager').addEventListener('close', () => returnFocus($('manage-trackers')));
   $('tracker-merge-target').addEventListener('change', event => { state.managerTarget = event.target.value; renderMergeSources(); });
   $('tracker-merge-submit').addEventListener('click', mergeTrackers);
+  $('movie-details-close').addEventListener('click', () => $('movie-details-dialog').close());
+  $('movie-details-dialog').addEventListener('close', () => {
+    $('movie-details-actions').replaceChildren();
+    returnFocus(movieDetailsTrigger);
+    movieDetailsTrigger = null;
+  });
   $('movie-trackers-close').addEventListener('click', () => $('movie-trackers-dialog').close());
   $('movie-trackers-dialog').addEventListener('close', () => {
     returnFocus(movieTrackersTrigger);

@@ -323,6 +323,7 @@ def create_app(config=None, store=None, scanner=None):
             scan_state, repair_state, import_state = manager.status(), repairs.public(), imports.public()
             nfo_state, nfo_repair_state = nfos.public(), nfo_repairs.public()
             release_state = releases.public()
+            seedvault_open_count = vault.open_count
         snapshot = project_snapshot(snapshot, trackers)
         if snapshot is not None:
             # Display-only enrichment of the copied snapshot: no rescans or writes.
@@ -333,7 +334,7 @@ def create_app(config=None, store=None, scanner=None):
                        sonarr_snapshot=project_snapshot(series, trackers), sonarr_summary=summary,
                        preferences=preferences, snapshot=snapshot, scan=scan_state, repair=repair_state,
                        torrent_import=import_state, qui=qui.public(), nfo=nfo_state, nfo_repair=nfo_repair_state,
-                       release=release_state)
+                       release=release_state, seedvault_open_count=seedvault_open_count)
 
     @app.get('/api/settings')
     def get_settings():

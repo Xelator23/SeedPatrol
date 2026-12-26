@@ -176,6 +176,10 @@ def preview(imports, settings, qbit, rows, issue, cancel):
                      files=list(naming.preview_files(plan)))
         if item.get('inferred_movie'):
             entry['inferred_movie'] = item.get('display_title') or item['inferred_movie']
+            if item.get('torrent_year'):
+                entry['torrent_year'] = item['torrent_year']
+            if item.get('review_movie'):
+                entry['review_movie'] = True
         return entry, (rows, plan)
     except Exception as error:
         _check_cancel(cancel)

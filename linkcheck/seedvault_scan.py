@@ -342,37 +342,47 @@ class _Catalog:
             return
         self.available = True
 
-    def resolve_movie_hint(self, item, title, nfo_hint):
+    def resolve_movie_hint(self, item, title, allow_subtitle, nfo_hint):
         """Only reuse live Radarr results within this scan, never the poster cache."""
-        key = normalized(title)
+        key = (normalized(title), allow_subtitle)
         if not self.available or (self.lookup_failures >= 3 and key not in self.movie_lookups):
             raise ClientError('Radarr ist für die automatische Filmzuordnung nicht verfügbar.')
         if key not in self.movie_lookups:
             try:
                 with closing(RadarrClient(self.config)) as client:
-                    self.movie_lookups[key] = seedvault_arr.lookup_unique_movie(client, title)
+                    self.movie_lookups[key] = seedvault_arr.lookup_unique_movie(
+                        client, title, allow_subtitle=allow_subtitle)
             except ClientError:
                 self.lookup_failures += 1
                 raise ClientError('Radarr konnte die automatische Filmzuordnung nicht prüfen.') from None
             self.lookup_failures = 0
-        row = self.movie_lookups[key]
-        if not row:
+        match = self.movie_lookups[key]
+        if not match:
             reason = 'Dateiname abgekürzt.' if item['year'] else 'Erscheinungsjahr fehlt.'
             raise ClientError(f'{reason} Radarr liefert keinen eindeutigen Treffer mit Jahr und TMDB-ID.')
-        if item['year'] and item['year'] != row['year']:
-            raise ClientError('Das Erscheinungsjahr im Torrent widerspricht dem Radarr-Treffer.')
+        row = match.row
+        torrent_year = item['year']
+        alternate_year = torrent_year and torrent_year != row['year']
+        if alternate_year and _id(row.get('secondaryYear')) != torrent_year:
+            raise ClientError(f"Im Torrent steht {torrent_year}. Radarr meldet {row['year']} "
+                              'und bestätigt das Torrentjahr nicht als alternatives Jahr.')
         # A sidecar can contradict an inferred ID, never supply or select one.
         if nfo_hint and any(row.get(field) and row[field] != value for field, value in nfo_hint.items()):
             raise ClientError('Die Filmkennung in der NFO widerspricht dem Radarr-Treffer.')
         candidate = dict(item, external_id=row['tmdbId'], year=row['year'])
         owner = self.find(candidate)
-        localized = self.by_localized_year.get((umlaut_key(title), row['year']), set())
+        localized = self.by_localized_year.get((umlaut_key(match.title), row['year']), set())
         if ((row.get('id') and (not owner or owner['id'] != row['id']))
-                or (owner and owner.get('year') != row['year']) or len(self.by_title.get(key, ())) > 1
+                or (owner and owner.get('year') != row['year']) or len(self.by_title.get(normalized(title), ())) > 1
                 or (localized and (not owner or localized != {owner['id']}))):
             raise ClientError('Radarr-Suche und Bibliothek bestätigen den Film nicht eindeutig.')
-        item.update(external_id=row['tmdbId'], year=row['year'], inferred_movie=title,
-                    display_title=seedvault_arr.matching_movie_title(row, title))
+        if alternate_year:
+            item['torrent_year'] = torrent_year
+        if allow_subtitle:
+            item['check_subtitles'] = True
+        if match.review:
+            item['review_movie'] = True
+        item.update(external_id=row['tmdbId'], year=row['year'], inferred_movie=title, display_title=match.title)
         item.pop('cover_key')
         return owner
 
@@ -469,12 +479,12 @@ def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_
         if catalog.library == 'sonarr':
             item.update(season=target['season'], episodes=sorted(e['number'] for e in target['episodes']))
     else:
-        lookup_title = release(item, single_video=single_video)
+        lookup = release(item, single_video=single_video)
         catalog = catalogs[item['library']]
-        if lookup_title:
+        if lookup:
             if nfo:
                 item['cover_hint'] = movie_hint(source, *nfo)
-            owner = catalog.resolve_movie_hint(item, lookup_title, item.get('cover_hint'))
+            owner = catalog.resolve_movie_hint(item, *lookup, item.get('cover_hint'))
             item.pop('cover_hint', None)
         else:
             owner = catalog.find(item)
@@ -545,6 +555,15 @@ def scan(config, store, categories, progress, cancel, *, torrent_hashes=None, so
     _finish_inventory(inventory, by_hash)
     _check_cancel(cancel)
     return dict(items=items, discs=discs, torrents=inventory, warnings=list(dict.fromkeys(warnings)))
+
+
+def open_entry_count(snapshot):
+    """Match the unfiltered open covers, including unidentified source groups."""
+    if not snapshot or not snapshot.get('scanned_at'):
+        return None
+    # The UI groups files by title, torrent and season, then merges known titles.
+    return len({item['key'] or (item['hash'], item.get('season'))
+                for item in snapshot['items'] if item['status'] != 'linked'})
 
 
 def summarize(snapshot, category=None, tag=None):

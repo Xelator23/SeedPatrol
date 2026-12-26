@@ -32,7 +32,7 @@
       <nav class="app-nav" aria-label="Hauptnavigation">
         <a href="#movies" data-page-link="movies" aria-controls="page-movies" aria-current="page"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3ZM7 3V21M17 3V21M7 12H17M3 8H7M3 16H7M17 8H21M17 16H21"/></svg><span>Radarr</span><span id="nav-movie-count" class="nav-count"></span></a>
         <a href="#sonarr" data-page-link="sonarr" aria-controls="page-sonarr"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5H20Q22 5 22 7V17Q22 19 20 19H4Q2 19 2 17V7Q2 5 4 5ZM8 22H16M9 2L12 5 15 2"/></svg><span>Sonarr</span><span id="nav-series-count" class="nav-count"></span></a>
-        <a id="nav-seedvault" href="#seedvault" data-page-link="seedvault" aria-controls="page-seedvault" hidden><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3H19Q21 3 21 5V18Q21 20 19 20H5Q3 20 3 18V5Q3 3 5 3ZM6 20V22M18 20V22M3 8H5M3 15H5M16 11.5A4 4 0 1 1 8 11.5 4 4 0 1 1 16 11.5ZM12 10V13M10.5 11.5H13.5"/></svg><span>SeedVault</span><span id="sv-busy" class="nav-count" hidden>…</span></a>
+        <a id="nav-seedvault" href="#seedvault" data-page-link="seedvault" aria-controls="page-seedvault" hidden><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3H19Q21 3 21 5V18Q21 20 19 20H5Q3 20 3 18V5Q3 3 5 3ZM6 20V22M18 20V22M3 8H5M3 15H5M16 11.5A4 4 0 1 1 8 11.5 4 4 0 1 1 16 11.5ZM12 10V13M10.5 11.5H13.5"/></svg><span>SeedVault</span><span id="nav-seedvault-count" class="nav-count" title="Offene Einträge einschließlich „Unklar“ über alle Quellen" hidden></span><span id="sv-busy" class="nav-count" hidden>…</span></a>
         <a href="#trackers" data-page-link="trackers" aria-controls="page-trackers"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3A11 11 0 0 0 5 17M8 6A7 7 0 0 0 8 14M19 3A11 11 0 0 1 19 17M16 6A7 7 0 0 1 16 14M14 10A2 2 0 1 1 10 10 2 2 0 1 1 14 10ZM8 22L12 12 16 22M10 19H14"/></svg><span>Tracker</span></a>
         <a href="#history" data-page-link="history" aria-controls="page-history"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4V10H9M3 10A9 9 0 1 1 5 18M12 7V12L16 14"/></svg><span>History</span></a>
         <a href="#settings" data-page-link="settings" aria-controls="page-settings"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4L10 2H14L15 4 17 5 19 5 21 8 20 11V13L21 16 19 19 16 19 15 20 14 22H10L9 20 8 19 5 19 3 16 4 13V11L3 8 5 5 7 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12 3.5 3.5 0 1 1 15.5 12Z"/></svg><span>Settings</span></a>
@@ -407,6 +407,24 @@
       <fieldset class="merge-sources-fieldset"><legend>Diese Tracker hinzufügen</legend><div id="tracker-merge-sources"></div></fieldset>
       <button id="tracker-merge-submit" class="button primary" type="button" disabled>Ausgewählte Adressen zusammenfassen</button>
     </section>
+  </dialog>
+  <dialog id="movie-details-dialog" class="repair-dialog movie-check" aria-labelledby="movie-details-heading movie-details-title">
+    <div class="repair-header">
+      <div>
+        <p id="movie-details-heading" class="eyebrow">RADARR · PRÜFDETAILS</p>
+        <h2 id="movie-details-title"></h2>
+        <p id="movie-details-meta"></p>
+      </div>
+      <button id="movie-details-close" class="button secondary compact" type="button" autofocus>Schließen</button>
+    </div>
+    <p id="movie-details-review" class="movie-import-review" role="status" hidden></p>
+    <ul id="movie-details-trackers" class="movie-trackers-list" aria-label="Tracker"></ul>
+    <div id="movie-details-media"></div>
+    <details id="movie-details-file" hidden>
+      <summary>Radarr-Datei <span></span></summary>
+      <code></code>
+    </details>
+    <div id="movie-details-actions"></div>
   </dialog>
   <dialog id="movie-trackers-dialog" class="movie-trackers-dialog" aria-labelledby="movie-trackers-title" aria-describedby="movie-trackers-description">
     <div class="movie-trackers-header"><div><p class="eyebrow">TRACKER-STATUS</p><h2 id="movie-trackers-title">Film</h2></div><button id="movie-trackers-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>

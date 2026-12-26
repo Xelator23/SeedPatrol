@@ -91,6 +91,12 @@ test('only an inferred movie gets a review link with the confirmed year and TMDB
   assert.equal(link.rel, 'noopener noreferrer');
   appendSeedVaultMovieMatch(el, panel, { year: 2015, external_id: 42, inferred_movie: '4 Koenige', display_title: '4 Könige' });
   assert.match(panel.children[1].text, /Automatisch zugeordnet · 4 Könige \(2015\)/);
+  appendSeedVaultMovieMatch(el, panel, { year: 2024, external_id: 1181546, inferred_movie: 'Rohbau', torrent_year: 2023 });
+  assert.match(panel.children[3].text, /2023.*alternatives Jahr.*2024/);
+  appendSeedVaultMovieMatch(el, panel, { year: 2025, external_id: 77, inferred_movie: 'Träume leben weiter',
+    display_title: 'Träume leben weiter – Die Geschichte von Emilia und Yuna', review_movie: true });
+  assert.match(panel.children[4].text, /Vorschlag prüfen · Träume leben weiter – Die Geschichte von Emilia und Yuna/);
+  assert.match(panel.children[5].text, /Jahr und Untertitel/);
 });
 
 test('transfer previews show the actual tag changes and never announce changes for partial packs', () => {

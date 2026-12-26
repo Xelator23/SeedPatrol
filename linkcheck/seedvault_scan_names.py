@@ -455,7 +455,7 @@ def _torrent_title(path, label, hints, *, series, single_video):
 
 
 def release(item, *, single_video=False):
-    """Parse the release. Return a title only when a live Radarr check is required."""
+    """Return a live Radarr query and whether both names support reviewing a subtitle."""
     path = PurePosixPath(item['relative_path'])
     label = item['torrent']
     text = f'{path} {label}'
@@ -529,7 +529,7 @@ def release(item, *, single_video=False):
             hint = sha256(identity.encode()).hexdigest()
             item.update(title=title, year=hint_year, library='radarr', cover_key='radarr:hint:' + hint)
             if scene:
-                return title
+                return title, False
             if hint_year:
                 raise ClientError('Titel und Jahr sind nur Hinweise für das Cover. Die Videodatei ist nicht sicher zugeordnet.')
             # Otherwise both full titles must agree independently of any artwork suggestion.
@@ -537,7 +537,7 @@ def release(item, *, single_video=False):
                 resolutions = {release_resolution(name, '') for name in (path.name, label)}
                 if len(resolutions - {''}) > 1:
                     raise ClientError('Widersprüchliche Auflösungen in Datei und Torrent.')
-                return title
+                return title, True
         raise ClientError('Film ohne eindeutiges Erscheinungsjahr oder TMDB-Kennung.')
     item.update(library='sonarr' if series else 'radarr', external_id=external,
                 title=title, year=year, season=season, episodes=sorted(numbers or []))

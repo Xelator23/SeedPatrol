@@ -211,6 +211,24 @@ class SeedVaultScan(unittest.TestCase):
         self.assertEqual([item['resolution'] for item in vault.summarize(result)['items']], expected)
         self.assertEqual(result['items'][0]['resolution'], '2160p')
 
+    def test_open_count_matches_covers_including_mixed_and_unidentified_releases(self):
+        snapshot = dict(scanned_at='today', items=[], discs=[dict(kind='iso')])
+        self.assertIsNone(vault.open_entry_count(None))
+        self.assertIsNone(vault.open_entry_count(dict(snapshot, scanned_at=None)))
+        self.assertEqual(vault.open_entry_count(snapshot), 0)
+        snapshot['items'] = [
+            dict(key='radarr:1', status='linked'),
+            dict(key='radarr:1', status='other'),
+            dict(key='radarr:1', status='unlisted'),
+            dict(key='radarr:2', status='linked'),
+            dict(key='sonarr:1', season=1, status='missing'),
+            dict(key='sonarr:1', season=2, status='missing'),
+            dict(key='', hash='a', season=None, status='unknown'),
+            dict(key='', hash='a', season=None, status='unknown'),
+            dict(key='', hash='b', season=None, status='unknown'),
+        ]
+        self.assertEqual(vault.open_entry_count(snapshot), 4)
+
     def test_inventory_counts_one_per_torrent_before_file_and_title_filters(self):
         self.add('Film.2020.1080p.mkv')
         self.add('Film.2020.2160p.mkv')
@@ -470,6 +488,48 @@ class SeedVaultScan(unittest.TestCase):
         self.radarr._list.return_value = [film]
         item, = self.scan()['items']
         self.assertEqual((item['status'], item['arr_id']), ('missing', film['id']))
+
+    def test_scene_alternate_year_requires_explicit_radarr_confirmation(self):
+        release = 'Rohbau.2023.GERMAN.720p.WEB.h264-demHD'
+        self.add(f'{release}/demhd-rohbau-web-720p.mkv')
+        row = dict(title='Rohbau', year=2024, tmdbId=1181546, imdbId='tt18966112')
+        for secondary in (None, 2022, '2023', 2023.0):
+            self.radarr._list.return_value = [dict(row, secondaryYear=secondary)]
+            item, = self.scan()['items']
+            self.assertFalse(item['ready'])
+            self.assertIn('2023', item['reason'])
+            self.assertIn('2024', item['reason'])
+        self.radarr._list.return_value = [dict(row, secondaryYear=2023)]
+        item, = self.scan()['items']
+        self.assertEqual((item['year'], item['torrent_year'], item['external_id']), (2024, 2023, 1181546))
+        self.assertTrue(item['ready'])
+        self.assertNotIn('review_movie', item)
+        self.radarr._list.return_value.append(dict(row, year=2023, tmdbId=777))
+        item, = self.scan()['items']
+        self.assertFalse(item['ready'])
+
+    def test_subtitle_proposals_do_not_accept_fragments_sequels_or_competing_films(self):
+        self.add('traeume_leben_weiter_1080p-demo.mkv')
+        row = dict(title='Träume leben weiter – Die Geschichte von Emilia und Yuna', year=2025, tmdbId=77)
+        for rows in ([dict(row, title='Träume leben weiter im Herzen')],
+                     [dict(row, title='Träume leben weiter – Teil zwei')],
+                     [dict(row, title='Träume leben weiter: Kapitel IV')],
+                     [dict(row, title='Träume leben weiter – Noch mehr 2')],
+                     [dict(row, title='Andere Träume leben weiter – Die Geschichte von Emilia und Yuna')],
+                     [dict(row, year=None)], [dict(row, tmdbId=None)],
+                     [row, dict(row, title='Träume leben weiter: Eine andere Geschichte', tmdbId=78)],
+                     [row, dict(row, title='Träume leben weiter', tmdbId=78)]):
+            self.radarr._list.return_value = rows
+            item, = self.scan()['items']
+            self.assertFalse(item['ready'], rows)
+            self.assertNotIn('review_movie', item)
+        self.add('Das.Biest.German.1080p.mp4')
+        self.add('Traeume.leben.weiter.German.1080p-GRP/grp-traeume.leben.weiter-1080p.mkv')
+        self.radarr._list.return_value = [row, dict(row, title='Das Biest – The Bat', tmdbId=78)]
+        suggested, short, abbreviated = self.scan()['items']
+        self.assertTrue(suggested['review_movie'])
+        self.assertFalse(short['ready'])
+        self.assertFalse(abbreviated['ready'])
 
     def test_yearless_german_spellings_must_agree_across_queries_and_library(self):
         self.add('traeume_leben_weiter_1080p-demo.mkv')

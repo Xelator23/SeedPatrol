@@ -223,6 +223,32 @@ class VaultFlow(unittest.TestCase):
         self.assertFalse(result['running'])
         return result
 
+    def test_sidebar_uses_cached_all_source_count_across_restart_and_settings_changes(self):
+        def count(library='radarr'):
+            return self.client.get('/api/state?library=' + library).get_json()['seedvault_open_count']
+
+        self.assertIsNone(count())
+        self.add('Example.2020.720p.mkv')
+        self.add('Example.2020.1080p.mkv')
+        show = self.add('Example.S01/Example.S01E01.mkv', 'Example.S01/Example.S01E02.mkv')
+        self.torrent_rows[show]['category'] = 'Rare'
+        self.add('Archive.2020.iso')
+        self.scan()
+        self.assertEqual(count(), 2)
+        self.assertEqual(len(self.get('results?category=Rare')['items']), 2)
+        self.open()
+        vault = self.app.extensions['linkcheck_seedvault']
+        with patch.object(vault, '_get', side_effect=AssertionError('unexpected inventory read')):
+            self.assertEqual(count('sonarr'), 2)
+            self.assertEqual(count(), 2)
+        self.post('settings', dict(self.settings, categories=['Archive']), 200)
+        self.assertIsNone(count())
+        self.post('scan')
+        self.wait()
+        self.assertEqual(count(), 1)
+        self.post('settings', dict(self.settings, enabled=False, categories=['Archive']), 200)
+        self.assertIsNone(count())
+
     def test_discs_only_read_artwork_once_per_title_and_keep_category_scope(self):
         iso = self.add('ex-01.iso')
         self.torrent_rows[iso]['name'] = 'Example.2020.DVD9'
@@ -1023,6 +1049,59 @@ class VaultFlow(unittest.TestCase):
         self.files[infohash].append(dict(name='Other.mkv', progress=1, priority=1, size=48))
         self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
         self.assertFalse(self.writes)
+
+    def test_torrent_year_must_remain_confirmed_by_radarr_at_preview_and_apply(self):
+        release = 'Rohbau.2023.GERMAN.720p.WEB.h264-demHD'
+        self.add(f'{release}/demhd-rohbau-web-720p.mkv')
+        film = dict(title='Rohbau', year=2024, secondaryYear=2023, tmdbId=1181546, imdbId='tt18966112')
+        self.lookup_rows = [film]
+        item, = self.scan()
+        selection = [dict(id=item['id'], profile_id=4, root=str(self.movies))]
+        film.pop('secondaryYear')
+        self.assertTrue(self.preview(selection)['entries'][0]['error'])
+        film['secondaryYear'] = 2023
+        plan = self.preview(selection)
+        entry, = plan['entries']
+        self.assertFalse(entry['error'], entry)
+        self.assertEqual((entry['year'], entry['torrent_year']), (2024, 2023))
+        film['secondaryYear'] = 2022
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
+        self.assertFalse(self.writes)
+        film['secondaryYear'] = 2023
+        item, = self.scan()
+        plan = self.preview(selection)
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'completed')
+        self.assertEqual(self.catalog['movie']['year'], 2024)
+
+    def test_subtitle_proposal_requires_explicit_review_and_keeps_same_identity(self):
+        source = 'traeume_leben_weiter_1080p-demo.mkv'
+        self.add(source)
+        title = 'Träume leben weiter – Die Geschichte von Emilia und Yuna'
+        film = dict(title='Dreams Live On', translations=[dict(title=title)], year=2025, tmdbId=77,
+                    remotePoster='https://image.tmdb.org/t/p/original/demo.jpg')
+        self.lookup_rows = [film]
+        item, = self.scan()
+        self.assertTrue(item['review_movie'])
+        self.assertEqual((item['display_title'], item['year']), (title, 2025))
+        self.assertTrue(self.covers()['titles'][item['key']]['poster'])
+        selection = [dict(id=item['id'], profile_id=4, root=str(self.movies))]
+        plan = self.preview(selection)
+        entry, = plan['entries']
+        self.assertTrue(entry['review_movie'])
+        self.assertEqual(entry['inferred_movie'], title)
+        for extra in ({}, dict(reviewed_movies=['other']), dict(reviewed_movies=[item['id']] * 2)):
+            self.post('apply', dict(token=plan['token'], **extra), 400)
+        self.assertFalse(self.writes)
+        film['translations'] = [dict(title='Träume leben weiter – Ein anderer Film')]
+        self.post('apply', dict(token=plan['token'], reviewed_movies=[item['id']]))
+        self.assertEqual(self.wait()['results'][0]['status'], 'failed')
+        self.assertFalse(self.writes)
+        film['translations'] = [dict(title=title)]
+        self.scan()
+        plan = self.preview(selection)
+        self.post('apply', dict(token=plan['token'], reviewed_movies=[item['id']]))
+        self.assertEqual(self.wait()['results'][0]['status'], 'completed')
+        self.assertTrue(Path(self.catalog['movie']['movieFile']['path']).samefile(self.torrents / source))
 
     def test_yearless_release_shows_confirmed_spelling_and_rechecks_both_queries(self):
         self.add('4.Koenige.German.AC3.1080p.WebHD.h264-EXaMPLE.mkv')

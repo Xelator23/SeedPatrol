@@ -4,6 +4,7 @@ import os
 import re
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from .clients import ClientError, RadarrClient
 from .scanner import _radarr_file, _has_movie_file
@@ -82,8 +83,34 @@ def matching_movie_title(row, title):
     return None
 
 
-def lookup_unique_movie(client, title):
-    """Require one ID and year across both spellings and all full Radarr titles."""
+def _subtitle_match(row, title):
+    """A complete, distinctive main title may suggest a movie for explicit review."""
+    words = [umlaut_key(word) for word in title.split()]
+    if len(words) < 3 or not all(words) or len(normalized(title)) < 14:
+        return None
+    for alias in localized_titles(row):
+        if not isinstance(alias, str) or len(alias) > 512 or re.search(r'[\x00-\x1f\x7f\ud800-\udfff]', alias):
+            continue
+        name = alias.strip().removesuffix(f" ({row.get('year')})")
+        parts = re.split(r'\s+[-–—]\s+|:\s+', name, maxsplit=1)
+        if len(parts) != 2 or [umlaut_key(word) for word in parts[0].split()] != words:
+            continue
+        # A part number, sequel or franchise label is not a descriptive subtitle.
+        if (len(parts[1].split()) >= 2 and len(normalized(parts[1])) >= 8
+                and not re.search(r'\d|\b(?:[ivxl]+|teil|part|kapitel|chapter|episode|folge|staffel|season)\b',
+                                  name, re.I)):
+            return name
+    return None
+
+
+class MovieMatch(NamedTuple):
+    row: dict
+    title: str
+    review: bool
+
+
+def lookup_unique_movie(client, title, *, allow_subtitle=False):
+    """Keep the evidence for one ID and year across all accepted Radarr results."""
     if not normalized(title):
         return None
     # Even an exact first result can have a competing ID under the umlaut spelling.
@@ -95,16 +122,25 @@ def lookup_unique_movie(client, title):
         if not isinstance(row.get('title'), str):
             continue
         year = row.get('year')
-        if not matching_movie_title(row, title):
+        full = matching_movie_title(row, title)
+        display = full or (allow_subtitle and _subtitle_match(row, title))
+        if not display:
             continue
         if (not identifier(row.get('tmdbId')) or not identifier(year) or not 1800 <= year <= 2099
                 or not normalized(row['title'])):
             return None
-        if match and (match['tmdbId'] != row['tmdbId'] or match['year'] != year
-                      or match.get('id') and row.get('id') and match['id'] != row['id']):
-            return None
-        if not match or row.get('id'):
-            match = row
+        if match:
+            previous = match.row
+            if (previous['tmdbId'] != row['tmdbId'] or previous['year'] != year
+                    or previous.get('id') and row.get('id') and previous['id'] != row['id']):
+                return None
+            # Keep the listed record and prefer a complete alias for that same ID.
+            if previous.get('id') or not row.get('id'):
+                row = previous
+            if not full:
+                match = match._replace(row=row)
+                continue
+        match = MovieMatch(row, display, not full)
     return match
 
 
@@ -316,10 +352,16 @@ def prepare(client, config, selected, choices, created):
     inferred = None
     if item.get('inferred_movie'):
         # Searching by ID or filtering by the inferred year would hide newly found remakes.
-        inferred = lookup_unique_movie(client, item['inferred_movie'])
+        query = item['inferred_movie']
+        review = item.get('review_movie', False)
+        match = lookup_unique_movie(client, query, allow_subtitle=item.get('check_subtitles', False))
+        inferred = match.row if match else None
         if (not inferred or inferred['tmdbId'] != item['external_id'] or inferred['year'] != item['year']
+                or item.get('torrent_year') and (not identifier(inferred.get('secondaryYear'))
+                                                 or inferred['secondaryYear'] != item['torrent_year'])
+                or match.review != review or review and match.title != item['display_title']
                 or inferred.get('id') and inferred['id'] != item['arr_id']):
-            raise ClientError('Radarr bestätigt die automatische Filmzuordnung nicht mehr eindeutig. Erneut abgleichen.')
+            raise ClientError('Radarr bestätigt die Filmzuordnung nicht mehr eindeutig. Erneut abgleichen.')
     if item['arr_id']:
         title = _existing(client, config, item, choices)
         if inferred and title['year'] != inferred['year']:

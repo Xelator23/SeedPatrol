@@ -101,7 +101,10 @@ def _validate_job(action, data):
     if action in ('scan', 'cancel'):
         return not data
     if action == 'apply':
-        return set(data) == {'token'} and _text(data['token'], 32)
+        reviewed = data.get('reviewed_movies', [])
+        return (set(data) <= {'token', 'reviewed_movies'} and _text(data.get('token'), 32)
+                and isinstance(reviewed, list) and len(reviewed) <= 5000
+                and all(_text(key, 64) for key in reviewed) and len(set(reviewed)) == len(reviewed))
     if action == 'retry':
         return (set(data) <= {'retry_id', 'allow_move', 'restore_link'} and _text(data.get('retry_id'), 32)
                 and type(data.get('allow_move', False)) is bool and type(data.get('restore_link', False)) is bool)
@@ -132,7 +135,8 @@ class SeedVault:
         connection = self.imports._preference_connection(self.scans.config)
         self.settings_key = 'seedvault:settings:' + connection
         with self.store.lock:
-            saved = self.store._get(self.settings_key, {}).get('targets', {})
+            settings = self.store._get(self.settings_key, {})
+            saved = settings.get('targets', {})
         self.targets = {}
         for library, rows in self.registry['instances'].items():
             available = [r['id'] for r in rows]
@@ -147,6 +151,8 @@ class SeedVault:
             if instance != 'default':
                 scope.append([library, instance])
         self.prefix = 'seedvault:' + sha256(json.dumps(scope).encode()).hexdigest() + ':'
+        # Dashboard polling must not read the entire inventory on every request.
+        self.open_count = inventory.open_entry_count(self._stored_snapshot(settings))
         self.revision = uuid4().hex
         self.plan = None
         self.job = dict(action='', running=False, phase='idle', current=0, total=0, detail='', error=None, results=[])
@@ -176,6 +182,8 @@ class SeedVault:
     def _save(self, key, value):
         with self.store.lock, self.store.db:
             self.store._put(self.prefix + key, value)
+        if key == 'snapshot':
+            self.open_count = inventory.open_entry_count(value)
 
     def _preset_key(self, library, identity):
         return f'{self.settings_key}:presets:{library}:{identity}'
@@ -227,10 +235,16 @@ class SeedVault:
             self.reset()
             return self.settings()
 
-    def _snapshot(self, settings):
-        snapshot = self._get('snapshot') if settings['enabled'] else None
+    def _stored_snapshot(self, settings):
+        snapshot = self._get('snapshot') if settings.get('enabled') else None
         if (not snapshot or sorted(settings['categories']) != snapshot.get('categories')
                 or tags.scope(settings) != snapshot.get('tag_scope')):
+            return None
+        return snapshot
+
+    def _snapshot(self, settings):
+        snapshot = self._stored_snapshot(settings)
+        if not snapshot:
             return dict(scanned_at=None, items=[], discs=[], warnings=[])
         inventory.restore_disc_names(snapshot)
         return snapshot
@@ -339,6 +353,10 @@ class SeedVault:
                 if (not self.plan or self.plan['expires'] <= time.monotonic()
                         or data['token'] != self.plan['public']['token'] or not self.plan['prepared']):
                     raise ClientError('Die Vorschau ist ungültig oder abgelaufen. Bitte erneut prüfen.')
+                required = {entry['id'] for entry in self.plan['public']['entries']
+                            if entry.get('review_movie') and not entry.get('error')}
+                if required != set(data.get('reviewed_movies', [])):
+                    raise ClientError('Bitte bestätige jeden vorgeschlagenen Filmtitel in der Vorschau.')
                 targets = self.plan['targets']
                 data = self.plan['prepared']
             elif action == 'retry':

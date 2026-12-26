@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.3 · Handbuch
+# SeedPatrol 1.2.4 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -255,7 +255,9 @@ Für die Cover gibt es fünf Größen, nämlich **Klein (120 px)**, **Kompakt (1
 
 ## Medienangaben auf den Filmcovern
 
-Oben auf jedem Cover stehen kompakte Tracker-Kapseln. Offene Ergebnisse ausgewählter Tracker erscheinen zuerst; bestätigte Verbindungen zu anderen aktiven Trackern folgen. Je nach Covergröße bleiben eine oder zwei Kapseln sichtbar. **+N** öffnet die vollständige Statusliste. Unter dem Cover entfällt der zusätzliche Text „Verknüpft bei …“. **Prüfdetails** zeigt die Nachweise und vollständigen Medienangaben. Das Cover selbst öffnet weiterhin den Film in Radarr. Die Dateigröße steht neben dem Erscheinungsjahr.
+Oben auf jedem Cover stehen je nach Covergröße ein oder zwei Tracker. Offene Ergebnisse ausgewählter Tracker erscheinen zuerst. **+N** öffnet die vollständige Statusliste. Ein Klick auf das Cover öffnet den Film in Radarr.
+
+Über **Prüfdetails** öffnest du ein Fenster mit dem Status und der Begründung je Tracker. Darunter stehen Qualität, Auflösung, Video und Audio. Gemeinsame Quellen werden einmal genannt. Aus dem Dateinamen abgeleitete Werte sind als ungeprüft gekennzeichnet. Die Torrentnamen und den vollständigen Pfad der **Radarr-Datei** kannst du aufklappen. Mit **Esc** kommst du zurück zur Filmkarte.
 
 Mit dem Regler **Covergröße** über der Filmliste lässt sich die Darstellung von klein bis sehr groß anpassen. Die Anzahl der Spalten passt sich automatisch an. Die Auswahl wird lokal im jeweiligen Browser gespeichert; ein neuer Scan ist dafür nicht nötig.
 
@@ -426,6 +428,8 @@ Zwei Releases desselben Films ergeben zwei Torrents und einen Film. Ein Staffelp
 
 ### Cover und Liste
 
+Die Zahl neben **SeedVault** in der Seitenleiste entspricht den offenen Einträgen der ungefilterten Coveransicht beim letzten Abgleich. Sie zählt jeden erkannten Film und jede Serie einmal, auch bei mehreren Releases oder Staffeln. **Unklar** zählt mit. Vollständig verlinkte Titel und reine Disc-Einträge bleiben außen vor. Vor dem ersten Abgleich bleibt die Anzeige leer, bei einem abgeschlossenen Abgleich ohne offene Einträge steht dort **0**.
+
 SeedVault öffnet standardmäßig die **Cover**. Unter **Liste** findest du die Ansicht nach Torrent. Beide Ansichten zeigen alle passenden Einträge ohne weiteren Klick. Beim Umschalten bleiben Filter und markierte Dateien erhalten. Der Browser merkt sich die Ansicht und die Covergröße.
 
 Unter **Alle Auflösungen** kannst du Filme, Serien, Staffeln, Episoden, Discs und Torrents nach Auflösung filtern. Die Angaben stammen aus Datei-, Ordner- und Torrentnamen. **Unbekannt** zeigt Einträge ohne eindeutige Auflösung. Der Filter ändert die Bestandszahlen oben nicht.
@@ -449,7 +453,9 @@ SeedVault nutzt für **MKV und MP4** vorrangig den Torrentnamen aus qBittorrent,
 
 **Filme ohne Erscheinungsjahr** · Bei einem einzelnen Film sucht SeedVault in Radarr nach dem vollständigen Titel aus qBittorrent, wenn der Dateiname dazu passt. Bei Schreibweisen wie „4 Koenige“ prüft SeedVault auch „4 Könige“. Über alle Suchergebnisse hinweg muss genau ein Film mit Jahr und TMDB-ID passen. Vollständige Alternativtitel und Übersetzungen zählen mit. Bei mehreren passenden Filmen bleibt der Eintrag **Unklar**. Ein Cover allein genügt für die Zuordnung nicht.
 
-**Abgekürzte Dateinamen** · Auch bei einem Namen wie `grp-rohbau-web-720p.mkv` kann SeedVault den vollständigen Torrentnamen nutzen. Dafür müssen die Release-Gruppe, die Auflösung und der Zusatz WEB zum Torrent passen. SeedVault erkennt auch Kürzel aus dem ersten Titelwort, den übrigen Anfangsbuchstaben und dem Jahr. Bei diesen Zuordnungen muss Radarr den vollständigen Titel bestätigen. Ein Jahr im Torrent muss mit dem Treffer übereinstimmen.
+**Abgekürzte Dateinamen** · Auch bei einem Namen wie `grp-rohbau-web-720p.mkv` kann SeedVault den vollständigen Torrentnamen nutzen. Dafür müssen die Release-Gruppe, die Auflösung und der Zusatz WEB zum Torrent passen. SeedVault erkennt auch Kürzel aus dem ersten Titelwort, den übrigen Anfangsbuchstaben und dem Jahr. Bei diesen Zuordnungen muss Radarr den vollständigen Titel bestätigen. Das Jahr im Torrent muss entweder mit dem Hauptjahr oder mit einem von Radarr ausdrücklich gemeldeten alternativen Jahr übereinstimmen. Bei einem alternativen Jahr siehst du beide Angaben. Für die Bibliothek gilt das Hauptjahr aus Radarr.
+
+**Fehlender Untertitel** · Stimmen Torrent- und Dateiname bei einem einzelnen Film ohne Jahresangabe überein, kann SeedVault einen längeren Katalogtitel vorschlagen. Der vollständige Haupttitel muss vor einem klar abgetrennten Untertitel stehen. Bei einem eindeutigen Vorschlag öffnest du **Zuordnung prüfen** und bestätigst den vollständigen Titel in der Übernahmevorschau per Checkbox. Bei mehreren passenden Filmen bleibt die Übernahme gesperrt.
 
 Widerspricht eine lesbare Filmkennung aus der zugehörigen NFO dem Radarr-Treffer, bleibt die Zuordnung offen. In den Dateidetails und der Übernahmevorschau siehst du die automatische Zuordnung mit Jahr und Link zu TMDB. SeedVault prüft den Treffer in der Zielinstanz bei der Vorschau und nach deiner Bestätigung erneut. Erst dann legt es bei Bedarf den Film an und erstellt den Hardlink.
 
