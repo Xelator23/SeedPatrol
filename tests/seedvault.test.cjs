@@ -6,12 +6,12 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../linkcheck/static/seedvault.js'), 'utf8');
-const { selectSeedVaultSource: select, seedVaultRequest: request, seedVaultTargetChoices, appendSeedVaultFiles, seedVaultRetryLabel,
+const { selectSeedVaultSource: select, seedVaultRequest: request, seedVaultTargetChoices, appendSeedVaultFiles, appendSeedVaultMovieMatch, seedVaultRetryLabel,
   seedVaultReady, seedVaultSettings, seedVaultCanTransfer, seedVaultSourcePrompt, seedVaultResultsPath, seedVaultChanges, seedVaultPendingHeading,
   seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,
   seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,
   seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution } =
-  vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, seedVaultTargetChoices, appendSeedVaultFiles, seedVaultRetryLabel,' +
+  vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, seedVaultTargetChoices, appendSeedVaultFiles, appendSeedVaultMovieMatch, seedVaultRetryLabel,' +
     'seedVaultReady, seedVaultSettings, seedVaultCanTransfer, seedVaultSourcePrompt, seedVaultResultsPath, seedVaultChanges, seedVaultPendingHeading,' +
     'seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,' +
     'seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,' +
@@ -75,6 +75,20 @@ test('inventory requests distinguish all, no tag, no category and encoded names'
   assert.equal(seedVaultResultsPath(null, '4K & HDR'), 'results?covers=1&tag=4K%20%26%20HDR');
   assert.equal(seedVaultResultsPath('TV/DE', null), 'results?covers=1&category=TV%2FDE');
   assert.equal(seedVaultResultsPath('A+B', 'Prüfen#2'), 'results?covers=1&category=A%2BB&tag=Pr%C3%BCfen%232');
+});
+
+test('only an inferred movie gets a review link with the confirmed year and TMDB ID', () => {
+  const el = (tag, style, text) => ({ tag, text, children: [], append(child) { this.children.push(child); } });
+  const panel = el('div');
+  const row = { year: 2024, external_id: 1033462 };
+  appendSeedVaultMovieMatch(el, panel, row);
+  assert.equal(panel.children.length, 0);
+  appendSeedVaultMovieMatch(el, panel, { ...row, inferred_movie: 'Secret Division 749' });
+  const [line] = panel.children;
+  assert.match(line.text, /Automatisch zugeordnet · Secret Division 749 \(2024\)/);
+  const [link] = line.children;
+  assert.equal(link.href, 'https://www.themoviedb.org/movie/1033462?language=de-DE');
+  assert.equal(link.rel, 'noopener noreferrer');
 });
 
 test('transfer previews show the actual tag changes and never announce changes for partial packs', () => {

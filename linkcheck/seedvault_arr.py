@@ -70,6 +70,29 @@ def catalog_rows(client, item, *, german=False):
             yield row[field], row
 
 
+def yearless_movie(client, title):
+    """Require one ID and year across all exact titles, including localized Radarr aliases."""
+    expected = normalized(title)
+    match = None
+    for row in client._list('api/v3/movie/lookup', params={'term': title}):
+        if not isinstance(row.get('title'), str):
+            continue
+        year = row.get('year')
+        # A localized title may include its own catalog year, e.g. "Title (2024)".
+        if not any(isinstance(name, str) and normalized(name.strip().removesuffix(f' ({year})')) == expected
+                   for name in localized_titles(row)):
+            continue
+        if (not identifier(row.get('tmdbId')) or not identifier(year) or not 1800 <= year <= 2099
+                or not normalized(row['title'])):
+            return None
+        if match and (match['tmdbId'] != row['tmdbId'] or match['year'] != year
+                      or match.get('id') and row.get('id') and match['id'] != row['id']):
+            return None
+        if not match or row.get('id'):
+            match = row
+    return match
+
+
 def exact_matches(rows, item):
     """Prefer a supplied ID or the exact title in the original query."""
     external = item.get('external_id')
@@ -181,14 +204,14 @@ def _existing(client, config, item, choices):
                 seasons=row.get('seasonFolder', True) is not False)
 
 
-def _new(client, item, selection, choices):
+def _new(client, item, selection, choices, inferred=None):
     library = item['library']
     root, profile_id = selection.get('root'), selection.get('profile_id')
     series_type = selection.get('series_type') if library == 'sonarr' else ''
     if (not identifier(profile_id) or not _profile(choices, profile_id) or root not in choices['roots']
             or library == 'sonarr' and series_type not in SERIES_TYPES):
         raise ClientError('Gültiges Profil, freigegebenen Bibliotheksordner und ggf. Serientyp auswählen.')
-    row = _lookup(client, item)
+    row = inferred or _lookup(client, item)
     field = _EXTERNAL[library]
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', ' ', row['title']).strip(' .')
     if not name or not identifier(row.get('year')):
@@ -275,12 +298,21 @@ def prepare(client, config, selected, choices, created):
     """Return a reproducible plan. A prior entry may have created this series in the same batch."""
     item, selection = selected[0]
     metadata = None
+    inferred = None
+    if item.get('inferred_movie'):
+        # Searching by ID or filtering by the inferred year would hide newly found remakes.
+        inferred = yearless_movie(client, item['inferred_movie'])
+        if (not inferred or inferred['tmdbId'] != item['external_id'] or inferred['year'] != item['year']
+                or inferred.get('id') and inferred['id'] != item['arr_id']):
+            raise ClientError('Radarr bestätigt die automatische Filmzuordnung nicht mehr eindeutig. Erneut abgleichen.')
     if item['arr_id']:
         title = _existing(client, config, item, choices)
+        if inferred and title['year'] != inferred['year']:
+            raise ClientError('Das Filmjahr in Radarr hat sich geändert. Erneut abgleichen.')
     elif item['key'] in created:
         title = created[item['key']]
     else:
-        title, metadata = _new(client, item, selection, choices)
+        title, metadata = _new(client, item, selection, choices, inferred)
     videos = [dict(row, target=_target(title, row)) for row, _ in selected]
     if title['arr_id']:
         _assignment(client, title, videos, find_folders=True)

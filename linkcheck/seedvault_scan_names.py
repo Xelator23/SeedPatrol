@@ -398,6 +398,7 @@ def _torrent_title(path, label, hints, *, series, single_video):
 
 
 def release(item, *, single_video=False):
+    """Parse the release. Return a title only when Radarr must supply the missing year."""
     path = PurePosixPath(item['relative_path'])
     label = item['torrent']
     text = f'{path} {label}'
@@ -432,6 +433,7 @@ def release(item, *, single_video=False):
         # A collection or a renamed torrent cannot lend its title to short filenames.
         root_matches = len(path.parts) == 2 and path.parent.name.casefold() == label.casefold()
         single_release = label if single_video and (len(path.parts) == 1 or root_matches) else None
+        original_title = hints[path.name][0]
         hints[path.name] = _movie_title(path.name, hints, single_release)
         if not single_video and not normalized(hints[path.name][0]):
             raise ClientError('Der Filmtitel ist für diese Datei im Torrent nicht eindeutig.')
@@ -456,8 +458,7 @@ def release(item, *, single_video=False):
         raise ClientError('Möglicher Teil eines auf mehrere Dateien verteilten Films.')
     year = next(iter(years), year)
     if not series and not year and not external:
-        # A readable, yearless movie release can have artwork, but must never
-        # acquire a library key or be treated as eligible for transfer.
+        # Keep the display-only hint unless a separate catalog lookup succeeds.
         hint_title, hint_year = _movie_cover_hint(path.name, hints, single_release)
         if not preferred:
             title = hint_title or title
@@ -468,6 +469,12 @@ def release(item, *, single_video=False):
             item.update(title=title, year=hint_year, library='radarr', cover_key='radarr:hint:' + hint)
             if hint_year:
                 raise ClientError('Titel und Jahr sind nur Hinweise für das Cover. Die Videodatei ist nicht sicher zugeordnet.')
+            # Never elevate an artwork suggestion or an expanded scene abbreviation.
+            if single_release and preferred and normalized(original_title) == normalized(title):
+                resolutions = {release_resolution(name, '') for name in (path.name, label)}
+                if len(resolutions - {''}) > 1:
+                    raise ClientError('Widersprüchliche Auflösungen in Datei und Torrent.')
+                return title
         raise ClientError('Film ohne eindeutiges Erscheinungsjahr oder TMDB-Kennung.')
     item.update(library='sonarr' if series else 'radarr', external_id=external,
                 title=title, year=year, season=season, episodes=sorted(numbers or []))

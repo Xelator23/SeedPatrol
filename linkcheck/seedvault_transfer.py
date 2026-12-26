@@ -114,6 +114,8 @@ def _plan(imports, settings, qbit, client, rows, created, cancel):
     if category and category not in available:
         raise ClientError('Die Quellkategorie ist nicht mehr verfügbar.')
     torrent = _torrent(qbit, item['hash'], {category})
+    if item.get('inferred_movie') and torrent.get('name') != item['torrent']:
+        raise ClientError('Der Torrentname hat sich geändert. Erneut abgleichen.')
     if not tags.matches(settings, torrent):
         raise ClientError('Der Torrent passt nicht mehr zur Quellauswahl. Erneut abgleichen.')
     choices = arr.options(client, config, library)
@@ -124,6 +126,8 @@ def _plan(imports, settings, qbit, client, rows, created, cancel):
     plan = links.plan_links(config, videos, files, save, cancel)
     _guard(imports, item['hash'], videos, plan)
     complete = _whole(torrent, files, videos)
+    if item.get('inferred_movie') and not complete:
+        raise ClientError('Der Torrent enthält keinen eindeutigen Einzelfilm mehr. Erneut abgleichen.')
     tag_plan = tags.plan(settings, library, torrent, complete)
     if tag_plan and (tag_plan['add'] or tag_plan['remove']):
         if not set(tag_plan['add'] + tag_plan['remove']).issubset(qbit.tags()):
@@ -170,6 +174,8 @@ def preview(imports, settings, qbit, rows, issue, cancel):
                      destination=plan['destination'], complete=plan['complete'], keep_category=plan['keep_category'],
                      add_tags=tag_plan.get('add', []), remove_tags=tag_plan.get('remove', []),
                      files=list(naming.preview_files(plan)))
+        if item.get('inferred_movie'):
+            entry['inferred_movie'] = item['inferred_movie']
         return entry, (rows, plan)
     except Exception as error:
         _check_cancel(cancel)

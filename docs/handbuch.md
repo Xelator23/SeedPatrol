@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.1 · Handbuch
+# SeedPatrol 1.2.2 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -446,6 +446,10 @@ Beispiel aus der [Galerie](screenshots/resolution.png) – „Dämmerung“ lieg
 - **Zuordnung prüfen** öffnet die Auswahl bei mehreren passenden Treffern. Du kannst die Zuordnung auch wieder aufheben. Die Übernahmevorschau prüft die gewählte Kennung erneut. Ein Cover allein ändert weder den Bibliotheksstatus noch Dateien oder Kategorien. Ohne Cover bleiben die Titel und Torrent-Angaben verfügbar.
 
 SeedVault nutzt für **MKV und MP4** vorrangig den Torrentnamen aus qBittorrent, auch über Qui. Bei Serien prüft es Staffel und Folge anhand der Dateipfade. Beispielsweise wird `grp.nord.licht.s02e01.mp4` im Staffelpack `Nord.Licht.Am.Hafen.S02.1080p-GRP` als **Nord Licht Am Hafen · S02E01** erkannt. Stimmen die Angaben zum Torrent nicht überein, bleibt ein eindeutiger Dateititel erhalten. Widersprüche bei Staffel, Folge oder Erscheinungsjahr verhindern die Übernahme.
+
+**Filme ohne Erscheinungsjahr** · Enthält ein Torrent einen einzelnen Film und stimmen die Titel in Torrent- und Dateinamen überein, sucht SeedVault beim Abgleich in Radarr nach diesem Titel. Passt genau ein Film mit Jahr und TMDB-ID, übernimmt SeedVault die Zuordnung automatisch. Auch vollständige Alternativtitel und Übersetzungen zählen. Bei mehreren passenden Filmen bleibt der Eintrag **Unklar**. Ein Cover allein genügt für die Zuordnung nicht.
+
+Widerspricht eine lesbare Filmkennung aus der zugehörigen NFO dem Radarr-Treffer, bleibt die Zuordnung offen. In den Dateidetails und der Übernahmevorschau siehst du die automatische Zuordnung mit Jahr und Link zu TMDB. SeedVault prüft den Treffer in der Zielinstanz bei der Vorschau und nach deiner Bestätigung erneut. Erst dann legt es bei Bedarf den Film an und erstellt den Hardlink.
 
 Bei manchen Releases kürzt die Gruppe auch ihren eigenen Namen ab. So kann SeedVault `mox-hanselgretel1987-1080p.mkv` dem Torrent `Haensel.und.Gretel.1987.German.1080p-MOCKX` zuordnen. Das angehängte Jahr bestätigt hier die Jahresangabe im Torrent. Bei Staffelpacks kann ein einzelner Name vor „und“ genügen, wenn auch das Gruppenkürzel passt. Ein erneuter Abgleich aktualisiert die Zuordnung und lässt die Dateien unverändert.
 

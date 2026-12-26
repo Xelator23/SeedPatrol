@@ -70,6 +70,8 @@ def _validate_sources(original, fresh, items):
         if (not old or not new or not old.get('source_signature')
                 or any(old.get(key) != new.get(key) for key in keys)):
             raise ClientError('Eine ausgewählte Torrent-Datei hat sich geändert. Erneut abgleichen.')
+        if old.get('inferred_movie') and (old['external_id'], old['year']) != (new['external_id'], new['year']):
+            raise ClientError('Die Zielinstanz bestätigt die automatische Filmzuordnung nicht. Erneut abgleichen.')
 
 
 def _options(config):

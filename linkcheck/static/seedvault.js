@@ -58,6 +58,17 @@ function seedVaultResultsPath(category, tag) {
   return path;
 }
 
+function appendSeedVaultMovieMatch(el, container, item) {
+  if (!item.inferred_movie || !Number.isInteger(item.external_id) || item.external_id <= 0) return;
+  const line = el('p', 'small sv-destination', 'Automatisch zugeordnet · ' + item.inferred_movie + ' (' + item.year + ') · ');
+  const link = el('a', '', 'TMDB ' + item.external_id + ' ↗');
+  link.href = 'https://www.themoviedb.org/movie/' + item.external_id + '?language=de-DE';
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  line.append(link);
+  container.append(line);
+}
+
 function seedVaultChanges(entry) {
   const category = entry.category || 'Ohne Kategorie';
   const keep = entry.keep_category || entry.complete === false;
@@ -822,7 +833,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     return item.library === 'radarr' ? 'movie' : item.library === 'sonarr' ? (item.pack ? 'pack' : 'episode') : 'unknown';
   }
   function displayName(item) {
-    return metadata[item.key || item.cover_key]?.title || item.display_title ||
+    return item.inferred_movie || metadata[item.key || item.cover_key]?.title || item.display_title ||
       (item.path ? seedVaultDiscName(item) : item.title || item.torrent);
   }
   function appendTags(container, item) {
@@ -1094,6 +1105,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const heading = el('strong', '', name);
     heading.append(' · ', el('span', 'sv-swarm', seedVaultSeederText(item, true)));
     copy.append(heading, el('p', 'small muted', item.source));
+    appendSeedVaultMovieMatch(el, copy, item);
     if (item.target) copy.append(el('p', 'small muted', libraryName(item.library) + ' · ' + item.target));
     if (item.reason) copy.append(el('p', 'small', item.reason));
     if (seedVaultNeedsAlternate(item) && eligible(item)) copy.append(el('p', 'small sv-warning', 'Nur für eine andere Instanz auswählbar.'));
@@ -1615,6 +1627,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       panel.append(el('h3', '', entry.title));
       if (entry.error) panel.append(el('p', 'notice', entry.error));
       else {
+        appendSeedVaultMovieMatch(el, panel, entry);
         const meta = [entry.profile_name || (entry.profile_id && 'Profil ' + entry.profile_id), entry.library === 'sonarr' && seriesTypes[entry.series_type], entry.root].filter(Boolean);
         if (meta.length) panel.append(el('p', 'small muted', meta.join(' · ')));
         if (entry.folder) panel.append(el('p', 'small', entry.folder));

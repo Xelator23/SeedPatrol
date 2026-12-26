@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
 
-from . import seedvault_tags
+from . import seedvault_arr, seedvault_tags
 from .clients import ClientError, RadarrClient, create_torrent_client
 from .repair_plan import _sample, _STABLE_STATES, _VIDEO
 from .scanner import (
@@ -256,6 +256,9 @@ class _Catalog:
     """Full title inventory, including empty entries. Only stat plausible link targets."""
 
     def __init__(self, config, library, link_sizes, links):
+        self.config = config
+        self.yearless = {}
+        self.lookup_failures = 0
         self.library = library
         self.db = 'tmdbId' if library == 'radarr' else 'tvdbId'
         self.data_root = Path(config.data_root)
@@ -339,6 +342,34 @@ class _Catalog:
             return
         self.available = True
 
+    def resolve_yearless(self, item, title, nfo_hint):
+        """Only reuse live Radarr results within this scan, never the poster cache."""
+        key = normalized(title)
+        if not self.available or (self.lookup_failures >= 3 and key not in self.yearless):
+            raise ClientError('Radarr ist für die Zuordnung ohne Erscheinungsjahr nicht verfügbar.')
+        if key not in self.yearless:
+            try:
+                with closing(RadarrClient(self.config)) as client:
+                    self.yearless[key] = seedvault_arr.yearless_movie(client, title)
+            except ClientError:
+                self.lookup_failures += 1
+                raise ClientError('Radarr konnte den Film ohne Erscheinungsjahr nicht prüfen.') from None
+            self.lookup_failures = 0
+        row = self.yearless[key]
+        if not row:
+            raise ClientError('Erscheinungsjahr fehlt. Radarr liefert keinen eindeutigen Treffer mit Jahr und TMDB-ID.')
+        # A sidecar can contradict an inferred ID, never supply or select one.
+        if nfo_hint and any(row.get(field) and row[field] != value for field, value in nfo_hint.items()):
+            raise ClientError('Die Filmkennung in der NFO widerspricht dem Radarr-Treffer.')
+        candidate = dict(item, external_id=row['tmdbId'], year=row['year'])
+        owner = self.find(candidate)
+        if ((row.get('id') and (not owner or owner['id'] != row['id']))
+                or (owner and owner.get('year') != row['year']) or len(self.by_title.get(key, ())) > 1):
+            raise ClientError('Radarr-Suche und Bibliothek bestätigen den Film nicht eindeutig.')
+        item.update(external_id=row['tmdbId'], year=row['year'], inferred_movie=title)
+        item.pop('cover_key')
+        return owner
+
     def find(self, item):
         if not self.available:
             raise ClientError(f"{_SERVICES[self.library]} ist nicht vollständig verfügbar.")
@@ -420,7 +451,7 @@ def _compare(item, catalog, row, source, store, cancel, on_bytes):
             item.update(status='other', reason='Die Dateien sind gleich groß, der Inhalt weicht ab.')
 
 
-def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_video):
+def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_video, nfo):
     linked = links.get(source.identity, [])
     if len(linked) > 1:
         raise ClientError('Mehrere Bibliotheksdateien verweisen auf diese Torrent-Datei.')
@@ -432,9 +463,15 @@ def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_
         if catalog.library == 'sonarr':
             item.update(season=target['season'], episodes=sorted(e['number'] for e in target['episodes']))
     else:
-        release(item, single_video=single_video)
+        yearless_title = release(item, single_video=single_video)
         catalog = catalogs[item['library']]
-        owner = catalog.find(item)
+        if yearless_title:
+            if nfo:
+                item['cover_hint'] = movie_hint(source, *nfo)
+            owner = catalog.resolve_yearless(item, yearless_title, item.get('cover_hint'))
+            item.pop('cover_hint', None)
+        else:
+            owner = catalog.find(item)
     if owner is None:
         token = f"id:{item['external_id']}" if item['external_id'] else f"{normalized(item['title'])}:{item['year']}"
         item.update(key=f"{catalog.library}:new:{sha256(token.encode()).hexdigest()}",
@@ -485,16 +522,16 @@ def scan(config, store, categories, progress, cancel, *, torrent_hashes=None, so
         source = files.get(item['id'])
         if not source:
             continue
+        nfo = single_videos.get(item['hash'])
         try:
             if _inspect(source.path, source.data_root, source.allowed_roots).signature != source.signature:
                 raise _FileError('Die Torrent-Datei hat sich während des Abgleichs geändert.')
             _classify(item, source, catalogs, links, store, cancel, lambda done, total:
                       emit('sha', n, len(items), f'SHA-256 wird geprüft ({done * 100 // total} %).'),
-                      single_video=item['hash'] in single_videos)
+                      single_video=item['hash'] in single_videos, nfo=nfo)
         except (ClientError, _FileError) as exc:
             item.update(status='unknown', ready=False, reason=str(exc))
-        nfo = single_videos.get(item['hash'])
-        if (nfo and item['library'] == 'radarr' and not item['external_id']
+        if (nfo and 'cover_hint' not in item and item['library'] == 'radarr' and not item['external_id']
                 and (item['status'] == 'unlisted' or item.get('cover_key'))):
             if hint := movie_hint(source, *nfo):
                 item['cover_hint'] = hint

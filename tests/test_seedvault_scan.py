@@ -30,8 +30,9 @@ class SeedVaultScan(unittest.TestCase):
         self.client.categories.return_value = ['A', 'B', 'C']
         self.client.torrents.return_value = self.rows
         self.client.files.side_effect = self.files.__getitem__
-        self.radarr = Mock(spec=['movies', 'close'])
+        self.radarr = Mock(spec=['movies', '_list', 'close'])
         self.radarr.movies.return_value = self.catalog
+        self.radarr._list.return_value = []
         self.sonarr = Mock(spec=['_list', '_episodes', 'close'])
         self.sonarr._list.return_value = self.series
         for client, fake in [('create_torrent_client', self.client), ('RadarrClient', self.radarr),
@@ -357,6 +358,64 @@ class SeedVaultScan(unittest.TestCase):
         self.assertEqual(rows[5]['year'], 2019)
         self.assertNotEqual(rows[2]['key'], rows[0]['key'])
         self.assertFalse(rows[3]['ready'])
+
+    def test_yearless_movie_uses_existing_radarr_record_once_per_title_and_scan(self):
+        film = self.movie('Bureau 749', year=2024)
+        self.radarr._list.return_value = [dict(film, alternateTitles=[{'title': 'Secret Division 749 (2024)'}])]
+        self.add('Secret.Division.749.German.1080p.mkv')
+        self.add('Secret.Division.749.German.720p.MP4')
+        rows = self.scan()['items']
+        self.radarr._list.assert_called_once_with('api/v3/movie/lookup', params={'term': 'Secret Division 749'})
+        self.assertEqual(len(rows), 2)
+        for item in rows:
+            self.assertEqual((item['status'], item['ready'], item['arr_id']), ('missing', True, film['id']))
+            self.assertEqual((item['key'], item['year'], item['external_id']), ('radarr:1', 2024, film['tmdbId']))
+            self.assertNotIn('cover_key', item)
+        self.radarr._list.return_value.append(dict(title='Secret Division 749', year=1990, tmdbId=99))
+        for item in self.scan()['items']:
+            self.assertEqual((item['status'], item['ready'], item['key']), ('unknown', False, ''))
+            self.assertIn('cover_key', item)
+
+    def test_yearless_movie_needs_one_exact_id_and_year_even_without_a_poster(self):
+        self.add('Secret.Division.749.German.1080p.mkv')
+        hit = dict(title='Secret Division 749', year=2024, tmdbId=1033462)
+        for results in ([], [dict(hit, title='Secret Division 749 II')], [dict(hit, year=None)],
+                        [dict(hit, year=749)], [dict(hit, tmdbId=True)], [dict(hit, id=77)],
+                        [hit, dict(hit, tmdbId=41)], [hit, dict(hit, year=2023)], [hit, dict(hit, year=None)]):
+            with self.subTest(results=results):
+                self.radarr._list.return_value = results
+                item, = self.scan()['items']
+                self.assertEqual((item['status'], item['ready'], item['external_id']), ('unknown', False, None))
+                self.assertIn('cover_key', item)
+        self.radarr._list.side_effect = ClientError('private exception')
+        item, = self.scan()['items']
+        self.assertFalse(item['ready'])
+        self.assertNotIn('private', item['reason'])
+
+    def test_yearless_movie_lookup_skips_packs_discs_and_conflicting_names(self):
+        name = 'Secret.Division.749.German.1080p-GRP'
+        self.add(name + '.mkv', name + '.mp4')
+        self.add(name + '.mkv', 'other.iso')
+        self.add(name + '.mkv', label='Another.Movie.German.1080p-GRP')
+        self.add('grp-xzq-1080p.mp4', label=name)
+        self.add(name.replace('1080p', '720p') + '.mkv', label=name)
+        self.add(name + '.mkv', label=name.replace('1080p', '4K'))
+        for item in self.scan()['items']:
+            self.assertFalse(item['ready'])
+        self.radarr._list.assert_not_called()
+
+    def test_yearless_movie_cannot_use_a_conflicting_nfo_or_break_a_tie_with_it(self):
+        video = 'Secret.Division.749.German.1080p.mkv'
+        self.add(video, 'info.nfo', content=b'https://www.themoviedb.org/movie/1234')
+        hit = dict(title='Secret Division 749', year=2024, tmdbId=1033462)
+        self.radarr._list.return_value = [hit]
+        item, = self.scan()['items']
+        self.assertIn('NFO', item['reason'])
+        self.assertFalse(item['ready'])
+        self.radarr._list.return_value.append(dict(hit, tmdbId=1234, year=1990))
+        item, = self.scan()['items']
+        self.assertIsNone(item['external_id'])
+        self.assertFalse(item['ready'])
 
     def test_movie_release_group_prefix_is_not_part_of_the_radarr_title(self):
         release = 'Black.November.2012.German.DL.1080p.WEB.H264-DEMoCASE'

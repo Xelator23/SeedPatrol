@@ -959,6 +959,71 @@ class VaultFlow(unittest.TestCase):
         item, = self.scan()
         self.assertEqual(self.covers()['titles'][item['key']]['external_id'], 2020)
 
+    def test_yearless_movie_uses_unique_translation_and_waits_for_confirmation(self):
+        release = 'Secret.Division.749.German.DL.EAC3.1080p.WEB.H264-DEMOGRP'
+        video = f'{release}/{release}.mkv'
+        infohash = self.add(video)
+        self.lookup_rows = [dict(id=0, title='Bureau 749', year=2024, tmdbId=1033462,
+                                 remotePoster='https://image.tmdb.org/t/p/original/demo.jpg',
+                                 translations=[dict(title='Secret Division 749')]),
+                            dict(id=0, title='Secret Division 749 II', year=2025, tmdbId=42)]
+        item, = self.scan()
+        self.assertEqual((item['inferred_movie'], item['year'], item['external_id']),
+                         ('Secret Division 749', 2024, 1033462))
+        self.assertEqual((item['status'], item['ready']), ('unlisted', True))
+        cover = self.covers()['titles'][item['key']]
+        self.assertEqual((cover['status'], cover['year'], cover['external_id']), ('matched', 2024, 1033462))
+        self.assertTrue(cover['poster'])
+        self.assertEqual(self.lookups[-1], ('GET', 'movie', {'term': 'tmdb:1033462'}))
+        plan = self.preview([dict(id=item['id'], profile_id=4, root=str(self.movies))])
+        entry, = plan['entries']
+        self.assertFalse(entry['error'], plan)
+        self.assertEqual((entry['inferred_movie'], entry['year'], entry['external_id']),
+                         ('Secret Division 749', 2024, 1033462))
+        self.assertEqual(entry['title'], 'Bureau 749')
+        self.assertFalse(self.writes)
+        self.assertFalse(list(self.movies.iterdir()))
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        result, = self.confirm(plan)['results']
+        self.assertEqual(result['status'], 'completed', result)
+        movie = self.catalog['movie']
+        self.assertEqual((movie['tmdbId'], movie['year']), (1033462, 2024))
+        self.assertTrue(Path(movie['movieFile']['path']).samefile(self.torrents / video))
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+
+    def test_yearless_movie_rechecks_original_title_for_remakes_and_changed_ids(self):
+        infohash = self.add('Secret.Division.749.German.1080p.WEB-GRP.mp4')
+        film = dict(id=0, title='Secret Division 749', year=2024, tmdbId=1033462)
+        self.lookup_rows = [film]
+        item, = self.scan()
+        selection = [dict(id=item['id'], profile_id=4, root=str(self.movies))]
+        self.lookup_rows.append(dict(film, year=1990, tmdbId=42))
+        self.assertTrue(self.preview(selection)['entries'][0]['error'])
+        self.lookup_rows.pop()
+        plan = self.preview(selection)
+        self.assertFalse(plan['entries'][0]['error'], plan)
+        self.lookup_rows = [dict(film, tmdbId=123)]
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
+        self.assertGreaterEqual(self.lookups.count(('GET', 'movie', {'term': 'Secret Division 749'})), 4)
+        self.assertFalse(self.writes)
+        self.assertFalse(list(self.movies.iterdir()))
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+
+    def test_yearless_movie_requires_the_same_torrent_name_and_single_video_at_transfer(self):
+        name = 'Secret.Division.749.German.1080p.WEB-GRP.mp4'
+        infohash = self.add(name)
+        self.lookup_rows = [dict(id=0, title='Secret Division 749', year=2024, tmdbId=1033462)]
+        item, = self.scan()
+        selection = [dict(id=item['id'], profile_id=4, root=str(self.movies))]
+        self.torrent_rows[infohash]['name'] = 'Another.Movie.German.1080p'
+        self.assertIn('Torrentname', self.preview(selection)['entries'][0]['error'])
+        self.torrent_rows[infohash]['name'] = name
+        plan = self.preview(selection)
+        self.assertFalse(plan['entries'][0]['error'], plan)
+        self.files[infohash].append(dict(name='Other.mkv', progress=1, priority=1, size=48))
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
+        self.assertFalse(self.writes)
+
     def test_yearless_release_can_have_a_cover_but_stays_unavailable_for_transfer(self):
         self.add('4.Koenige.German.AC3.1080p.WebHD.h264-EXaMPLE.mkv')
         self.lookup_rows = [dict(tmdbId=42, title='4 Könige', year=2015,
