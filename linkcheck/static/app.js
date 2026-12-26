@@ -67,6 +67,8 @@
     selectionChanged: () => { renderSeries(); renderQuiSearch(); }
   });
   const seedVault = createSeedVault({ $, el, api, errorText, state, settingsView, formatBytes, formatDate, libraryName, returnFocus, refresh, coverSizes, validCoverSize });
+  const instanceTags = createInstanceTagEditors({ $, el, api, errorText, markSettingsChanged, updateSettingsControls });
+  const libraryTags = createLibraryTagDialog({ $, el, api, state, currentLibrary, libraryName, errorText, returnFocus, refresh });
   function renderSeries() {
     if (state.page === 'sonarr') seriesView.render(state.data, selectedTrackers(), missingMode());
   }
@@ -1657,12 +1659,18 @@
       const options = await api('/api/torrent-import/options');
       if (requestId !== view.requestId || quiSearchView.data?.job_id !== jobId || !quiSearchView.reviewing || !$('qui-search-dialog').open) return;
       if (!options?.import_preferences?.connection_id || !Array.isArray(options.categories) || !Array.isArray(options.tags)) throw new Error('Importoptionen sind unvollständig.');
+      const choices = libraryImportTags(options, job.library);
       view.options = options;
       const category = $('qui-search-auto-category'); category.replaceChildren(new Option('Kategorie auswählen', ''));
       options.categories.filter(row => typeof row?.name === 'string' && row.name).forEach(row => category.append(new Option(row.name, row.name)));
       const saved = options.import_preferences.category; if (typeof saved === 'string' && options.categories.some(row => row?.name === saved)) category.value = saved;
       const tags = $('qui-search-auto-tags'); tags.replaceChildren();
-      [...new Set(options.tags.filter(tag => typeof tag === 'string' && tag))].forEach(tag => tags.append(new Option(tag, tag)));
+      for (const tag of choices.tags) {
+        const option = new Option(tag.name, tag.name, tag.selected, tag.selected);
+        option.disabled = tag.locked;
+        tags.append(option);
+      }
+      $('qui-search-auto-tags-hint').textContent = [choices.hint, 'Mehrere Tags mit Strg oder Cmd auswählen.'].filter(Boolean).join(' · ');
     } catch (error) { if (requestId === view.requestId) view.error = `Importoptionen konnten nicht geladen werden: ${errorText(error)}`; }
     finally { if (requestId === view.requestId) { view.loading = false; renderSearchAutoImport(quiSearchView.data); } }
   }
@@ -1671,7 +1679,8 @@
     if (!quiSearchView.reviewing || !searchAutoAllowed(job) || view.pending || view.uncertain || !view.options || view.jobId !== job.job_id || !$('qui-search-dialog').open) return;
     const category = $('qui-search-auto-category').value;
     if (!category || !view.options.categories.some(row => row.name === category)) return;
-    const tags = [...$('qui-search-auto-tags').selectedOptions].map(option => option.value);
+    const tags = [...$('qui-search-auto-tags').options]
+      .filter(option => option.disabled ? option.defaultSelected : option.selected).map(option => option.value);
     const jobId = job.job_id, requestId = ++view.requestId;
     view.pending = true; view.error = ''; renderSearchAutoImport(job);
     try {
@@ -1792,6 +1801,7 @@
     importView.preferenceNote = ''; importView.pathNote = ''; invalidateImportPath(); importView.pathManual = false;
     $('torrent-import-form').reset(); $('torrent-import-file').value = ''; $('torrent-import-save-path').value = '';
     $('torrent-import-category').replaceChildren(new Option('Keine', '')); $('torrent-import-tags').replaceChildren();
+    $('torrent-import-tag-rule').hidden = true;
     renderTorrentImport(); $('torrent-import-dialog').showModal(); loadTorrentImportOptions();
   }
   async function loadTorrentImportOptions() {
@@ -1802,11 +1812,11 @@
       if (requestId !== importView.requestId) return;
       const options = await api('/api/torrent-import/options');
       if (requestId !== importView.requestId) return;
+      const choices = libraryImportTags(options, importView.context.library);
       importView.options = {
         torrent_backend: options.torrent_backend, qui_instance_id: options.qui_instance_id,
         connection_id: options.import_preferences?.connection_id, torrent_root: options.torrent_root,
-        categories: Array.isArray(options.categories) ? options.categories.filter(item => item && typeof item.name === 'string' && item.name) : [],
-        tags: Array.isArray(options.tags) ? [...new Set(options.tags.filter(tag => typeof tag === 'string' && tag))] : []
+        categories: Array.isArray(options.categories) ? options.categories.filter(item => item && typeof item.name === 'string' && item.name) : []
       };
       const select = $('torrent-import-category'); select.replaceChildren(new Option('Keine', ''));
       importView.options.categories.forEach(category => select.append(new Option(category.name, category.name)));
@@ -1815,11 +1825,17 @@
       importView.preferenceNote = saved && !select.value ? `Die gespeicherte Kategorie „${saved}“ ist nicht mehr verfügbar. Wähle eine andere Kategorie.` : saved ? 'Gespeicherte Kategorie übernommen.' : 'Deine Auswahl wird für diese Torrent-Verbindung gespeichert.';
       resolveImportPath();
       const tags = $('torrent-import-tags'); tags.replaceChildren();
-      importView.options.tags.forEach(tag => {
-        const label = el('label', 'torrent-import-tag'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = tag;
-        label.append(checkbox, el('span', '', tag)); tags.append(label);
+      $('torrent-import-tag-rule').textContent = choices.hint;
+      $('torrent-import-tag-rule').hidden = !choices.hint;
+      choices.tags.forEach(tag => {
+        const label = el('label', 'torrent-import-tag'), checkbox = el('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = tag.name;
+        checkbox.checked = tag.selected;
+        if (tag.locked) checkbox.dataset.locked = 'true';
+        label.append(checkbox, el('span', '', tag.name)); tags.append(label);
       });
-      if (!importView.options.tags.length) tags.append(el('p', 'small muted', 'Keine Tags in qBittorrent vorhanden.'));
+      if (!choices.tags.length) tags.append(el('p', 'small muted', 'Keine Tags in qBittorrent vorhanden.'));
       $('torrent-import-save-path').placeholder = typeof options.torrent_root === 'string' && options.torrent_root ? `${options.torrent_root.replace(/\/$/, '')}/…` : '/data/torrents/…';
     } catch (error) {
       if (requestId === importView.requestId) { importView.options = null; importView.error = `Kategorien und Tags konnten nicht geladen werden: ${errorText(error)}`; }
@@ -1942,7 +1958,7 @@
     $('torrent-import-connection').hidden = !targetLabel || !!plan || !!result;
     $('torrent-import-form').hidden = !importView.context || !!plan || !!result || running || !!importView.pending;
     const formBlocked = !available || importView.loading;
-    $('torrent-import-form').querySelectorAll('input,select').forEach(input => { input.disabled = formBlocked; });
+    $('torrent-import-form').querySelectorAll('input,select').forEach(input => { input.disabled = formBlocked || input.dataset.locked === 'true'; });
     $('torrent-import-plan-start').disabled = formBlocked || !importView.options || importView.pathLoading;
     $('torrent-import-options-retry').hidden = importView.loading || !!importView.options;
     $('torrent-import-options-retry').disabled = !available;
@@ -2051,6 +2067,7 @@
     return requestTorrentImport('import_apply', { plan_id: plan.id }, plan.movie_id);
   }
   function phaseLabel(phase) {
+    if (phase === 'tags') return 'qBittorrent-Tags abgleichen';
     if (phase === 'release_sources') return 'Torrent-Dateien prüfen';
     if (phase === 'release_preview') return 'Releases vergleichen';
     if (phase === 'release_apply') return 'Release ersetzen';
@@ -2128,6 +2145,7 @@
     const running = Boolean(scan.running);
     const enabled = libraryReady(currentLibrary()) && !state.pending && !running && quiSearchView.data?.running !== true;
     $('scan-fast').disabled = !enabled; $('scan-deep').disabled = !enabled;
+    libraryTags.controls(enabled);
     updateMovieScanActions();
     seriesView.updateActions();
     $('scan-panel').hidden = !running || (scan.kind === 'seedvault' && state.page === 'seedvault');
@@ -2183,7 +2201,7 @@
     if (running) state.lastRunningKind = scan.kind || '';
   }
   const pageNames = { movies: 'Radarr', sonarr: 'Sonarr', seedvault: 'SeedVault', trackers: 'Tracker', history: 'History', settings: 'Settings' };
-  const pageDescriptions = { movies: 'Filme mit fehlenden oder ungeprüften Hardlinks.', sonarr: 'Serien mit fehlenden oder ungeprüften Hardlinks.', seedvault: 'Torrents aus deinen Kategorien mit Radarr und Sonarr abgleichen.', trackers: 'Auswahl, Namen und Adressen an einem Ort.', history: 'Gespeicherte Scans, SHA-Prüfungen, Reparaturen und Importe.', settings: 'Verbindungen und Ordner direkt im Checker verwalten.' };
+  const pageDescriptions = { movies: 'Filme mit fehlenden oder ungeprüften Hardlinks.', sonarr: 'Serien mit fehlenden oder ungeprüften Hardlinks.', seedvault: 'Torrents aus deinen Kategorien und Tags mit Radarr und Sonarr abgleichen.', trackers: 'Auswahl, Namen und Adressen an einem Ort.', history: 'Gespeicherte Scans, SHA-Prüfungen, Reparaturen und Importe.', settings: 'Verbindungen und Ordner direkt im Checker verwalten.' };
   function navigatePage(page, focus = false) {
     const previousLibrary = currentLibrary();
     state.page = Object.prototype.hasOwnProperty.call(pageNames, page) ? page : 'movies';
@@ -2208,7 +2226,7 @@
     if (trigger?.isConnected && !trigger.disabled && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
     else $(state.page === 'movies' ? 'movie-search' : state.page === 'sonarr' ? 'series-search' : 'page-heading').focus({ preventScroll: true });
   }
-  const historyKinds = { scan: 'Scan', sha: 'SHA-Prüfung', repair: 'Hardlink-Reparatur', release: 'Release-Wechsel', import: 'Torrent-Import', qui: 'Qui · Cross-Seed', seedvault: 'SeedVault' };
+  const historyKinds = { scan: 'Scan', sha: 'SHA-Prüfung', repair: 'Hardlink-Reparatur', release: 'Release-Wechsel', import: 'Torrent-Import', qui: 'Qui · Cross-Seed', seedvault: 'SeedVault', tags: 'Tags abgleichen' };
   const historyStatuses = { success: 'Abgeschlossen', error: 'Fehlgeschlagen', cancelled: 'Abgebrochen' };
   async function loadHistory() {
     const requestId = ++historyView.requestId;
@@ -2242,7 +2260,7 @@
     const list = $('history-list'); list.replaceChildren();
     historyView.items.forEach(item => {
       const row = el('article', 'history-row'); row.dataset.historyId = String(item.id);
-      const icon = el('span', `history-icon ${item.status}`, { scan: '↻', sha: '◇', repair: '↔', release: '⇆', import: '⇣', qui: '⇄', seedvault: '▤' }[item.kind] || '•'); icon.setAttribute('aria-hidden', 'true');
+      const icon = el('span', `history-icon ${item.status}`, { scan: '↻', sha: '◇', repair: '↔', release: '⇆', import: '⇣', qui: '⇄', seedvault: '▤', tags: '⟐' }[item.kind] || '•'); icon.setAttribute('aria-hidden', 'true');
       const copy = el('div', 'history-copy'); copy.append(el('h3', '', item.movie_title || item.title || 'Vorgang'));
       const meta = el('p', 'history-meta'); meta.append(el('span', '', libraryName(item.library)), el('span', '', historyKinds[item.kind] || 'Vorgang'), el('span', `history-status ${item.status}`, historyStatuses[item.status] || 'Ergebnis'));
       copy.append(meta); if (item.summary) copy.append(el('p', 'history-description', item.summary));
@@ -2441,6 +2459,7 @@
       const label = () => { $(root + '-label').textContent = title + '-Ordner · ' + (name.value.trim() || 'Aktive Instanz'); };
       name.addEventListener('input', label);
       label();
+      instanceTags.attach(row, $(service + '-active-tags'), saved, service);
       return row;
     }
 
@@ -2473,9 +2492,11 @@
     });
     meta.append(hint, remove);
     row.append(fields);
+    instanceTags.attach(row, row, saved, service);
     return row;
   }
   function fillConnections(data) {
+    instanceTags.reset();
     for (const [service, root] of Object.entries(instanceRoots)) {
       const active = $(service + '-active-connection'), extra = $(service + '-extra-connections');
       const add = $('add-' + service + '-instance');
@@ -2500,6 +2521,7 @@
         row.querySelector('input').focus();
       };
     }
+    instanceTags.load();
   }
   function instanceDraft() {
     const result = {};
@@ -2507,10 +2529,11 @@
       const current = $(service + '-active-connection').firstElementChild;
       if (!current) return null;
       const name = current.querySelector('[data-field=name]').value.trim();
-      result[service] = [{ id: current.dataset.id, name }];
+      result[service] = [{ id: current.dataset.id, name, ...instanceTags.read(current) }];
       for (const row of $(service + '-extra-connections').children) {
         if (row.classList.contains('pending-removal')) continue;
-        const entry = Object.fromEntries([...row.querySelectorAll('input')].map(input => [input.dataset.field, input.value]));
+        const entry = Object.fromEntries([...row.querySelectorAll('input[data-field]')].map(input => [input.dataset.field, input.value]));
+        Object.assign(entry, instanceTags.read(row));
         if (row.dataset.id) entry.id = row.dataset.id;
         if (service === 'radarr' && !entry.radarr_public_url.trim()) entry.radarr_public_url = entry.radarr_url;
         result[service].push(entry);
@@ -2612,7 +2635,7 @@
   }
   function updateSettingsControls() {
     const blocked = settingsView.loading || settingsView.busy || state.pending || Boolean(state.data?.scan?.running);
-    $('settings-form').querySelectorAll('input,select,.connection-editor button,.add-connection').forEach(input => {
+    $('settings-form').querySelectorAll('input,select,.connection-editor button,.instance-tags button,.add-connection').forEach(input => {
       input.disabled = blocked || !settingsView.loaded || input.tagName === 'INPUT' && !!input.closest('.pending-removal');
     });
     const quiBackend = $('setting-torrent_backend').value === 'qui';
@@ -2917,7 +2940,7 @@
   $('settings-form').addEventListener('submit', event => { event.preventDefault(); submitSettings(); });
   function markSettingsChanged(target) {
     settingsView.dirty = true;
-    $('settings-feedback').textContent = 'Ungespeicherte Änderungen · Verbindungen und Ordner werden gemeinsam gespeichert.';
+    $('settings-feedback').textContent = 'Ungespeicherte Änderungen · Verbindungen, Tag-Regeln und Ordner werden gemeinsam gespeichert.';
     $('settings-test-results').replaceChildren();
     const panel = target.closest('[role=tabpanel]');
     $(panel.getAttribute('aria-labelledby')).classList.add('has-changes');

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
-from . import __version__, instances
+from . import __version__, instances, library_tags
 from .config import Config
 from .qui import QuiClient
 from .qui_manager import QuiManager
@@ -20,6 +20,7 @@ from .scanner import enrich_media_info
 from .series_scope import in_scope, series_scope_title, validate_series_scope
 from .repair_manager import RepairManager
 from .release_manager import register_releases
+from .library_tag_manager import register_library_tags
 from .nfo_manager import NfoManager
 from .torrent_import_manager import TorrentImportManager
 from .store import Store
@@ -216,6 +217,7 @@ def create_app(config=None, store=None, scanner=None):
     qui_search = QuiSearchManager(config, store, manager, imports=imports)
     vault = register_seedvault(app, manager, imports)
     releases = register_releases(app, manager, imports)
+    tag_jobs = register_library_tags(app, manager, imports, vault)
     qui.resume()
     app.extensions.update(linkcheck_store=store, linkcheck_manager=manager, linkcheck_config=config,
                           linkcheck_repairs=repairs, linkcheck_imports=imports, linkcheck_qui=qui,
@@ -379,6 +381,7 @@ def create_app(config=None, store=None, scanner=None):
             manager.config = updated
             vault.reset()
             releases.reset()
+            tag_jobs.reset()
             repairs.reconfigure(updated)
             imports.reconfigure(updated)
             nfos.reset()
@@ -457,7 +460,7 @@ def create_app(config=None, store=None, scanner=None):
         if (set(request.args) - {'limit', 'offset', 'kind', 'library'} or library not in (None, 'radarr', 'sonarr')
                 or not limit.isascii() or not limit.isdigit() or len(limit) > 3 or not 1 <= int(limit) <= 200
                 or not offset.isascii() or not offset.isdigit() or len(offset) > 9
-                or kind is not None and kind not in {'scan', 'sha', 'repair', 'import', 'qui', 'seedvault', 'release'}):
+                or kind is not None and kind not in {'scan', 'sha', 'repair', 'import', 'qui', 'seedvault', 'release', 'tags'}):
             return jsonify(error='Ungültige History-Auswahl.'), 400
         return jsonify(store.list_history(limit=int(limit), offset=int(offset), kind=kind, library=library))
 
@@ -779,7 +782,10 @@ def create_app(config=None, store=None, scanner=None):
     def import_options():
         from .clients import ClientError
         try:
-            return jsonify(imports.options())
+            options = imports.options()
+            with manager.lock:
+                options['tag_rules'] = {key: library_tags.rules(manager, key) for key in instances.FIELDS}
+            return jsonify(options)
         except PermissionError as error:
             return jsonify(error=str(error)), 403
         except ClientError as error:

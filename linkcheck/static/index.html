@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/static/release.css">
   <link rel="stylesheet" href="/static/orbit.css">
   <script src="/static/sonarr.js" defer></script>
+  <script src="/static/library-tags.js" defer></script>
   <script src="/static/seedvault.js" defer></script>
   <script src="/static/release.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -56,10 +57,17 @@
           <button id="scan-deep" class="button secondary" type="button">◇ SHA-Tiefenscan</button>
           <button id="sonarr-nfo-open" class="button secondary" type="button" aria-haspopup="dialog" hidden>NFOs aller Serien prüfen</button>
           <button id="qui-batch-open" class="button secondary" type="button" aria-haspopup="dialog" disabled>Treffer auf Cross-Seeds prüfen</button>
-          <span class="action-hint">Qui prüft die Auswahl · SHA prüft die Bibliothek</span>
+          <div class="library-tools">
+            <button type="button" id="library-tags-open" aria-haspopup="dialog" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1.5"/></svg>
+              <span>Tags abgleichen</span>
+            </button>
+            <span class="action-hint">Qui prüft die Auswahl · SHA prüft die Bibliothek</span>
+          </div>
         </div>
         <div id="sv-actions" hidden>
-          <select id="sv-category" aria-label="Quellkategorie anzeigen" hidden></select>
+          <select id="sv-category" aria-label="Quellkategorie anzeigen" aria-controls="sv-report" hidden></select>
+          <select id="sv-tag" aria-label="Tag anzeigen" aria-controls="sv-report" hidden></select>
           <button id="sv-scan" class="button primary" type="button" disabled>Abgleichen</button>
         </div>
       </header>
@@ -155,7 +163,7 @@
               <select id="sv-status"><option value="">Alle offenen</option><option value="unlisted">Nicht gelistet</option><option value="missing">Datei fehlt</option><option value="copy">Kopie</option><option value="other">Andere Version</option><option value="unknown">Unklar</option><option id="sv-linked-filter" value="linked" hidden>Verlinkt</option></select>
             </label>
             <select id="sv-resolution" aria-label="Auflösung" aria-controls="sv-list"><option value="">Alle Auflösungen</option></select>
-            <input id="sv-search" type="search" aria-label="Titel oder Torrent suchen" placeholder="Titel oder Torrent suchen …">
+            <input id="sv-search" type="search" aria-label="Titel, Torrent oder Tag suchen" placeholder="Titel, Torrent oder Tag …">
             <div class="sv-release-filters" role="group" aria-label="Mehrere Releases">
               <label class="sv-release-filter"><input type="checkbox" id="sv-multiple-releases" aria-controls="sv-list">Nur Filme mit mehreren Releases</label>
               <label class="sv-release-filter"><input type="checkbox" id="sv-multiple-packs" aria-controls="sv-list">Nur Staffeln mit mehreren Releases</label>
@@ -197,7 +205,7 @@
       <section id="page-history" class="app-page" data-page="history" aria-label="History" hidden>
         <div id="repair-summary" class="operation-row" hidden><p id="repair-summary-text"></p><button id="repair-review" class="button secondary compact" type="button" aria-haspopup="dialog">Details</button></div><div id="torrent-import-summary" class="operation-row" hidden><p id="torrent-import-summary-text"></p><button id="torrent-import-review" class="button secondary compact" type="button" aria-haspopup="dialog">Details</button></div>
         <div id="qui-summary" class="operation-row" hidden><p id="qui-summary-text"></p><button id="qui-review" class="button secondary compact" type="button" aria-haspopup="dialog">Qui-Vorgang ansehen</button></div>
-        <div class="history-toolbar"><label class="field-inline" for="history-library">Bibliothek<select id="history-library"><option value="">Alle Bereiche</option><option value="radarr">Radarr</option><option value="sonarr">Sonarr</option></select></label><label class="field-inline" for="history-kind">Vorgang<select id="history-kind"><option value="">Alle Vorgänge</option><option value="scan">Scan</option><option value="sha">SHA-Prüfung</option><option value="repair">Hardlink-Reparatur</option><option value="release">Release-Wechsel</option><option value="import">Torrent-Import</option><option value="qui">Qui · Cross-Seed</option><option value="seedvault">SeedVault</option></select></label><button id="history-clear" class="button secondary" type="button">History leeren</button></div>
+        <div class="history-toolbar"><label class="field-inline" for="history-library">Bibliothek<select id="history-library"><option value="">Alle Bereiche</option><option value="radarr">Radarr</option><option value="sonarr">Sonarr</option></select></label><label class="field-inline" for="history-kind">Vorgang<select id="history-kind"><option value="">Alle Vorgänge</option><option value="scan">Scan</option><option value="sha">SHA-Prüfung</option><option value="repair">Hardlink-Reparatur</option><option value="release">Release-Wechsel</option><option value="import">Torrent-Import</option><option value="qui">Qui · Cross-Seed</option><option value="seedvault">SeedVault</option><option value="tags">Tags abgleichen</option></select></label><button id="history-clear" class="button secondary" type="button">History leeren</button></div>
         <div id="history-error" class="notice" role="alert" hidden></div><p id="history-feedback" class="small muted" role="status"></p><p id="history-count" class="small muted"></p><div id="history-list" class="history-list"></div><p id="history-empty" class="empty-state" hidden>Noch keine gespeicherten Vorgänge.</p><div class="history-pagination"><button id="history-prev" class="button secondary compact" type="button">Zurück</button><span id="history-page" class="small muted"></span><button id="history-next" class="button secondary compact" type="button">Weiter</button></div>
       </section>
       <section id="page-settings" class="app-page" data-page="settings" aria-label="Settings" hidden>
@@ -228,6 +236,7 @@
                       <label class="settings-checkbox secret-clear" hidden><input id="setting-clear_radarr_api_key" type="checkbox"><span>Gespeicherten API-Key löschen</span></label>
                     </div>
                   </div>
+                  <div id="radarr-active-tags"></div>
                   <div id="radarr-extra-connections"></div>
                   <button type="button" class="button secondary add-connection" id="add-radarr-instance" hidden>+ Radarr-Instanz hinzufügen</button>
                 </div>
@@ -251,6 +260,7 @@
                     </div>
                   </div>
                   <p class="small muted">Eine leere API-Adresse deaktiviert diese Sonarr-Instanz.</p>
+                  <div id="sonarr-active-tags"></div>
                   <div id="sonarr-extra-connections"></div>
                   <button type="button" class="button secondary add-connection" id="add-sonarr-instance" hidden>+ Sonarr-Instanz hinzufügen</button>
                 </div>
@@ -344,7 +354,7 @@
             <fieldset id="sv-fields" class="settings-section" disabled>
               <legend class="settings-sr">SeedVault</legend>
               <label class="settings-checkbox"><input type="checkbox" id="sv-enable" role="switch"><span>SeedVault aktivieren</span></label>
-              <p class="small muted">Gleicht MKV- und MP4-Dateien aus ausgewählten qBittorrent-Kategorien mit Radarr und Sonarr ab.</p>
+              <p class="small muted">Gleicht MKV- und MP4-Dateien aus qBittorrent mit Radarr und Sonarr ab.</p>
               <p class="small" id="sv-connection-hint" hidden>Speichere zuerst deine Änderungen unter „Verbindungen“ oder „Ordner &amp; Rechte“.</p>
               <div id="sv-preferences" hidden>
                 <section id="sv-instances" hidden>
@@ -352,12 +362,24 @@
                   <p class="small muted">Die Auswahl in der Seitenleiste hat keinen Einfluss auf SeedVault. Bei der Übernahme kannst du ein anderes Ziel wählen.</p>
                   <div id="sv-instance-fields" class="sv-grid"></div>
                 </section>
-                <div class="sv-row"><h3 class="sv-grow" id="sv-sources-title">Quellkategorien aus qBittorrent</h3><span id="sv-source-count" class="small muted" role="status"></span><button type="button" class="button secondary compact" id="sv-options">Neu laden</button></div>
+                <div class="sv-row"><h3 class="sv-grow" id="sv-sources-title">Quellen aus qBittorrent</h3><button type="button" class="button secondary compact" id="sv-options">Neu laden</button></div>
                 <div id="sv-options-info" role="status"></div>
-                <div id="sv-sources" role="group" aria-labelledby="sv-sources-title"></div>
-                <h3>Zielkategorie nach der Übernahme</h3>
+                <div class="sv-source-rule">
+                  <label class="sv-field" for="sv-source-mode">Abgleichen nach
+                    <select id="sv-source-mode" aria-describedby="sv-source-hint">
+                      <option value="categories">Nur Kategorien</option>
+                      <option value="tags">Nur Tags</option>
+                      <option value="any">Kategorien ODER Tags</option>
+                      <option value="both">Kategorien UND Tags</option>
+                    </select>
+                  </label>
+                  <p class="small muted" id="sv-source-hint"></p>
+                </div>
+                <div id="sv-sources" class="sv-grid" role="group" aria-labelledby="sv-sources-title"></div>
+                <h3>Nach der Übernahme</h3>
+                <p class="small muted">Wähle für jeden Dienst eine Zielkategorie oder behalte die aktuelle Kategorie bei. „Nur abgleichen“ deaktiviert die Übernahme für diesen Dienst.</p>
                 <div id="sv-targets" class="sv-grid"></div>
-                <p class="small muted">Die Kategorie wechselt erst, wenn alle Videodateien verlinkt sind. Bei automatischer Verwaltung darf qBittorrent die Dateien in den Zielordner verschieben.</p>
+                <p class="small muted">Kategorie und Tags ändern sich erst nach vollständiger Übernahme. Alle übrigen Tags bleiben erhalten. Bei einem Kategoriewechsel kann qBittorrent automatisch verwaltete Dateien verschieben.</p>
                 <h3>Vorlagen für neue Titel</h3>
                 <p class="small muted">Profil und Zielordner kannst du bei der Übernahme pro Titel anpassen.</p>
                 <div id="sv-presets"></div>
@@ -390,6 +412,17 @@
     <div class="movie-trackers-header"><div><p class="eyebrow">TRACKER-STATUS</p><h2 id="movie-trackers-title">Film</h2></div><button id="movie-trackers-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="movie-trackers-description" class="movie-trackers-description"></p>
     <ul id="movie-trackers-list" class="movie-trackers-list"></ul>
+  </dialog>
+  <dialog id="library-tags-dialog" class="repair-dialog" aria-labelledby="library-tags-title" aria-describedby="library-tags-intro">
+    <div class="repair-header">
+      <div><p id="library-tags-heading" class="eyebrow"></p><h2 id="library-tags-title">qBittorrent-Tags abgleichen</h2></div>
+      <button id="library-tags-close" type="button" class="button secondary compact" autofocus>Schließen</button>
+    </div>
+    <p class="repair-intro" id="library-tags-intro">Geprüft werden alle eindeutig verlinkten Torrents der Instanz aus dem letzten Scan, unabhängig von den aktuellen Filtern. Kategorien und übrige Tags bleiben erhalten.</p>
+    <p id="library-tags-status" class="repair-status" role="status"></p>
+    <div id="library-tags-error" class="notice" role="alert" hidden></div>
+    <ul class="repair-files" id="library-tags-list"></ul>
+    <div class="repair-actions"><button type="button" id="library-tags-apply" class="button primary" hidden>Änderungen bestätigen</button></div>
   </dialog>
   <dialog id="sv-details" class="repair-dialog" aria-labelledby="sv-details-title">
     <div class="repair-header">
@@ -475,7 +508,7 @@
       <div id="torrent-import-file-field" class="torrent-import-field"><label for="torrent-import-file">Torrent-Datei</label><input id="torrent-import-file" type="file" accept=".torrent,application/x-bittorrent" required aria-describedby="torrent-import-file-note"><p id="torrent-import-file-note" class="small muted">Eine .torrent-Datei, maximal 16 MiB. Im Qui-Modus liest der Checker nach der Auswahl ihre Tracker-Angaben für den Speicherpfad. Dabei kontaktiert er keinen Tracker.</p></div>
       <div class="torrent-import-field"><label for="torrent-import-category">Kategorie</label><select id="torrent-import-category" aria-describedby="torrent-import-category-note"><option value="">Keine</option></select><p id="torrent-import-category-note" class="small muted" role="status" aria-live="polite"></p><button id="torrent-import-use-category-path" class="button secondary compact" type="button" disabled>Speicherpfad erneut übernehmen</button></div>
       <div class="torrent-import-field"><label for="torrent-import-save-path">Speicherpfad in qBittorrent</label><input id="torrent-import-save-path" type="text" placeholder="/data/torrents/…" required spellcheck="false" autocomplete="off" aria-describedby="torrent-import-path-note"><p id="torrent-import-path-note" class="small muted">Der aktuelle Kategorie-Pfad wird automatisch übernommen. Manuelle Änderungen gelten nur für diesen Import.</p></div>
-      <fieldset class="torrent-import-tag-fieldset"><legend>Tags <span class="muted">(optional)</span></legend><div id="torrent-import-tags" class="torrent-import-tags"></div></fieldset>
+      <fieldset class="torrent-import-tag-fieldset"><legend>Tags <span class="muted">(optional)</span></legend><p class="small muted" id="torrent-import-tag-rule" hidden></p><div id="torrent-import-tags" class="torrent-import-tags"></div></fieldset>
       <button id="torrent-import-options-retry" class="button secondary compact" type="button" hidden>Kategorien und Tags erneut laden</button>
       <button id="torrent-import-plan-start" class="button secondary" type="submit">Datei hochladen &amp; Plan prüfen</button>
     </form>

@@ -393,7 +393,7 @@ class Store(QuiTrackerStore):
     def list_history(self, limit=50, offset=0, kind=None, library=None):
         if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or offset < 0:
             raise ValueError('History limit must be 1..200 and offset nonnegative')
-        if kind is not None and kind not in ('scan', 'sha', 'repair', 'import', 'qui', 'seedvault', 'release'):
+        if kind is not None and kind not in ('scan', 'sha', 'repair', 'import', 'qui', 'seedvault', 'release', 'tags'):
             raise ValueError('Unsupported history kind')
         if library not in (None, 'radarr', 'sonarr'):
             raise ValueError('Unsupported history library')

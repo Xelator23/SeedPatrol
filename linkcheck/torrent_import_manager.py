@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 
+from . import library_tags
 from .clients import ClientError, create_torrent_client as QbitClient
 from .history import _text, record_history, worker_event
 from .import_path import category_suggestion, tracker_suggestion
@@ -125,6 +126,12 @@ class TorrentImportManager:
                       else [config.qbit_url, config.qbit_username, config.qbit_password])
         values = [backend, *connection, config.data_root, config.movie_root, config.torrent_root,
                   getattr(config, 'series_root', ''), getattr(config, 'sonarr_url', ''), getattr(config, 'sonarr_api_key', '')]
+        # Keep the original binding for installations without tag rules. A
+        # reviewed or armed import must not silently adopt new tag settings.
+        for library in ('radarr', 'sonarr'):
+            policy = library_tags.binding(self.scans, library)
+            if policy:
+                values.append([library, policy])
         return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
     def _assert_binding(self, plan):
@@ -380,6 +387,7 @@ class TorrentImportManager:
     def _fresh_plan(self, movie_id, torrent_bytes, save_path, category, tags, library='radarr', series_scope=None):
         with self.scans.lock:
             self._check_enabled(plan=dict(movie_id=movie_id, library=library))
+            tags = library_tags.import_tags(self.scans, library, tags)
         # Fail fast on stale options or incompatible qBit settings before reading a large movie.
         self._validate_qbit(dict(category=category, tags=tags))
         options = {'library': 'sonarr'} if library == 'sonarr' else {}
@@ -555,6 +563,7 @@ class TorrentImportManager:
             metadata = parse_torrent(torrent_bytes)
             if library == 'sonarr' and (verified_hash != metadata['infohash'] or not metadata['tracker_domains']):
                 raise ClientError('Der Torrent entspricht nicht dem bestätigten Sonarr-Treffer.')
+            tags = library_tags.import_tags(self.scans, library, tags)
             selection.update(category=category, tags=tags, infohash=metadata['infohash'])
             guarded_binding()
             existing = self._validate_qbit(selection, allow_existing=True)

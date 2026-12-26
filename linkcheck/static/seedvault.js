@@ -1,6 +1,6 @@
 'use strict';
 
-// A double episode conflicts with both singles, even across two source categories.
+// A double episode conflicts with both singles, even across different sources.
 function selectSeedVaultSource(selected, item, checked) {
   if (!checked) return selected.delete(item.id);
   for (const previous of selected.values()) {
@@ -14,6 +14,58 @@ function selectSeedVaultSource(selected, item, checked) {
 
 function seedVaultNeedsAlternate(item) {
   return item.status === 'other' || item.status === 'linked';
+}
+
+function seedVaultSources({ source_mode = 'categories', categories = [], tags = [] }) {
+  if (source_mode === 'categories') return { categories };
+  if (source_mode === 'tags') return { tags };
+  return { categories, tags };
+}
+
+function seedVaultReady(config) {
+  return Boolean(config?.enabled && Object.values(seedVaultSources(config)).every(names => names.length));
+}
+
+function seedVaultSourcePrompt(config) {
+  const missing = Object.entries(seedVaultSources(config)).filter(([, names]) => !names.length)
+    .map(([key]) => key === 'tags' ? 'einen Tag' : 'eine Kategorie');
+  return 'Wähle zum Abgleichen mindestens ' + missing.join(' und ') + '.';
+}
+
+function seedVaultCanTransfer(config, library) {
+  return Boolean(config[library + '_category'] || config[library + '_keep_category']);
+}
+
+function seedVaultSettings(draft) {
+  // Keep hidden choices in the unsaved draft only. They must never broaden a scan or change tags.
+  const { categories = [], tags = [] } = seedVaultSources(draft);
+  const data = { ...draft, categories, tags };
+  for (const library of ['radarr', 'sonarr']) {
+    if (data[library + '_keep_category']) data[library + '_category'] = '';
+    if (!seedVaultCanTransfer(data, library)) {
+      data[library + '_add_tags'] = [];
+      data[library + '_remove_tags'] = [];
+    }
+  }
+  return data;
+}
+
+function seedVaultResultsPath(category, tag) {
+  // The API distinguishes an omitted filter (all) from an empty name (none).
+  let path = 'results?covers=1';
+  if (category != null) path += '&category=' + encodeURIComponent(category);
+  if (tag != null) path += '&tag=' + encodeURIComponent(tag);
+  return path;
+}
+
+function seedVaultChanges(entry) {
+  const category = entry.category || 'Ohne Kategorie';
+  const keep = entry.keep_category || entry.complete === false;
+  const lines = ['Kategorie · ' + category + (keep ? ' (unverändert)' : ' → ' + entry.destination)];
+  if (entry.complete === false) return lines;
+  if (entry.add_tags?.length) lines.push('Tags hinzufügen · ' + entry.add_tags.join(', '));
+  if (entry.remove_tags?.length) lines.push('Tags entfernen · ' + entry.remove_tags.join(', '));
+  return lines;
 }
 
 function seedVaultTargetChoices(items, library, instances, scannedId) {
@@ -75,8 +127,16 @@ function appendSeedVaultFiles(el, panel, files) {
   }
 }
 
+function seedVaultPendingHeading(entries) {
+  if (entries.every(entry => entry.tags_pending)) return 'Offene Tag-Änderungen';
+  return entries.some(entry => entry.naming_pending || entry.tags_pending || entry.keep_category)
+    ? 'Offene Übernahmen' : 'Offene Kategoriewechsel';
+}
+
 function seedVaultRetryLabel(entry) {
   if (entry.restore_link) return 'Hardlink wiederherstellen und fortsetzen';
+  if (entry.tags_pending) return 'Tags erneut prüfen';
+  if (entry.keep_category && !entry.naming_pending) return 'Übernahme erneut prüfen';
   if (entry.confirm_move && !entry.naming_pending) return 'Kategoriewechsel erlauben';
   return entry.naming_pending ? 'Benennung fortsetzen' : 'Kategoriewechsel wiederholen';
 }
@@ -180,7 +240,7 @@ function seedVaultFilterTorrents(rows, status, search, title, episodeName, resol
   return rows.filter(({ torrent, items, resolutions }) => {
     if (status !== 'total' && torrent.status !== status) return false;
     if (resolution && !resolutions.has(resolution)) return false;
-    return !search || matches([torrent.name, torrent.category, torrent.hash, torrent.reason]) ||
+    return !search || matches([torrent.name, torrent.category, ...(torrent.tags || []), torrent.hash, torrent.reason]) ||
       items.some(item => matches([title(item), item.title, episodeName(item), item.relative_path, item.reason])) ||
       torrent.discs.some(disc => matches([disc.path, seedVaultDiscKinds[disc.kind]]));
   });
@@ -229,7 +289,7 @@ function seedVaultDiscRows(discs, type, search, displayName = seedVaultDiscName,
   return discs.filter(disc => (type === 'discs' || type === 'disc-' + disc.kind) &&
     (!resolution || seedVaultResolution(disc) === resolution) &&
     [displayName(disc), disc.title, disc.year, ...seedVaultDiscInfo(disc), disc.torrent_name, disc.path,
-      seedVaultDiscKinds[disc.kind], ...disc.categories].join(' ').toLowerCase().includes(search))
+      seedVaultDiscKinds[disc.kind], ...disc.categories, ...(disc.tags || [])].join(' ').toLowerCase().includes(search))
     .sort((a, b) => collator.compare(displayName(a), displayName(b)) || a.year - b.year ||
       a.season - b.season || a.disc_number - b.disc_number || collator.compare(a.path, b.path));
 }
@@ -357,6 +417,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   const releaseFilter = $('sv-multiple-releases');
   const packFilter = $('sv-multiple-packs');
   const resolutionFilter = $('sv-resolution');
+  const sourceFilters = [$('sv-category'), $('sv-tag')];
   const dialog = $('sv-dialog');
   const detailsDialog = $('sv-details');
   const bindings = new Map(), cards = new Map();
@@ -440,7 +501,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     container.append(fields);
   }
 
-  // Keep the draft independent of the saved connection and the active category filter.
+  // Keep the draft independent of the saved connection and the active result filters.
   function preferencesChanged(dirty = true) {
     $('settings-tab-vault').classList.toggle('has-changes', dirty);
     $('sv-unsaved-hint').hidden = !dirty;
@@ -491,38 +552,109 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       }
     }
   }
+  function sourceChoices(key, caption) {
+    const group = el('div', 'sv-source-group');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', caption);
+    const head = el('div', 'sv-row');
+    const total = el('span', 'small muted');
+    total.setAttribute('role', 'status');
+    const updateTotal = () => { total.textContent = count(draft[key].length) + ' ausgewählt'; };
+    updateTotal();
+    head.append(el('strong', 'sv-grow', caption), total);
+    const grid = el('div', 'sv-source-choices');
+    const available = new Set(options?.[key] || []);
+    const names = new Set([...draft[key], ...available]);
+    if (names.size > 12) {
+      const search = el('input');
+      search.type = 'search';
+      search.placeholder = caption + ' filtern …';
+      search.setAttribute('aria-label', caption + ' filtern');
+      search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+      search.addEventListener('input', event => {
+        event.stopPropagation(); // Filtering choices is not a settings edit.
+        const query = search.value.trim().toLowerCase();
+        for (const label of grid.children) label.hidden = !label.textContent.toLowerCase().includes(query);
+      });
+      head.append(search);
+    }
+    for (const name of names) {
+      const label = el('label', 'settings-checkbox');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.value = name;
+      box.checked = draft[key].includes(name);
+      box.addEventListener('change', () => {
+        draft[key] = box.checked ? [...draft[key], name] : draft[key].filter(x => x !== name);
+        updateTotal();
+        if (key === 'categories') renderTargets();
+      });
+      label.append(box, el('span', '', name + (options && !available.has(name) ? ' · nicht verfügbar' : '')));
+      grid.append(label);
+    }
+    group.append(head, grid);
+    if (options && !names.size) group.append(el('p', 'small muted', 'Die Verbindung meldet keine ' + caption + '.'));
+    return group;
+  }
+  function renderSources() {
+    const mode = draft.source_mode || 'categories';
+    $('sv-source-mode').value = mode;
+    $('sv-source-hint').textContent = {
+      categories: 'Eine der ausgewählten Kategorien genügt.',
+      tags: 'Ein ausgewählter Tag genügt. Zielkategorien sind ausgeschlossen.',
+      any: 'Wähle mindestens eine Kategorie und einen Tag. Pro Torrent genügt ein Treffer in einer der beiden Gruppen. Zielkategorien sind ausgeschlossen.',
+      both: 'Ein Torrent muss zu einer ausgewählten Kategorie gehören und mindestens einen ausgewählten Tag haben.'
+    }[mode];
+    const sources = seedVaultSources(draft);
+    const area = $('sv-sources');
+    area.replaceChildren();
+    if (sources.categories) area.append(sourceChoices('categories', 'Kategorien'));
+    if (sources.tags) area.append(sourceChoices('tags', 'Tags'));
+    renderTargets();
+  }
+  function renderTagActions(area, library) {
+    area.replaceChildren();
+    if (!seedVaultCanTransfer(draft, library)) return;
+    renderTorrentTagFields({
+      area, el, prefix: 'sv-' + library, caption: libraryName(library), names: options?.tags,
+      rules: { add_tags: draft[library + '_add_tags'] || [], remove_tags: draft[library + '_remove_tags'] || [] },
+      change(key, tags) {
+        draft[library + '_' + key] = tags;
+        preferencesChanged();
+        renderTagActions(area, library);
+      }
+    });
+  }
   function renderTargets() {
     const area = $('sv-targets');
     area.replaceChildren();
-    $('sv-source-count').textContent = count(draft.categories.length) + ' ausgewählt';
-    const choices = (options?.categories || []).filter(name => !draft.categories.includes(name)).map(name => [name, name]);
+    const { categories = [] } = seedVaultSources(draft);
+    const available = (options?.categories || []).filter(name => !categories.includes(name));
     for (const library of libraries) {
-      const key = library + '_category';
-      if (draft.categories.includes(draft[key])) draft[key] = '';
-      const select = picker(area, libraryName(library), choices, draft[key], 'Nur abgleichen', value => { draft[key] = value; });
+      const key = library + '_category', keep = library + '_keep_category';
+      if (categories.includes(draft[key])) draft[key] = '';
+      const column = el('div');
+      const actions = el('div', 'sv-grid sv-tag-actions');
+      // Separate the action from actual category names, including a category called "keep".
+      const choices = [['keep', 'Kategorie beibehalten'], ...available.map(name => ['category:' + name, name])];
+      if (draft[key] && !available.includes(draft[key])) choices.push(['category:' + draft[key], draft[key] + ' · nicht verfügbar']);
+      const current = draft[keep] ? 'keep' : draft[key] ? 'category:' + draft[key] : '';
+      const select = picker(column, libraryName(library), choices, current, 'Nur abgleichen', value => {
+        draft[keep] = value === 'keep';
+        draft[key] = value.startsWith('category:') ? value.slice('category:'.length) : '';
+        renderTagActions(actions, library);
+      });
       select.required = false;
+      select.id = 'sv-' + library + '-category';
+      renderTagActions(actions, library);
+      column.append(actions);
+      area.append(column);
     }
   }
   function renderPreferences() {
     $('sv-enable').checked = draft.enabled;
     $('sv-preferences').hidden = !draft.enabled;
-    const source = $('sv-sources');
-    source.replaceChildren();
-    const available = options?.categories || [];
-    for (const name of new Set([...available, ...draft.categories])) {
-      const label = el('label', 'settings-checkbox');
-      const box = el('input');
-      box.type = 'checkbox';
-      box.checked = draft.categories.includes(name);
-      box.addEventListener('change', () => {
-        draft.categories = box.checked ? [...draft.categories, name] : draft.categories.filter(x => x !== name);
-        renderTargets();
-      });
-      label.append(box, el('span', '', name + (options && !available.includes(name) ? ' · nicht verfügbar' : '')));
-      source.append(label);
-    }
-    if (options && !source.children.length) source.append(el('p', 'small muted', 'Die Verbindung meldet keine Kategorien.'));
-    renderTargets();
+    renderSources();
     renderPresets();
     $('sv-preferences').querySelectorAll('input,select').forEach(control => { control.disabled = !draft.enabled; });
     renderInstances();
@@ -530,7 +662,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   async function loadOptions(library, id) {
     const request = ++optionsRequest;
     const targets = library ? { ...draft.targets, [library]: id } : draft.targets;
-    $('sv-options-info').textContent = 'Kategorien, Profile und Ordner werden geladen …';
+    $('sv-options-info').textContent = 'Kategorien, Tags, Profile und Ordner werden geladen …';
     $('sv-options').disabled = true;
     $('sv-instance-fields').querySelectorAll('select').forEach(node => { node.disabled = true; });
     $('sv-save').disabled = true;
@@ -563,13 +695,13 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   }
   function setConfig(data) {
     config = data;
-    draft = JSON.parse(JSON.stringify(config));
+    draft = { categories: [], tags: [], ...JSON.parse(JSON.stringify(config)) };
     preferencesChanged(false);
     $('nav-seedvault').hidden = !config.enabled;
-    const category = $('sv-category');
-    category.replaceChildren(new Option('Alle ausgewählten (' + count(config.categories.length) + ')', ''));
-    config.categories.forEach(name => category.add(new Option(name, name)));
-    category.hidden = !config.enabled || config.categories.length < 2;
+    for (const select of sourceFilters) {
+      select.replaceChildren();
+      select.hidden = true;
+    }
     $('sv-fields').disabled = false;
     renderPreferences();
     updateControls();
@@ -609,6 +741,10 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     renderPreferences();
     if (draft.enabled && !options) loadOptions();
   });
+  $('sv-source-mode').addEventListener('change', event => {
+    draft.source_mode = event.target.value;
+    renderSources();
+  });
   $('sv-options').addEventListener('click', () => loadOptions());
   $('sv-settings').addEventListener('input', () => preferencesChanged());
   $('sv-settings').addEventListener('submit', async event => {
@@ -620,7 +756,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     $('sv-fields').disabled = true;
     notice('sv-settings-error', '');
     try {
-      const data = await api(base + 'settings', 'POST', draft.enabled ? draft : { ...config, enabled: false });
+      const data = await api(base + 'settings', 'POST', draft.enabled ? seedVaultSettings(draft) : { ...config, enabled: false });
       if (request !== generation) return;
       statusRequest++; reportRequest++;
       resetMetadata();
@@ -630,7 +766,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       $('sv-report').hidden = true;
       $('sv-pending').replaceChildren(); $('sv-outcome').replaceChildren();
       setConfig(data);
-      $('sv-save-info').textContent = data.enabled && !data.categories.length ? 'Gespeichert. Wähle zum Abgleichen mindestens eine Quellkategorie.' : 'SeedVault gespeichert.';
+      $('sv-save-info').textContent = data.enabled && !seedVaultReady(data) ? 'Gespeichert. ' + seedVaultSourcePrompt(data) : 'SeedVault gespeichert.';
       if (state.page !== 'settings') navigate();
     } catch (error) {
       if (request === generation) notice('sv-settings-error', errorText(error));
@@ -641,10 +777,11 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   });
 
   function updateControls() {
-    const ready = config?.enabled && config.categories.length > 0;
-    $('sv-configure').hidden = !config || (ready && writesEnabled() && config.radarr_category && config.sonarr_category);
+    const ready = seedVaultReady(config);
+    const targetsReady = ready && libraries.every(library => seedVaultCanTransfer(config, library));
+    $('sv-configure').hidden = !config || (targetsReady && writesEnabled());
     $('sv-scan').disabled = !ready || busy() || loading;
-    $('sv-category').disabled = busy();
+    for (const select of sourceFilters) select.disabled = busy();
     $('sv-operation').hidden = !job.running;
     $('sv-busy').hidden = !job.running;
     $('sv-cancel').hidden = !['scan', 'preview'].includes(job.action);
@@ -663,14 +800,17 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     if (!config) return;
     let summary;
     if (!config.enabled) summary = 'SeedVault ist deaktiviert.';
-    else if (!ready) summary = 'Wähle mindestens eine Quellkategorie in Settings.';
+    else if (!ready) summary = seedVaultSourcePrompt(config);
     else if (loading) summary = 'Bestand wird geladen …';
     else {
-      const categories = config.categories;
-      summary = (categories.length === 1 ? categories[0] + ' · ' : '') +
-        (report?.scanned_at ? 'Letzter Abgleich ' + formatDate(report.scanned_at) : 'Noch kein Abgleich für diese Auswahl.');
+      const { categories, tags } = seedVaultSources(config);
+      const sources = [
+        categories && (categories.length === 1 ? categories[0] : count(categories.length) + ' Kategorien'),
+        tags && (tags.length === 1 ? 'Tag „' + tags[0] + '“' : count(tags.length) + ' Tags')
+      ].filter(Boolean).join(config.source_mode === 'both' ? ' und ' : ' oder ');
+      summary = sources + ' · ' + (report?.scanned_at ? 'Letzter Abgleich ' + formatDate(report.scanned_at) : 'Noch kein Abgleich für diese Auswahl.');
       if (!writesEnabled()) summary += ' Für die Übernahme sind Schreibfunktionen erforderlich.';
-      else if (!config.radarr_category || !config.sonarr_category) summary += ' Für die Übernahme eine Zielkategorie pro Dienst wählen.';
+      else if (!targetsReady) summary += ' Für die Übernahme pro Dienst eine Kategorie wählen oder beibehalten.';
     }
     if (libraries.some(multi)) summary = libraries.map(lib => instanceName(lib, config.targets)).join(' / ') + ' · ' + summary;
     $('sv-summary').textContent = summary;
@@ -684,6 +824,16 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   function displayName(item) {
     return metadata[item.key || item.cover_key]?.title || item.display_title ||
       (item.path ? seedVaultDiscName(item) : item.title || item.torrent);
+  }
+  function appendTags(container, item) {
+    if (!item.tags?.length) return;
+    const row = el('div', 'sv-torrent-tags small');
+    row.append(el('span', 'muted', 'Tags'));
+    for (const tag of item.tags) row.append(el('span', 'sv-tag', tag));
+    container.append(row);
+  }
+  function categoryName(category) {
+    return category || 'Ohne Kategorie';
   }
   function title(item) {
     const match = metadata[item.key || item.cover_key];
@@ -701,7 +851,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       count(episodes) + (episodes === 1 ? ' Episode' : ' Episoden')];
   }
   function eligible(item) {
-    return config[item.library + '_category'] && (seedVaultNeedsAlternate(item) ? multi(item.library) : item.ready);
+    return seedVaultCanTransfer(config, item.library) && (seedVaultNeedsAlternate(item) ? multi(item.library) : item.ready);
   }
   function syncSelection() {
     document.querySelectorAll('.sv-file input').forEach(box => { box.checked = selected.has(box.value); });
@@ -742,7 +892,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   }
   function metadataNotice(data) {
     const errors = Object.values(metadata).filter(item => item.status === 'error').length;
-    notice('sv-metadata', data?.running ? 'Metadaten für alle Kategorien · ' + count(data.current) + ' / ' + count(data.total) + ' Titel bearbeitet' :
+    notice('sv-metadata', data?.running ? 'Metadaten für alle Quellen · ' + count(data.current) + ' / ' + count(data.total) + ' Titel bearbeitet' :
       errors ? 'Metadaten für ' + count(errors) + ' Titel vorübergehend nicht verfügbar.' : '');
   }
   async function loadMetadata(action = 'metadata', body) {
@@ -828,7 +978,8 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     });
     const area = $('sv-detail-rows');
     if (disc) {
-      area.replaceChildren(el('p', '', row.categories.join(' · ')));
+      area.replaceChildren(el('p', '', row.categories.map(categoryName).join(' · ')));
+      appendTags(area, row);
       if (row.torrent_name) area.append(el('p', 'small', row.torrent_name));
       area.append(el('p', 'small muted', row.path));
     } else showSources(area, row);
@@ -913,7 +1064,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const swarm = el('span', 'quality-chip sv-swarm', seedVaultSwarm(parts));
     swarm.title = parts.length === 1 ? seedVaultSeederText(first, true) : 'Seeder pro Quelle beim letzten Abgleich';
     bottom.append(formats, swarm);
-    const category = [...new Set(items.map(item => item.category))].join(' · ');
+    const category = [...new Set(items.map(item => categoryName(item.category)))].join(' · ');
     const size = formatBytes(items.reduce((total, item) => total + item.size, 0));
     const info = [];
     if (first.library === 'sonarr') {
@@ -947,7 +1098,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     if (item.reason) copy.append(el('p', 'small', item.reason));
     if (seedVaultNeedsAlternate(item) && eligible(item)) copy.append(el('p', 'small sv-warning', 'Nur für eine andere Instanz auswählbar.'));
     if ((item.ready || (seedVaultNeedsAlternate(item) && multi(item.library))) && !eligible(item)) {
-      copy.append(el('p', 'small muted', 'Zielkategorie in Settings wählen.'));
+      copy.append(el('p', 'small muted', 'In Settings eine Zielkategorie wählen oder die Kategorie beibehalten.'));
     }
     if (eligible(item)) {
       const box = el('input');
@@ -971,7 +1122,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const name = el('strong');
     bindMetadata(name, first, () => { name.textContent = [title(first), context].filter(Boolean).join(' · '); });
     body.append(name);
-    const meta = [kinds[kind(first)], first.category, first.resolution, first.quality && 'Bibliothek ' + first.quality];
+    const meta = [kinds[kind(first)], categoryName(first.category), first.resolution, first.quality && 'Bibliothek ' + first.quality];
     if (collection === 'series' || (collection === 'season' && !first.pack)) meta.unshift(suffix);
     if (number != null && first.episodes.length > 1) meta.push('Gemeinsame Datei ' + episodeName(first));
     if (first.pack && number == null) {
@@ -996,6 +1147,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       if (!details.open || details.children.length > 1) return;
       if (!detailsDialog.contains(details)) details.append(matchControl(first));
       details.append(el('p', 'sv-torrent small', first.torrent));
+      appendTags(details, first);
       items.forEach(item => details.append(fileRow(item)));
       syncSelection();
     });
@@ -1034,7 +1186,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const card = el('article', 'sv-card');
     const badge = el('span', 'poster-top');
     badge.append(el('span', 'cover-tracker sv-status', seedVaultDiscKinds[disc.kind]));
-    card.append(coverTile(disc, [badge], seedVaultDiscInfo(disc), disc.categories.join(' · ')));
+    card.append(coverTile(disc, [badge], seedVaultDiscInfo(disc), disc.categories.map(categoryName).join(' · ')));
     return card;
   }
   function discRow(disc) {
@@ -1052,8 +1204,9 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       posters.render(poster, match?.poster, { lazy: true, onLoad: () => { fallback.hidden = true; } });
     });
     details.append(name,
-      el('p', 'small muted', [seedVaultDiscKinds[disc.kind], ...disc.categories].join(' · ')),
+      el('p', 'small muted', [seedVaultDiscKinds[disc.kind], ...disc.categories.map(categoryName)].join(' · ')),
       el('p', 'small muted', disc.path));
+    appendTags(details, disc);
     row.append(poster, details);
     return row;
   }
@@ -1075,12 +1228,12 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
         else info.push(...seriesScope(episodes));
       }
       bindMetadata(description, first, () => {
-        description.textContent = [title(first), ...info, torrent.category].filter(Boolean).join(' · ');
+        description.textContent = [title(first), ...info, categoryName(torrent.category)].filter(Boolean).join(' · ');
       });
     } else {
       const formats = new Set(torrent.discs.map(disc => seedVaultDiscKinds[disc.kind]));
       const sizes = [...resolutions].filter(value => value !== 'unknown');
-      description.textContent = [torrent.category, ...formats, ...sizes, torrent.reason].filter(Boolean).join(' · ');
+      description.textContent = [categoryName(torrent.category), ...formats, ...sizes, torrent.reason].filter(Boolean).join(' · ');
     }
     body.append(description);
     const badges = el('span', 'sv-badges');
@@ -1093,6 +1246,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       const context = el('div', 'sv-torrent small');
       if (first && torrent.reason) context.append(el('p', 'sv-warning', torrent.reason));
       context.append(el('p', 'muted', [seedVaultSeederText(torrent, true), torrent.hash && 'Hash ' + torrent.hash].filter(Boolean).join(' · ')));
+      appendTags(context, torrent);
       details.append(context);
       for (const item of items) {
         const file = el('div', 'sv-paths');
@@ -1139,7 +1293,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     $('sv-status').hidden = $('sv-prepare').hidden = readOnly;
     $('sv-torrent-filters').hidden = !torrents || !report?.torrents;
     $('sv-search').hidden = resolutionFilter.hidden = torrents && !report?.torrents;
-    const searchTarget = torrents ? 'Torrent, Titel oder Hash' : discs ? 'Titel, Disc oder Pfad' : 'Titel oder Torrent';
+    const searchTarget = torrents ? 'Torrent, Titel, Tag oder Hash' : discs ? 'Titel, Disc, Tag oder Pfad' : 'Titel, Torrent oder Tag';
     $('sv-search').placeholder = searchTarget + ' …';
     $('sv-search').setAttribute('aria-label', searchTarget + ' suchen');
     if (torrents) {
@@ -1152,7 +1306,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     } else {
       const sources = [];
       const grouped = ['series', 'season', 'episodes'].includes(type);
-      const matches = item => !search || [title(item), item.title, episodeName(item), item.torrent, item.relative_path]
+      const matches = item => !search || [title(item), item.title, episodeName(item), item.torrent, item.relative_path, item.category, ...(item.tags || [])]
         .join(' ').toLowerCase().includes(search);
       for (const source of groups) {
         const items = source.filter(item => (status ? item.status === status : item.status !== 'linked') &&
@@ -1212,16 +1366,29 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     });
     syncSelection();
   }
+  function sourceFilterValue(select) {
+    // Both the first option (all) and a real empty category or tag can have value "".
+    return select.selectedIndex > 0 ? select.value : null;
+  }
+  function renderSourceFilter(select, names, all, none) {
+    const current = sourceFilterValue(select);
+    select.replaceChildren(new Option(all + ' (' + count(names.filter(Boolean).length) + ')', ''));
+    for (const name of names) select.add(new Option(name || none, name));
+    select.selectedIndex = names.indexOf(current) + 1;
+    select.hidden = names.length < 2;
+  }
   async function loadResults() {
     const request = ++reportRequest;
     resetMetadata();
     loading = true;
-    const category = $('sv-category').value;
+    const [category, tag] = sourceFilters.map(sourceFilterValue);
     updateControls();
     try {
-      const data = await api(base + 'results?covers=1' + (category ? '&category=' + encodeURIComponent(category) : ''));
+      const data = await api(base + seedVaultResultsPath(category, tag));
       if (request !== reportRequest) return;
       report = data;
+      renderSourceFilter($('sv-category'), data.available_categories || config.categories || [], 'Alle Kategorien', 'Ohne Kategorie');
+      renderSourceFilter($('sv-tag'), data.available_tags || [], 'Alle Tags', 'Ohne Tags');
       $('sv-report').hidden = !data.scanned_at;
       $('sv-warnings').replaceChildren();
       if (data.warnings?.length) {
@@ -1246,7 +1413,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
         resolutionFilter.add(new Option(label, value));
       }
       resolutionFilter.value = resolutions.includes(priorResolution) ? priorResolution : '';
-      // The optional BDMV filter can disappear when changing source categories.
+      // The optional BDMV filter can disappear when changing source filters.
       if (activeKind === 'disc-unknown' && !data.stats.discs.unknown) activeKind = '';
       const bySource = new Map();
       for (const item of data.items) {
@@ -1266,7 +1433,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       if (request === reportRequest) { loading = false; updateControls(); }
     }
   }
-  $('sv-category').addEventListener('change', () => {
+  for (const select of sourceFilters) select.addEventListener('change', () => {
     selected.clear();
     $('sv-report').hidden = true;
     loadResults();
@@ -1434,7 +1601,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const { entries, token } = job.plan;
     reviewToken = token;
     const valid = entries.filter(entry => !entry.error);
-    showDialog('plan', 'Übernahme bestätigen', 'Der Checker legt fehlende Titel ohne Überwachung und ohne Suche an. Er verlinkt die aufgeführten Dateien. Nur vollständig verlinkte Torrents wechseln die Kategorie. Bei Teilübernahmen bleibt die Quellkategorie erhalten.',
+    showDialog('plan', 'Übernahme bestätigen', 'Der Checker legt fehlende Titel ohne Überwachung und ohne Suche an. Er verlinkt die aufgeführten Dateien. Nur bei vollständiger Übernahme ändert er Kategorie und Tags wie angegeben.',
       valid.length ? count(valid.length) + (valid.length === 1 ? ' Eintrag übernehmen' : ' Einträge übernehmen') : '');
     if (entries.length !== valid.length) {
       $('sv-review').append(el('p', 'small', 'Zurückgestellt wegen Fehlern · ' + count(entries.length - valid.length)));
@@ -1451,7 +1618,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
         const meta = [entry.profile_name || (entry.profile_id && 'Profil ' + entry.profile_id), entry.library === 'sonarr' && seriesTypes[entry.series_type], entry.root].filter(Boolean);
         if (meta.length) panel.append(el('p', 'small muted', meta.join(' · ')));
         if (entry.folder) panel.append(el('p', 'small', entry.folder));
-        panel.append(el('p', 'small', 'Kategorie · ' + entry.category + ' → ' + entry.destination));
+        for (const line of seedVaultChanges(entry)) panel.append(el('p', 'small', line));
         if (entry.warning) panel.append(el('p', 'sv-warning', entry.warning));
         appendSeedVaultFiles(el, panel, entry.files || []);
       }
@@ -1497,7 +1664,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     pending.replaceChildren(); outcome.replaceChildren();
     if (job.pending?.length) {
       const panel = el('details', 'sv-panel');
-      const heading = job.pending.some(entry => entry.naming_pending) ? 'Offene Übernahmen' : 'Offene Kategoriewechsel';
+      const heading = seedVaultPendingHeading(job.pending);
       panel.append(el('summary', '', heading + ' (' + count(job.pending.length) + ')'));
       for (const entry of job.pending) {
         const row = el('div', 'sv-row sv-paths');
@@ -1544,6 +1711,8 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     if (changed || (finished && ['apply', 'retry', 'scan'].includes(job.action))) {
       // Another tab can finish its scan while this tab is awaiting results or posters.
       reportRequest++; loading = false;
+      // The last torrent with a particular tag or category may have left the inventory.
+      for (const select of sourceFilters) select.selectedIndex = 0;
       resetMetadata();
       selected.clear(); drafts.clear(); report = null;
       $('sv-report').hidden = true;
@@ -1571,7 +1740,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     const signature = JSON.stringify([job.running, job.plan?.token, job.results, job.pending, job.error]);
     if (signature !== statusKey) { statusKey = signature; renderOutcomes(); }
     updateControls();
-    if (!job.running && !report && !loading && state.page === 'seedvault' && config?.categories.length) loadResults();
+    if (!job.running && !report && !loading && state.page === 'seedvault' && seedVaultReady(config)) loadResults();
     if (started || finished) refresh();
   }
   async function poll() {
@@ -1600,6 +1769,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       launching = false;
       if (!data.running && ['scan', 'apply', 'retry'].includes(action)) {
         resetMetadata();
+        for (const select of sourceFilters) select.selectedIndex = 0;
         selected.clear(); drafts.clear(); report = null; $('sv-report').hidden = true;
       }
       acceptStatus(data);

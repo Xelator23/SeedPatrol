@@ -1,4 +1,4 @@
-"""Category-scoped, read-only inventory. The returned snapshot is JSON-safe."""
+"""Read-only inventory scoped to selected categories and tags. The snapshot is JSON-safe."""
 
 from collections import Counter, defaultdict
 from contextlib import closing
@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
 
+from . import seedvault_tags
 from .clients import ClientError, RadarrClient, create_torrent_client
 from .repair_plan import _sample, _STABLE_STATES, _VIDEO
 from .scanner import (
@@ -82,12 +83,15 @@ def _torrent_record(torrent):
     infohash, name = torrent.get('hash'), torrent.get('name')
     if not isinstance(infohash, str) or not re.fullmatch(r'(?i)[a-f0-9]{40}(?:[a-f0-9]{24})?', infohash):
         infohash = ''
-    return dict(
+    record = dict(
         hash=infohash.lower(), name=name if _valid_name(name) else '',
         category=torrent['category'], seeders=_seeder_count(torrent.get('num_complete')),
         connected_seeders=_seeder_count(torrent.get('num_seeds')),
         status='skipped', reason='Keine MKV, MP4 oder unterstützte Disc-Struktur im Torrent.', discs=[],
     )
+    if tags := seedvault_tags.parse(torrent):
+        record['tags'] = tags
+    return record
 
 
 def _item(torrent, row, source, relative):
@@ -105,20 +109,25 @@ def _item(torrent, row, source, relative):
     )
 
 
-def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None):
+def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None, sources=None):
     items, files, discs, single_videos = {}, {}, {}, {}
     inventory, seen = [], set()
     data_root, roots = Path(config.data_root), (Path(config.torrent_root),)
-    emit('connect', 0, 0, 'Torrent-Kategorien werden gelesen.')
+    mode = (sources or {}).get('source_mode', 'categories')
+    emit('connect', 0, 0, 'Torrent-Quellen werden gelesen.')
     with closing(create_torrent_client(config)) as client:
         client.login()
-        selected = set(categories)
-        missing = selected.difference(client.categories())
-        if missing:
-            warnings.append('Diese Kategorien sind nicht mehr verfügbar – ' + ', '.join(sorted(missing)))
-        selected.difference_update(missing)
-        torrents = [t for t in client.torrents()
-                    if isinstance(t.get('category'), str) and t['category'] in selected] if selected else []
+        selected = set(categories) if mode != 'tags' else set()
+        if selected:
+            missing = selected.difference(client.categories())
+            if missing:
+                warnings.append('Diese Kategorien sind nicht mehr verfügbar – ' + ', '.join(sorted(missing)))
+                selected.difference_update(missing)
+        scope = dict(sources or {}, categories=selected)
+        torrents = client.torrents() if selected or mode in ('tags', 'any') else []
+        if mode != 'categories' and torrents and not any(isinstance(t.get('tags'), str) for t in torrents):
+            warnings.append('Der Torrent-Client liefert keine lesbaren Tag-Angaben.')
+        torrents = [t for t in torrents if seedvault_tags.matches(scope, t)]
         if torrent_hashes is not None:
             # Inspect the entire selected torrent, including unselected episodes
             # and sidecars, while avoiding unrelated file-list requests.
@@ -128,6 +137,7 @@ def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None)
             _check_cancel(cancel)
             emit('torrents', n, len(torrents), 'Torrent-Dateien werden gelesen.')
             record = _torrent_record(torrent)
+            tags = record.get('tags', [])
             infohash = record['hash']
             if infohash and infohash in seen:
                 warnings.append('Doppelte Torrent-Kennungen wurden nur einmal erfasst.')
@@ -165,15 +175,17 @@ def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None)
                 if disc:
                     allow_hint = False
                     root, kind = disc
-                    unit = (torrent['category'], _path_key(root))
-                    if unit not in disc_roots:
+                    path_key = _path_key(root)
+                    if path_key not in disc_roots:
                         try:
                             _inspect(path, data_root, roots)
                         except _FileError as exc:
                             record.update(status='error', reason=f'Disc nicht lesbar. {exc}')
                             continue
-                        disc_roots.add(unit)
+                        disc_roots.add(path_key)
                         record['discs'].append(dict(path=str(root), kind=kind))
+                        # Keep each distinct source until category and tag filters have been applied.
+                        unit = (record['category'], path_key, tuple(tags))
                         if unit not in discs:
                             # Only names inside the torrent may contribute to a catalog query.
                             save = Path(torrent['save_path'])
@@ -183,6 +195,8 @@ def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None)
                                                torrent_name=record['name'],
                                                resolution=release_resolution(relative, record['name']),
                                                **disc_identity(relative, record['name']))
+                            if tags:
+                                discs[unit]['tags'] = tags
                     continue
                 relative = PurePosixPath(str(row['name']).replace('\\', '/'))
                 extension = relative.suffix.casefold()
@@ -197,6 +211,8 @@ def _collect(config, categories, warnings, emit, cancel, *, torrent_hashes=None)
                 if extension not in VIDEO_EXTENSIONS:
                     continue
                 item = _item(record, row, path, relative)
+                if tags:
+                    item['tags'] = tags
                 if item['id'] in items:
                     warnings.append('Doppelte Torrent-Dateien wurden nur einmal erfasst.')
                     continue
@@ -442,18 +458,18 @@ def _classify(item, source, catalogs, links, store, cancel, on_bytes, *, single_
         _compare(item, catalog, row, source, store, cancel, on_bytes)
 
 
-def scan(config, store, categories, progress, cancel, *, torrent_hashes=None):
-    if not isinstance(categories, (list, tuple)) or not categories or not all(
-            isinstance(c, str) and c.strip() for c in categories):
-        raise ClientError('Zuerst mindestens eine Quellkategorie für SeedVault wählen.')
+def scan(config, store, categories, progress, cancel, *, torrent_hashes=None, sources=None):
+    if (not isinstance(categories, (list, tuple)) or not all(isinstance(c, str) and c.strip() for c in categories)
+            or not seedvault_tags.ready(dict(sources or {}, categories=categories))):
+        raise ClientError('Zuerst die Quellkategorien oder Tags für SeedVault wählen.')
 
     def emit(phase, current, total, detail):
         _check_cancel(cancel)
         progress(dict(phase=phase, current=current, total=total, detail=detail))
 
     warnings = []
-    items, files, discs, single_videos, inventory = _collect(config, categories, warnings, emit, cancel,
-                                                            torrent_hashes=torrent_hashes)
+    items, files, discs, single_videos, inventory = _collect(
+        config, categories, warnings, emit, cancel, torrent_hashes=torrent_hashes, sources=sources)
     links = defaultdict(list)
     sizes = {f.st.st_size for f in files.values() if f.st.st_nlink > 1}
     catalogs = {}
@@ -488,9 +504,17 @@ def scan(config, store, categories, progress, cancel, *, torrent_hashes=None):
     return dict(items=items, discs=discs, torrents=inventory, warnings=list(dict.fromkeys(warnings)))
 
 
-def summarize(snapshot, category=None):
+def summarize(snapshot, category=None, tag=None):
     """A linked version counts once, but never hides the other sources."""
-    items = [item.copy() for item in snapshot['items'] if not category or item['category'] == category]
+    def selected(row):
+        if category is not None and row['category'] != category:
+            return False
+        if tag is None:
+            return True
+        tags = row.get('tags', ())
+        return tag in tags if tag else not tags
+
+    items = [item.copy() for item in snapshot['items'] if selected(item)]
     movies, seasons, discs = {}, defaultdict(dict), defaultdict(list)
     for item in items:
         # Older scans may have used the pack resolution for all episodes.
@@ -507,7 +531,7 @@ def summarize(snapshot, category=None):
             for number in item['episodes']:
                 episodes[number] = episodes.get(number, False) or linked
     for disc in snapshot['discs']:
-        if category and disc['category'] != category:
+        if not selected(disc):
             continue
         discs[_path_key(disc['path'])].append(disc)
     # Keep read-only disc roots out of the media items used for transfers.
@@ -516,11 +540,13 @@ def summarize(snapshot, category=None):
         formats = {d['kind'] for d in sources}
         row = dict(path=sources[0]['path'], kind=formats.pop() if len(formats) == 1 else 'unknown',
                    categories=sorted({d['category'] for d in sources}))
+        if tags := sorted({name for d in sources for name in d.get('tags', ())}):
+            row['tags'] = tags
         resolutions = {d['resolution'] if 'resolution' in d else release_resolution(
             Path(d['path']).name, d.get('torrent_name', '')) for d in sources}
         if len(resolutions) == 1 and (resolution := resolutions.pop()):
             row['resolution'] = resolution
-        # If two categories disagree about the same disc, don't guess a cover.
+        # If two sources disagree about the same disc, don't guess a cover.
         named = {d['cover_key']: d for d in sources if d.get('cover_key')}
         if len(named) == 1:
             source = next(iter(named.values()))
@@ -539,7 +565,7 @@ def summarize(snapshot, category=None):
     # Older snapshots lack skipped or unreadable torrents. Never infer a partial total.
     torrents = torrent_stats = None
     if snapshot.get('torrents') is not None:
-        torrents = [t for t in snapshot['torrents'] if not category or t['category'] == category]
+        torrents = [t for t in snapshot['torrents'] if selected(t)]
         counts = Counter(t['status'] for t in torrents)
         torrent_stats = dict(total=len(torrents), recognized=counts['recognized'], unknown=counts['unknown'],
                              skipped=counts['skipped'], error=counts['error'])

@@ -10,6 +10,7 @@ from . import seedvault_arr as arr
 from . import seedvault_links as links
 from . import seedvault_move as move
 from . import seedvault_naming as naming
+from . import seedvault_tags as tags
 from .clients import ClientError
 from .repair_plan import _sample, _STABLE_STATES, _VIDEO
 from .scanner import _complete, _check_cancel, _torrent_path
@@ -104,25 +105,35 @@ def _guard(imports, infohash, videos, files):
 def _plan(imports, settings, qbit, client, rows, created, cancel):
     item = rows[0][0]
     config, library = imports.config, item['library']
-    category, destination = item['category'], settings[library + '_category']
+    category = item['category']
+    keep = settings.get(library + '_keep_category', False)
+    destination = category if keep else settings[library + '_category']
     available = qbit.categories()
-    if not destination or destination not in available or destination in settings['categories']:
+    if not keep and (not destination or destination not in available or destination in settings['categories']):
         raise ClientError('Bitte zuerst eine verfügbare Zielkategorie in Settings → SeedVault auswählen.')
-    if category not in settings['categories'] or category not in available:
+    if category and category not in available:
         raise ClientError('Die Quellkategorie ist nicht mehr verfügbar.')
+    torrent = _torrent(qbit, item['hash'], {category})
+    if not tags.matches(settings, torrent):
+        raise ClientError('Der Torrent passt nicht mehr zur Quellauswahl. Erneut abgleichen.')
     choices = arr.options(client, config, library)
     title, videos, metadata = arr.prepare(client, config, rows, choices, created)
     _check_cancel(cancel)
-    torrent = _torrent(qbit, item['hash'], {category})
     files = qbit.files(item['hash'])
     save = torrent['save_path']
     plan = links.plan_links(config, videos, files, save, cancel)
     _guard(imports, item['hash'], videos, plan)
     complete = _whole(torrent, files, videos)
+    tag_plan = tags.plan(settings, library, torrent, complete)
+    if tag_plan and (tag_plan['add'] or tag_plan['remove']):
+        if not set(tag_plan['add'] + tag_plan['remove']).issubset(qbit.tags()):
+            raise ClientError('Ein ausgewählter Tag ist in qBittorrent nicht mehr verfügbar.')
     auto = torrent.get('auto_tmm')
     category_path, warning = None, ''
     if not complete:
-        warning = 'Die Auswahl deckt nicht den ganzen Torrent ab. Die Quellkategorie bleibt erhalten.'
+        warning = 'Die Auswahl deckt nicht den ganzen Torrent ab. Kategorie und Tags bleiben erhalten.'
+    elif keep:
+        warning = 'Kategorie und Speicherort bleiben erhalten.'
     elif auto is True:
         try:
             target = qbit.category_target(destination)
@@ -137,6 +148,7 @@ def _plan(imports, settings, qbit, client, rows, created, cancel):
     elif auto is not False:
         warning = 'Torrentverwaltung unbekannt. Der Kategoriewechsel bleibt offen.'
     return dict(infohash=item['hash'], category=category, destination=destination, save_path=save,
+                keep_category=keep, tag_plan=tag_plan,
                 auto_tmm=auto, category_path=category_path,
                 naming=naming.plan_rules(client, title, plan),
                 title=title, videos=videos, metadata=metadata, files=plan, complete=complete, warning=warning)
@@ -153,7 +165,10 @@ def preview(imports, settings, qbit, rows, issue, cancel):
     try:
         with closing(arr.client_for(imports.config, library)) as client:
             plan = _plan(imports, settings, qbit, client, rows, {}, cancel)
+        tag_plan = plan['tag_plan'] or {}
         entry.update(plan['title'], target=plan['videos'][0]['target'], warning=plan['warning'],
+                     destination=plan['destination'], complete=plan['complete'], keep_category=plan['keep_category'],
+                     add_tags=tag_plan.get('add', []), remove_tags=tag_plan.get('remove', []),
                      files=list(naming.preview_files(plan)))
         return entry, (rows, plan)
     except Exception as error:
@@ -172,13 +187,16 @@ def apply(imports, settings, qbit, prepared, created, cancel):
         expected = dict(reviewed['title'], arr_id=created[key]['arr_id']) if key in created else reviewed['title']
         if title != expected or any(plan[k] != reviewed[k] for k in
                 ('infohash', 'category', 'destination', 'save_path', 'auto_tmm', 'category_path',
-                 'files', 'complete', 'warning', 'naming')):
+                 'files', 'complete', 'warning', 'naming', 'tag_plan', 'keep_category')):
             raise ClientError('Der Plan hat sich geändert. Bitte eine neue Vorschau erstellen.')
+        if plan['tag_plan']:
+            tags.guard(_torrent(qbit, plan['infohash'], {plan['category']}, plan['save_path']), plan['tag_plan'])
         if not title['arr_id']:
             title = arr.create(client, title, plan['metadata'])
             created[key] = title
             arr.confirm(client, title, videos, wait=True)
-        _torrent(qbit, plan['infohash'], {plan['category']}, plan['save_path'])
+        current = _torrent(qbit, plan['infohash'], {plan['category']}, plan['save_path'])
+        tags.guard(current, plan['tag_plan'])
         rule = plan['naming'] if plan['naming'] and plan['naming']['enabled'] else None
         initial = naming.initial_files(plan['files']) if rule else plan['files']
         links.apply_links(imports.config, initial, cancel)
@@ -189,6 +207,7 @@ def apply(imports, settings, qbit, prepared, created, cancel):
             return None
         # A retry resumes at naming or category confirmation, never at title creation.
         return dict(infohash=plan['infohash'], save_path=plan['save_path'], category=plan['category'],
+                    keep_category=plan['keep_category'], tag_plan=plan['tag_plan'],
                     auto_tmm=plan['auto_tmm'], category_path=plan['category_path'],
                     complete=plan['complete'], naming=rule,
                     destination=plan['destination'], title=title, files=plan['files'],
@@ -213,15 +232,31 @@ def _check_files(torrent, files, targets):
             raise ClientError('Die Torrent-Dateien sind am aktuellen Speicherort nicht vollständig bestätigt.')
 
 
+def _check_destination(settings, proof):
+    library = proof['title']['library']
+    keep = settings.get(library + '_keep_category', False)
+    destination = proof['destination']
+    if (keep != proof.get('keep_category', False)
+            or (keep and destination != proof['category'])
+            or (not keep and (not destination or destination in settings['categories']
+                              or destination != settings[library + '_category']))):
+        raise ClientError('Die Kategorien haben sich geändert. Ursprüngliche Auswahl prüfen.')
+    tags.check_policy(settings, proof)
+
+
 def completed_movie(config, settings, qbit, proof):
     """A later run may have completed this torrent under a different retry ID."""
     source, destination = proof['category'], proof['destination']
-    if (source not in settings['categories'] or destination in settings['categories']
-            or not destination or destination != settings['radarr_category']):
+    keep = proof.get('keep_category')
+    if keep and not tags.changes(proof):
         return None
+    _check_destination(settings, proof)
     infohash = proof['infohash']
     torrent = _torrent(qbit, infohash, {source, destination})
-    if torrent['category'] == source:
+    if keep:
+        if Path(torrent['save_path']) != Path(proof['save_path']) or not tags.confirmed(torrent, proof):
+            return None
+    elif torrent['category'] == source:
         return None
     save = torrent['save_path']
     videos, linked = move.relocated(proof, save)
@@ -231,7 +266,8 @@ def completed_movie(config, settings, qbit, proof):
         raise ClientError('Die Dateien in der Zielkategorie sind noch nicht vollständig bestätigt.')
     with closing(arr.client_for(config, 'radarr')) as client:
         name = naming.completed_movie(client, config, proof, videos[0], linked)
-    _torrent(qbit, infohash, {destination}, save)
+    if not tags.confirmed(_torrent(qbit, infohash, {destination}, save), proof):
+        return None
     return name
 
 
@@ -241,19 +277,22 @@ def finish(imports, settings, qbit, proof, *, wait, checkpoint, allow_move=False
     library = title['library']
     infohash, save = proof['infohash'], proof['save_path']
     source, destination = proof['category'], proof['destination']
-    if (source not in settings['categories'] or destination in settings['categories']
-            or not destination or destination != settings[library + '_category']):
-        raise ClientError('Die Kategorien haben sich geändert. Ursprüngliche Auswahl prüfen.')
+    _check_destination(settings, proof)
     if not wait and pending_movie(proof):
         name = completed_movie(imports.config, settings, qbit, proof)
         if name:
             proof['names'] = [name]
             return
     _guard(imports, infohash, proof['videos'], proof['files'])
+    if proof.get('tag_plan') and not proof.get('tags_pending'):
+        live = _torrent(qbit, infohash, {source, destination})
+        if live['category'] == source:
+            tags.guard(live, proof['tag_plan'])
 
     def guard_targets(targets):
         _guard(imports, infohash, proof['videos'], targets)
         torrent = _torrent(qbit, infohash, {source}, save)
+        tags.guard(torrent, proof.get('tag_plan'))
         _check_files(torrent, qbit.files(infohash), targets)
 
     with closing(arr.client_for(imports.config, library)) as client:
@@ -267,7 +306,24 @@ def finish(imports, settings, qbit, proof, *, wait, checkpoint, allow_move=False
             arr.confirm(client, title, proof['videos'], verified=True, wait=wait)
     if not proof.get('complete', True):
         return
-    _change_category(imports, qbit, proof, checkpoint, allow_move)
+    if not proof.get('keep_category') and not proof.get('tags_pending'):
+        _change_category(imports, qbit, proof, checkpoint, allow_move)
+
+    def verified_target():
+        target = proof.get('category_path') or save
+        current = _torrent(qbit, infohash, {destination}, target)
+        videos, linked = move.relocated(proof, target)
+        _guard(imports, infohash, videos, linked)
+        files = qbit.files(infohash)
+        if not _whole(current, files, videos):
+            raise ClientError('Die Torrent-Dateien sind nicht vollständig bestätigt.')
+        _check_files(current, files, linked)
+        links.verify_links(imports.config, linked)
+        return _torrent(qbit, infohash, {destination}, target)
+
+    if proof.get('keep_category') and not tags.changes(proof):
+        verified_target()
+    tags.apply(qbit, proof, verified_target, checkpoint)
 
 
 def _change_category(imports, qbit, proof, checkpoint, allow_move):
@@ -285,7 +341,7 @@ def _change_category(imports, qbit, proof, checkpoint, allow_move):
         raise ClientError('Die automatische Torrentverwaltung ist für diesen Torrent nicht mehr aktiv.')
 
     if torrent['category'] == source:
-        if source not in available or Path(torrent['save_path']) != Path(save):
+        if (source and source not in available) or Path(torrent['save_path']) != Path(save):
             raise ClientError('Quellkategorie oder ursprünglicher Speicherort nicht mehr bestätigt.')
         files = qbit.files(infohash)
         if not _whole(torrent, files, proof['videos']):
@@ -314,6 +370,7 @@ def _change_category(imports, qbit, proof, checkpoint, allow_move):
                 proof['category_path'] = target
                 checkpoint(proof)
         latest = _torrent(qbit, infohash, {source}, save)
+        tags.guard(latest, proof.get('tag_plan'))
         if latest.get('auto_tmm') is not auto:
             raise ClientError('Die Torrentverwaltung hat sich vor dem Wechsel geändert. Erneut prüfen.')
         qbit.set_category(infohash, destination)
@@ -329,6 +386,8 @@ def _change_category(imports, qbit, proof, checkpoint, allow_move):
     if result.get('auto_tmm') is not auto or not _whole(result, qbit.files(infohash), videos):
         raise ClientError('Torrentverwaltung oder Dateien am Ziel noch nicht bestätigt.')
     links.verify_links(imports.config, linked)
+    if auto and not proof.get('category_path'):
+        proof['category_path'] = target
 
 
 def _await_category(qbit, infohash, source, destination, auto, target):

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from flask import jsonify, request
 
-from . import release_arr, release_plan, release_refresh, release_sources
+from . import library_tags, release_arr, release_plan, release_refresh, release_sources
 from .clients import ClientError, create_torrent_client
 from .history import record_history
 from .release_files import discard_backup, inspect_video, paths, retain, verify_backup
@@ -111,6 +111,8 @@ class ReleaseManager:
                 choices = _selected(job, data)
                 if job['trackers'] != release_plan.trackers(self.store):
                     raise ClientError('Die Tracker-Auswahl hat sich geändert. Bitte erneut prüfen.')
+                if job['tag_binding'] != library_tags.binding(scans, job['library']):
+                    raise ClientError('Die Tag-Regeln haben sich geändert. Bitte erneut prüfen.')
                 if not scans.config.repair_enabled:
                     raise PermissionError('Schreibfunktionen in Settings aktivieren.')
                 self.imports._check_enabled()
@@ -129,8 +131,10 @@ class ReleaseManager:
         with self.scans.lock:
             _check_cancel(self.scans.cancel)
             job['expires'] = time.monotonic() + _LIFETIME
+            job['tag_binding'] = library_tags.binding(self.scans, job['library'])
             self.job = job
             self.state['plan'] = dict(plan_id=job['plan_id'], title=job['title'], library=job['library'], rows=rows,
+                                      tag_notice=library_tags.notice(self.scans, job['library']),
                                       expires_at=(datetime.now(timezone.utc) + timedelta(seconds=_LIFETIME)).isoformat())
         count = sum(bool(row['options']) for row in rows)
         self._history(job['library'], job['title'], 'preview', 'success',
@@ -211,6 +215,7 @@ class ReleaseManager:
 
     def _finalize(self, planner, pending, refreshed):
         # A failure for one episode never authorizes or prevents cleanup for another.
+        completed = {}
         for file_id, item in list(pending.items()):
             entry, result = item['entry'], item['result']
             status = 'uncertain'
@@ -222,6 +227,8 @@ class ReleaseManager:
                     discard_backup(item['token'])
                     message = 'Release ersetzt. Neuer Hardlink bestätigt und alte Sicherung gelöscht.'
                     entry['backup_id'] = ''
+                    completed[file_id] = dict(hash=item['source']['hash'], source=item['source']['path'],
+                                              target=result['target'])
             except (ClientError, _FileError, OSError):
                 pass
             with self.scans.lock:
@@ -230,8 +237,9 @@ class ReleaseManager:
                           message, entry['backup_id'])
             del pending[file_id]
             self._checkpoint([item['entry'] for item in pending.values()] or None)
+        return completed
 
-    def _refresh(self, planner, job, client, submitted, inventory, pending):
+    def _refresh(self, planner, job, client, submitted, inventory, pending, choices):
         refreshed = {}
         try:
             refreshed = release_refresh.refresh(self.scans, planner, job, client, submitted, inventory)
@@ -239,7 +247,15 @@ class ReleaseManager:
             # Each individual history entry already carries its own backup location.
             return 'Nachscan fehlgeschlagen. Sicherungen bleiben erhalten. Bitte die Bibliothek prüfen.'
         finally:
-            self._finalize(planner, pending, refreshed)
+            completed = self._finalize(planner, pending, refreshed)
+        if job['tag_binding']:
+            # One failed or uncertain episode precludes changing the tags of its entire torrent.
+            skipped = {c['source']['hash'] for c in choices if c['row']['id'] not in completed}
+            pairs = [pair for pair in completed.values() if pair['hash'] not in skipped]
+            if pairs:
+                message = library_tags.apply_linked(self.scans, job['library'], pairs)
+                with self.scans.lock:
+                    self.state['tag_result'] = message
 
     def _run(self, job, choices):
         scans = self.scans
@@ -269,7 +285,7 @@ class ReleaseManager:
                                 self._history(library, job['title'], action, 'error', error)
                                 break
                     if submitted:
-                        warning = self._refresh(planner, job, client, submitted, inventory, pending)
+                        warning = self._refresh(planner, job, client, submitted, inventory, pending, choices)
                         if warning:
                             error = ' '.join(filter(None, (error, warning)))
         except _Cancelled:

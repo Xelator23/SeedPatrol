@@ -14,7 +14,8 @@ from uuid import uuid4
 from flask import Response, jsonify, request
 
 from . import instances, seedvault_arr as arr, seedvault_scan as inventory, seedvault_transfer as transfer
-from .clients import ClientError, create_torrent_client
+from . import seedvault_tags as tags
+from .clients import ClientError, create_torrent_client, valid_tag_name
 from .history import record_history
 from .scanner import _Cancelled, _check_cancel
 from .seedvault_artwork import load_poster
@@ -29,7 +30,7 @@ def _text(value, maximum=255, *, empty=False):
 
 def _settings(data):
     keys = {'enabled', 'categories', 'radarr_category', 'sonarr_category', 'presets'}
-    if not isinstance(data, dict) or set(data) - {'targets'} != keys or type(data['enabled']) is not bool:
+    if not isinstance(data, dict) or set(data) - {'targets'} - tags.OPTIONS != keys or type(data['enabled']) is not bool:
         raise ClientError('Ungültige SeedVault-Einstellungen.')
     categories, presets = data['categories'], data['presets']
     if (not isinstance(categories, list) or not all(_text(c) for c in categories)
@@ -39,6 +40,7 @@ def _settings(data):
         target = data[library + '_category']
         if not _text(target, empty=True) or target in categories:
             raise ClientError('Zielkategorien müssen außerhalb der SeedVault-Auswahl liegen.')
+    tags.validate(data)
     names = set()
     for p in presets:
         if (not isinstance(p, dict) or set(p) != {'library', 'name', 'profile_id', 'root', 'series_type'}
@@ -71,11 +73,12 @@ def _validate_sources(original, fresh, items):
 
 
 def _options(config):
-    result = dict(categories=[], warnings=[])
+    result = dict(categories=[], tags=[], warnings=[])
     try:
         with closing(create_torrent_client(config)) as qbit:
             qbit.login()
             result['categories'] = qbit.categories()
+            result['tags'] = [name for name in qbit.tags() if valid_tag_name(name)]
     except ClientError as error:
         result['warnings'].append(str(error))
     for library in ('radarr', 'sonarr'):
@@ -206,7 +209,9 @@ class SeedVault:
             targets = data.get('targets', self.targets)
             self._resolve(targets)
             with self.store.lock, self.store.db:
-                if set(data['categories']) != set(self.settings()['categories']):
+                previous = self.settings()
+                if (set(data['categories']) != set(previous['categories'])
+                        or tags.scope(data) != tags.scope(previous)):
                     self.store._put(self.prefix + 'snapshot', None)
                 shared = dict(data, targets=targets)
                 defaults = self.store._get(self.settings_key, {}).get('presets', [])
@@ -222,24 +227,33 @@ class SeedVault:
 
     def _snapshot(self, settings):
         snapshot = self._get('snapshot') if settings['enabled'] else None
-        if not snapshot or sorted(settings['categories']) != snapshot.get('categories'):
+        if (not snapshot or sorted(settings['categories']) != snapshot.get('categories')
+                or tags.scope(settings) != snapshot.get('tag_scope')):
             return dict(scanned_at=None, items=[], discs=[], warnings=[])
         inventory.restore_disc_names(snapshot)
         return snapshot
 
-    def results(self, category, *, with_covers=False):
+    def results(self, category, *, tag=None, with_covers=False):
         covers = None
         with self.scans.lock:
             settings = self.settings()
-            if category and category not in settings['categories']:
-                raise ClientError('Diese Kategorie wurde nicht ausgewählt.')
             snapshot = self._snapshot(settings)
+            torrents = snapshot.get('torrents') or []
+            categories = set(settings['categories']) | {t['category'] for t in torrents}
+            # Scans predating tag support cannot distinguish untagged from unknown.
+            available_tags = ({name for t in torrents for name in (t.get('tags') or [''])}
+                              if 'tag_scope' in snapshot else set())
+            if category is not None and category not in categories:
+                raise ClientError('Diese Kategorie wurde nicht ausgewählt.')
+            if tag is not None and tag not in available_tags:
+                raise ClientError('Dieser Tag ist im aktuellen Bestand nicht verfügbar.')
             if with_covers and snapshot['scanned_at']:
                 # Bind only already-known covers to this inventory. A GET never queries a catalog.
                 if self.covers is None or self.covers.expired():
                     self.covers = VaultCovers(self, snapshot)
                 covers = self.covers.status()
-        result = inventory.summarize(snapshot, category)
+        result = inventory.summarize(snapshot, category, tag)
+        result.update(available_categories=sorted(categories), available_tags=sorted(available_tags))
         result['scanned_at'] = snapshot['scanned_at']
         if covers:
             keys = {item['key'] or item.get('cover_key') for item in result['items'] if item['status'] != 'linked'}
@@ -286,8 +300,11 @@ class SeedVault:
                         message = 'Hardlinks erstellt. Kategoriewechsel offen.'
                     entry = dict(retry_id=key, title=proof['title']['title'], message=message,
                                  restore_link=bool(proof.get('restore_link')),
+                                 keep_category=bool(proof.get('keep_category')),
+                                 tags_pending=bool(proof.get('tags_pending')),
                                  naming_pending=bool(proof.get('naming')), destination=proof['destination'],
-                                 confirm_move=bool(proof.get('complete', True) and not proof.get('category_path')
+                                 confirm_move=bool(not proof.get('keep_category') and not proof.get('tags_pending')
+                                                   and proof.get('complete', True) and not proof.get('category_path')
                                                    and proof.get('auto_tmm') is not False))
                     if self.multi:
                         entry.update(targets=proof['targets'], library=proof['title']['library'])
@@ -307,8 +324,8 @@ class SeedVault:
             if self.scans.state['running']:
                 raise ClientError('Es läuft bereits ein Vorgang.')
             settings = self.settings()
-            if not settings['enabled'] or not settings['categories']:
-                raise ClientError('SeedVault in Settings aktivieren und Quellkategorien auswählen.')
+            if not settings['enabled'] or not tags.ready(settings):
+                raise ClientError('SeedVault in Settings aktivieren und passende Quellen auswählen.')
             if action != 'scan':
                 if not self.scans.config.repair_enabled:
                     raise ClientError('Für Übernahmen REPAIR_ENABLED und Schreibzugriff auf die Daten aktivieren.')
@@ -355,9 +372,12 @@ class SeedVault:
             self.scans.progress({k: v for k, v in data.items() if k != 'phase'})
 
     def _scan(self, settings):
-        snapshot = inventory.scan(self.config, self.store, settings['categories'], self._progress, self.scans.cancel)
+        selection = {'sources': settings} if tags.scope(settings) else {}
+        snapshot = inventory.scan(self.config, self.store, settings['categories'], self._progress, self.scans.cancel,
+                                  **selection)
         self._reconcile_movies(settings, snapshot)
-        snapshot.update(scanned_at=datetime.now(timezone.utc).isoformat(), categories=sorted(settings['categories']))
+        snapshot.update(scanned_at=datetime.now(timezone.utc).isoformat(), categories=sorted(settings['categories']),
+                        tag_scope=tags.scope(settings))
         with self.scans.lock:
             self._save('snapshot', snapshot)
             if self.covers and not self.covers.reuse(snapshot):
@@ -408,8 +428,9 @@ class SeedVault:
         if self.transfer.targets != self.targets:
             selected = {row['id'] for row in items}
             hashes = {row['hash'] for row in snapshot['items'] if row['id'] in selected}
+            selection = {'sources': settings} if tags.scope(settings) else {}
             fresh = inventory.scan(self.transfer.config, self.store, settings['categories'],
-                                   self._progress, self.scans.cancel, torrent_hashes=hashes)
+                                   self._progress, self.scans.cancel, torrent_hashes=hashes, **selection)
             _validate_sources(snapshot, fresh, items)
             snapshot = fresh
         matches = self._get('metadata', {})
@@ -465,13 +486,22 @@ class SeedVault:
             if isinstance(exc, MissingMovieLink):
                 proof['restore_link'] = True
             phase = 'Dateibenennung offen.' if proof.get('naming') else 'Hardlinks erstellt. Kategoriewechsel offen.'
+            if proof.get('tags_pending'):
+                phase = 'Hardlinks bestätigt. Tag-Änderung offen.'
+            elif proof.get('keep_category') and not proof.get('naming'):
+                phase = 'Bestätigung der Übernahme offen.'
             detail = phase + ' ' + transfer.message(exc)
             self._remember(key, dict(proof, message=detail))
             self._result(proof['title'], 'pending', detail, key, proof.get('names'))
             return
         self._remember(key)
-        detail = ('Hardlinks bestätigt. Neue Kategorie „' + proof['destination'] + '“.'
-                  if proof.get('complete', True) else 'Auswahl verlinkt. Der Torrent bleibt in der Quellkategorie.')
+        if not proof.get('complete', True):
+            detail = 'Auswahl verlinkt. Der Torrent bleibt in der Quellkategorie.'
+        else:
+            detail = ('Hardlinks bestätigt. Kategorie beibehalten.' if proof.get('keep_category') else
+                      'Hardlinks bestätigt. Neue Kategorie „' + proof['destination'] + '“.')
+            if tags.changes(proof):
+                detail += ' Tag-Änderungen bestätigt.'
         self._result(proof['title'], 'completed', detail, names=proof.get('names'))
 
     def _apply(self, settings, qbit, entries):
@@ -503,7 +533,7 @@ class SeedVault:
                 report = self._scan(settings)
                 warnings = report['warnings']
                 self._history(f'Abgleich mit {len(warnings)} Hinweisen. {warnings[0]}' if warnings
-                              else 'Abgleich der ausgewählten Kategorien abgeschlossen.')
+                              else 'Abgleich der ausgewählten Quellen abgeschlossen.')
             else:
                 with closing(create_torrent_client(self.transfer.config)) as qbit:
                     qbit.login()
@@ -580,7 +610,8 @@ def register_seedvault(app, scans, imports):
             if action == 'options':
                 return jsonify(vault.options(request.args))
             if action == 'results':
-                return jsonify(vault.results(request.args.get('category'), with_covers=request.args.get('covers') == '1'))
+                return jsonify(vault.results(request.args.get('category'), tag=request.args.get('tag'),
+                                             with_covers=request.args.get('covers') == '1'))
             if action == 'status':
                 return jsonify(vault.status())
             return jsonify(error='Unbekannte SeedVault-Funktion.'), 404

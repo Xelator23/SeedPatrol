@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 
+from . import library_tags
 from .clients import ClientError
 from .history import record_history, worker_event
 from .repair_fs import execute_repair, recover_repairs
@@ -157,8 +158,14 @@ class RepairManager:
         self.scans.progress(update)
 
     def _live_plan(self, movie_id, tracker_id, library, scope):
-        return prepare_repair(self.config, self.store, movie_id, tracker_id,
+        plan = prepare_repair(self.config, self.store, movie_id, tracker_id,
                               self._progress, self.scans.cancel, library, **(dict(series_scope=scope) if scope else {}))
+        if any(f['kind'] == 'video' and not f.get('already_linked') for f in plan['files']):
+            binding = library_tags.binding(self.scans, library)
+            if binding:
+                notice = library_tags.notice(self.scans, library)
+                plan = dict(plan, tag_binding=binding, warnings=[*plan.get('warnings', []), notice])
+        return plan
 
     def _prepare(self, movie_id, tracker_id, library, scope):
         plan = self._live_plan(movie_id, tracker_id, library, scope)
@@ -183,6 +190,7 @@ class RepairManager:
             fields = ('target', 'kind', 'target_signature', 'sha256', 'replacement_target')
             return sorted(tuple(item.get(key) for key in fields) for item in value.get('remove_files', []))
         if (fresh.get('library', 'radarr') != plan['library']
+                or fresh.get('tag_binding') != plan.get('tag_binding')
                 or fresh.get('series_scope') != plan.get('series_scope')
                 or fresh.get('tracker_hosts') != plan.get('tracker_hosts')
                 or fresh.get('episodes') != plan.get('episodes')
@@ -211,9 +219,19 @@ class RepairManager:
         except Exception as error:
             logger.error('Repair snapshot refresh failed (%s)', type(error).__name__)
             public['message'] = 'Hardlinks hergestellt und geprüft. Bitte einen normalen Scan zum Aktualisieren der Anzeige starten.'
+        if public['linked_count']:
+            public['message'] = self._tag_links(plan, [plan], public['message'])
         with self.scans.lock:
             self._result = public
         return True
+
+    def _tag_links(self, plan, completed, message):
+        if not plan.get('tag_binding'):
+            return message
+        pairs = [dict(hash=item['torrent_hash'], source=f['source'], target=f['target'])
+                 for item in completed for f in item['files'] if f['kind'] == 'video' and not f.get('already_linked')]
+        outcome = library_tags.apply_linked(self.scans, plan['library'], pairs)
+        return ' '.join(filter(None, (message, outcome)))
 
     def _apply_series(self, plan):
         """One reviewed selection, one recoverable transaction per episode file."""
@@ -243,6 +261,8 @@ class RepairManager:
                 except Exception as error:
                     logger.error('Series repair snapshot refresh failed (%s)', type(error).__name__)
                     message += ' Bitte einen normalen Scan zum Aktualisieren der Anzeige starten.'
+                if count == total:
+                    message = self._tag_links(plan, completed, message)
                 with self.scans.lock:
                     self._result = dict(movie_id=None, library='sonarr', series_scope=plan['series_scope'],
                                         title=plan['movie_title'], message=message, linked_count=count,

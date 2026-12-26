@@ -8,7 +8,8 @@ import re
 
 logger = logging.getLogger(__name__)
 _KINDS = {'scan': 'Bibliotheksscan', 'sha': 'SHA-Prüfung', 'repair': 'Hardlink-Reparatur',
-          'import': 'Torrent-Import', 'qui': 'Qui Cross-Seed', 'seedvault': 'SeedVault', 'release': 'Release ersetzen'}
+          'import': 'Torrent-Import', 'qui': 'Qui Cross-Seed', 'seedvault': 'SeedVault', 'release': 'Release ersetzen',
+          'tags': 'Tags abgleichen'}
 _STATUSES = {'success', 'error', 'cancelled'}
 _COUNTS = {'movie_count', 'library_count', 'series_count', 'episode_count', 'excluded_no_file', 'warning_count', 'file_count', 'tracker_count',
            'linked_count', 'already_linked_count', 'removed_count', 'missing_nfo_count', 'missing_subtitle_count', 'bytes_done', 'bytes_total',

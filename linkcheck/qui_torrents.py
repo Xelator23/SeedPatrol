@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from .clients import _CATEGORY_PREFERENCES, _category_preferences, _export_torrent
+from .clients import MAX_TORRENT_TAG_CHARS, _CATEGORY_PREFERENCES, _category_preferences, _export_torrent, _tag_parameter
 from .config import optional_instance_id
 from .qui import QuiClient, QuiError, _path
 
@@ -154,9 +154,11 @@ class QuiTorrentClient(QuiClient):
         if type(progress) not in (int, float) or not 0 <= progress <= 1 or not math.isfinite(progress):
             raise QuiError('Qui: Torrent-Fortschritt konnte nicht sicher gelesen werden.')
         result['progress'] = progress
-        for key in ('content_path', 'category', 'tags', 'download_path'):
+        for key in ('content_path', 'category', 'download_path'):
             if key in row:
                 result[key] = _string(row[key])
+        if 'tags' in row:
+            result['tags'] = _string(row['tags'], MAX_TORRENT_TAG_CHARS)
         for key in ('size', 'total_size', 'amount_left'):
             if key in row:
                 if type(row[key]) is not int or not 0 <= row[key] <= (1 << 63) - 1:
@@ -291,17 +293,28 @@ class QuiTorrentClient(QuiClient):
     def set_category(self, torrent_hash, category):
         self._bulk('setCategory', torrent_hash, category=category)
 
+    def tags(self):
+        names = self._read('tags')
+        if (not isinstance(names, list) or len(names) > 10000
+                or not all(isinstance(name, str) for name in names)):
+            raise QuiError('Qui: Tags konnten nicht gelesen werden.')
+        return sorted(set(names))
+
+    def add_tags(self, torrent_hash, tags):
+        self._bulk('addTags', torrent_hash, tags=tags)
+
+    def remove_tags(self, torrent_hash, tags):
+        self._bulk('removeTags', torrent_hash, tags=tags)
+
     def import_options(self):
-        categories, tags = self._read('categories'), self._read('tags')
-        if (not isinstance(categories, dict) or len(categories) > 10000 or not isinstance(tags, list)
-                or len(tags) > 10000 or not all(isinstance(tag, str) for tag in tags)):
-            raise QuiError('Qui: Kategorien oder Tags konnten nicht gelesen werden.')
+        categories = self._category_data()
         result = []
         for name, row in categories.items():
             if not isinstance(row, dict):
                 raise QuiError('Qui: ungültige Kategorie.')
             result.append(dict(name=_string(name, 200), save_path=_string(row.get('savePath', ''))))
-        return dict(categories=sorted(result, key=lambda row: row['name']), tags=sorted(set(_string(tag, 200) for tag in tags)))
+        return dict(categories=sorted(result, key=lambda row: row['name']),
+                    tags=[_string(tag, 200) for tag in self.tags()])
 
     def import_preflight(self):
         # A failed refresh must never leave a previous successful proof usable.
@@ -352,9 +365,11 @@ class QuiTorrentClient(QuiClient):
                 or value.get('failedFiles') or value.get('failedURLs')):
             raise QuiError('Qui: Torrent-Import wurde nicht eindeutig bestätigt. Zustand direkt in Qui prüfen.', uncertain=True)
 
-    def _bulk(self, action, torrent_hash, *, category=None):
+    def _bulk(self, action, torrent_hash, *, category=None, tags=None):
         payload = {'action': action, 'hashes': [_hash(torrent_hash)]}
-        if category is not None:
+        if action in ('addTags', 'removeTags'):
+            payload['tags'] = _tag_parameter(tags, self.service, error=QuiError)
+        elif category is not None:
             payload['category'] = category
         value, _ = self._json_request('POST', self.prefix + '/torrents/bulk-action',
             payload=payload)

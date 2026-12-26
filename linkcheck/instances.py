@@ -5,11 +5,23 @@ from pathlib import Path
 from uuid import uuid4
 
 from .config import validate_series_root
+from .torrent_tags import valid_names
 from .settings import (PROOF_FIELDS, SONARR_PROOF_FIELDS, apply_settings, proof_changed,
                        sonarr_proof_changed)
 
 
 FIELDS = {'radarr': PROOF_FIELDS, 'sonarr': SONARR_PROOF_FIELDS}
+TAG_FIELDS = ('add_tags', 'remove_tags')
+
+
+def tag_rules(row, previous=None):
+    """Omitted values preserve existing rules, explicit empty lists clear them."""
+    result = {k: row.get(k, (previous or {}).get(k, [])) for k in TAG_FIELDS}
+    if not all(valid_names(v) for v in result.values()):
+        raise ValueError('Bitte höchstens 100 verschiedene, gültige qBittorrent-Tags pro Auswahl angeben.')
+    if set(result['add_tags']).intersection(result['remove_tags']):
+        raise ValueError('Denselben qBittorrent-Tag nur hinzufügen oder entfernen.')
+    return result
 
 
 def connection(library, row):
@@ -49,6 +61,7 @@ def public(registry, *, details=False):
             item = dict(id=row['id'], name=row['name'])
             if details:
                 item.update(connection(library, row))
+                item.update(tag_rules(row))
                 item[key + '_configured'] = bool(item.pop(key))
             result[library].append(item)
     return dict(instances=result, active_instances=registry['active_instances'],
@@ -79,10 +92,12 @@ def _edit_library(config, library, rows, registry):
             raise ValueError('Instanznamen müssen pro Dienst eindeutig sein.')
         names.add(name.casefold())
         ids.add(identity)
+        tags = tag_rules(row, saved.get(identity))
+        row = {k: v for k, v in row.items() if k not in TAG_FIELDS}
         if identity == active:
             if set(row) != {'id', 'name'}:
                 raise ValueError('Die aktive Instanz über die Verbindungsfelder bearbeiten.')
-            result.append(_row(config, library, identity, name))
+            result.append(dict(_row(config, library, identity, name), **tags))
             continue
         url, browser, secret, root = FIELDS[library]
         if set(row) - {'id', 'name', url, browser, secret, root} or not {url, browser, root} <= set(row):
@@ -100,7 +115,7 @@ def _edit_library(config, library, rows, registry):
         candidate = apply_settings(config, {**values, secret: key}, stored=True)
         if previous and previous[secret] and not row.get(secret) and getattr(candidate, url) != previous[url]:
             raise ValueError('Für eine geänderte API-Adresse den API-Key erneut eingeben.')
-        result.append(_row(candidate, library, identity, name))
+        result.append(dict(_row(candidate, library, identity, name), **tags))
     if active not in ids:
         raise ValueError('Vor dem Entfernen bitte eine andere Instanz auswählen.')
     return result

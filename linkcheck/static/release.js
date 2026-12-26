@@ -124,6 +124,7 @@ function createReleaseView({
     if (rows.length) {
       const source = state.data.config?.torrent_backend === 'qui' ? 'Qui' : 'qBittorrent';
       body.append(el('p', 'small muted', 'Die Alternativen stammen aus ' + source + ' und gehören zu deinen ausgewählten Trackern. Markiere nur die Dateien, die du ersetzen möchtest. Ein Strich steht für fehlende Angaben.'));
+      if (plan.tag_notice) body.append(el('p', 'small muted', plan.tag_notice));
     }
     if (skipped.length) {
       const details = el('details', 'release-skipped');
@@ -143,6 +144,7 @@ function createReleaseView({
       el('p', '', target + ' ersetzt die markierten Dateien durch Hardlinks. Die Torrent-Quellen bleiben am bisherigen Ort. Der Checker scannt anschließend nur ' + scope + '.'),
       el('p', 'release-warning', 'Sobald der neue Hardlink und die Zuordnung bestätigt sind, löscht der Checker die Sicherung der alten Fassung samt gesicherten NFOs und Untertiteln. Bei unklaren Ergebnissen bleibt die jeweilige Sicherung erhalten.')
     );
+    if (plan.tag_notice) body.append(el('p', 'small muted', plan.tag_notice));
     const selected = rows.filter(r => r.selected);
     for (const row of selected) {
       const option = row.options[row.index], card = el('section', 'release-row');
@@ -231,7 +233,10 @@ function createReleaseView({
       body.replaceChildren();
       if (running) body.append(el('p', 'small muted', 'Du kannst dieses Fenster schließen. Der Vorgang läuft im Hintergrund weiter.'));
       else if (plan) reviewing ? confirmation(plan) : preview(plan);
-      else if (job.results?.length) outcome(job.results);
+      else if (job.results?.length) {
+        if (job.tag_result) body.append(el('p', '', job.tag_result));
+        outcome(job.results);
+      }
       else if (!error && !job.error) body.append(el('p', '', 'Keine Vorschau verfügbar. Bitte den Vergleich erneut starten.'));
       dialog.scrollTop = 0;
     }

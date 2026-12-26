@@ -7,10 +7,12 @@ const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../linkcheck/static/seedvault.js'), 'utf8');
 const { selectSeedVaultSource: select, seedVaultRequest: request, seedVaultTargetChoices, appendSeedVaultFiles, seedVaultRetryLabel,
+  seedVaultReady, seedVaultSettings, seedVaultCanTransfer, seedVaultSourcePrompt, seedVaultResultsPath, seedVaultChanges, seedVaultPendingHeading,
   seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,
   seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,
   seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution } =
   vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, seedVaultTargetChoices, appendSeedVaultFiles, seedVaultRetryLabel,' +
+    'seedVaultReady, seedVaultSettings, seedVaultCanTransfer, seedVaultSourcePrompt, seedVaultResultsPath, seedVaultChanges, seedVaultPendingHeading,' +
     'seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,' +
     'seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,' +
     'seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultPartsAtResolution})');
@@ -20,6 +22,82 @@ const anime = { profile_id: 7, root: '/library/anime', series_type: 'anime', nam
 const el = (tag, css, text) => ({ tag, css, text, dataset: {}, setAttribute(name, value) { this[name] = value; },
   children: [], append(...nodes) { this.children.push(...nodes); },
   replaceChildren() { this.children.length = 0; } });
+
+test('old settings stay category-only and each active source group needs a selection', () => {
+  const legacy = { enabled: true, categories: ['Archiv'] };
+  assert.equal(seedVaultReady(legacy), true);
+  assert.equal(seedVaultReady({ ...legacy, enabled: false }), false);
+  assert.equal(seedVaultReady({ enabled: true, tags: ['HD'] }), false);
+  assert.equal(seedVaultReady({ ...legacy, source_mode: 'tags' }), false);
+  assert.equal(seedVaultReady({ enabled: true, source_mode: 'tags', categories: [], tags: ['HD'] }), true);
+  for (const source_mode of ['any', 'both']) {
+    const config = { ...legacy, source_mode, tags: ['HD', 'UHD'] };
+    assert.equal(seedVaultReady(config), true);
+    assert.equal(seedVaultReady({ ...config, categories: [] }), false);
+    assert.equal(seedVaultReady({ ...config, tags: [] }), false);
+    assert.match(seedVaultSourcePrompt({ ...legacy, source_mode }), /mindestens einen Tag/);
+    assert.match(seedVaultSourcePrompt({ ...config, categories: [] }), /mindestens eine Kategorie/);
+    assert.match(seedVaultSourcePrompt({ ...config, categories: [], tags: [] }), /eine Kategorie und einen Tag/);
+  }
+});
+
+test('saving ignores hidden source and transfer choices without mutating the draft', () => {
+  const draft = { enabled: true, source_mode: 'tags', tags: ['HD'], categories: ['Filme'],
+    radarr_category: 'Filme', radarr_keep_category: true, radarr_add_tags: ['Geprüft'], radarr_remove_tags: ['HD'],
+    sonarr_category: '', sonarr_add_tags: ['Serie'], sonarr_remove_tags: ['Neu'] };
+  const saved = structuredClone(seedVaultSettings(draft));
+  assert.deepEqual(saved.categories, []);
+  assert.deepEqual(saved.tags, ['HD']);
+  assert.equal(saved.radarr_category, '');
+  assert.equal(seedVaultCanTransfer(saved, 'radarr'), true);
+  assert.deepEqual(saved.radarr_add_tags, ['Geprüft']);
+  assert.deepEqual(saved.radarr_remove_tags, ['HD']);
+  assert.equal(seedVaultCanTransfer(saved, 'sonarr'), false);
+  assert.deepEqual(saved.sonarr_add_tags, []);
+  assert.deepEqual(saved.sonarr_remove_tags, []);
+  assert.equal(draft.radarr_category, 'Filme');
+  assert.deepEqual(draft.sonarr_add_tags, ['Serie']);
+  const categoriesOnly = seedVaultSettings({ ...draft, source_mode: 'categories', sonarr_category: 'Serien' });
+  assert.deepEqual([...categoriesOnly.tags], []);
+  assert.deepEqual([...categoriesOnly.categories], ['Filme']);
+  assert.equal(seedVaultCanTransfer(categoriesOnly, 'sonarr'), true);
+  assert.deepEqual([...categoriesOnly.sonarr_add_tags], ['Serie']);
+  for (const source_mode of ['any', 'both']) {
+    const both = seedVaultSettings({ ...draft, source_mode });
+    assert.deepEqual([...both.categories], ['Filme']);
+    assert.deepEqual([...both.tags], ['HD']);
+  }
+});
+
+test('inventory requests distinguish all, no tag, no category and encoded names', () => {
+  assert.equal(seedVaultResultsPath(null, null), 'results?covers=1');
+  assert.equal(seedVaultResultsPath('', ''), 'results?covers=1&category=&tag=');
+  assert.equal(seedVaultResultsPath(null, '4K & HDR'), 'results?covers=1&tag=4K%20%26%20HDR');
+  assert.equal(seedVaultResultsPath('TV/DE', null), 'results?covers=1&category=TV%2FDE');
+  assert.equal(seedVaultResultsPath('A+B', 'Prüfen#2'), 'results?covers=1&category=A%2BB&tag=Pr%C3%BCfen%232');
+});
+
+test('transfer previews show the actual tag changes and never announce changes for partial packs', () => {
+  const entry = { category: '', destination: '', keep_category: true, complete: true,
+    add_tags: ['Geprüft', 'Archiv'], remove_tags: ['Neu'] };
+  assert.deepEqual([...seedVaultChanges(entry)], [
+    'Kategorie · Ohne Kategorie (unverändert)', 'Tags hinzufügen · Geprüft, Archiv', 'Tags entfernen · Neu'
+  ]);
+  assert.deepEqual([...seedVaultChanges({ ...entry, category: 'A', destination: 'B', keep_category: false, complete: false })],
+    ['Kategorie · A (unverändert)']);
+  assert.deepEqual([...seedVaultChanges({ category: 'A', destination: 'B' })], ['Kategorie · A → B']);
+});
+
+test('tag retries are distinguishable from mixed transfers and pending category changes', () => {
+  assert.equal(seedVaultPendingHeading([{ tags_pending: true }]), 'Offene Tag-Änderungen');
+  assert.equal(seedVaultPendingHeading([{ tags_pending: true }, { naming_pending: true }]), 'Offene Übernahmen');
+  assert.equal(seedVaultPendingHeading([{}]), 'Offene Kategoriewechsel');
+  assert.equal(seedVaultPendingHeading([{ keep_category: true }]), 'Offene Übernahmen');
+  assert.equal(seedVaultRetryLabel({ keep_category: true }), 'Übernahme erneut prüfen');
+  assert.equal(seedVaultRetryLabel({ keep_category: true, tags_pending: true }), 'Tags erneut prüfen');
+  assert.equal(seedVaultRetryLabel({ tags_pending: true }), 'Tags erneut prüfen');
+  assert.deepEqual({ ...seedVaultRetryRequest({ retry_id: 'tags', tags_pending: true }) }, { retry_id: 'tags' });
+});
 
 function posterGrid() {
   const requests = [];
@@ -272,7 +350,7 @@ test('torrent inventory retains releases, linked files, packs, discs and rows wi
   const torrents = [
     { hash: 'a', name: 'Film.1080p' }, { hash: 'b', name: 'Film.2160p' }, { hash: 'c', name: 'Pack' },
     { hash: 'd', name: 'Disc', discs: [{ kind: 'uhd', path: 'Folder/BDMV' }] },
-    { hash: 'e', name: 'Trailer', status: 'skipped', reason: 'Nur Samples' },
+    { hash: 'e', name: 'Trailer', status: 'skipped', reason: 'Nur Samples', tags: ['Archiviert', 'Prüfen'] },
     { hash: 'f', name: 'Ohne Jahr', status: 'unknown' },
     { hash: '', name: 'Film', status: 'error' }, { hash: '', name: 'Fehler', status: 'error' }
   ].map(t => ({ status: 'recognized', discs: [], category: 'Archiv', ...t }));
@@ -294,6 +372,8 @@ test('torrent inventory retains releases, linked files, packs, discs and rows wi
   assert.equal(find('show').length, 1);
   assert.equal(find('uhd')[0].torrent.hash, 'd');
   assert.equal(find('samples', 'skipped').length, 1);
+  assert.equal(find('prüfen', 'skipped')[0].torrent.hash, 'e');
+  assert.equal(find('prüfen', 'recognized').length, 0);
   assert.equal(find('film', 'error').length, 1);
   assert.equal(find('', 'error').length, 2);
   assert.equal(find('', 'unknown').length, 1);
@@ -335,11 +415,12 @@ test('episode view keeps only matching pack files, duplicate choices and a singl
 });
 
 test('disc view filters by format, category, label and path independently of open media', () => {
-  const iso = { kind: 'iso', categories: ['Archiv'], path: 'Folder/Film.iso' };
+  const iso = { kind: 'iso', categories: ['Archiv'], tags: ['Qualität'], path: 'Folder/Film.iso' };
   const dvd = { kind: 'dvd', categories: ['Movies'], path: 'Release/VIDEO_TS' };
   const discs = [iso, dvd];
   assert.deepEqual(seedVaultDiscRows(discs, 'discs', ''), discs);
   assert.deepEqual(seedVaultDiscRows(discs, 'disc-iso', 'archiv'), [iso]);
+  assert.deepEqual(seedVaultDiscRows(discs, 'discs', 'qualität'), [iso]);
   assert.deepEqual(seedVaultDiscRows(discs, 'disc-dvd', 'release'), [dvd]);
   assert.deepEqual(seedVaultDiscRows(discs, 'discs', 'dvd'), [dvd]);
   assert.deepEqual(seedVaultDiscRows(discs, 'disc-unknown', ''), []);

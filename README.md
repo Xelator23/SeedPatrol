@@ -4,7 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**Neu in 1.1.1** · SeedVault prüft [offene Filmübernahmen](docs/handbuch.md#offene-filmübernahmen-prüfen) auch nach einem Kategoriewechsel. In Sonarr hebt ein einzelner Rahmen das ausgewählte Cover hervor.
+**Neu in 1.2.0** · Mit [qBittorrent-Tags pro Instanz](docs/handbuch.md#qbittorrent-tags-pro-instanz) kannst du bestehende Hardlinks per Vorschau abgleichen und Regeln für neue Importe festlegen. SeedVault unterstützt Kategorien und Tags als Quellen sowie optionale Tag-Änderungen nach der Übernahme.
 
 Du kannst mehrere Radarr- und Sonarr-Instanzen verbinden und bei jeder SeedVault-Übernahme die Zielbibliothek auswählen. Wenn du mit je einer Instanz arbeitest, bleibt die Navigation wie bisher.
 
@@ -84,7 +84,7 @@ Bei einer Cross-Seed-Suche für eine Serie oder Staffel prüft der Checker pro T
 
 ## SeedVault
 
-Welche Torrents aus deinen Kategorien fehlen noch in Radarr oder Sonarr? Aktiviere **SeedVault** in den Settings, wähle eine oder mehrere Quellkategorien und klicke auf **Abgleichen**. Über die Zahlen am oberen Rand wechselst du zwischen Torrents, Filmen, Serien, Staffeln, Episoden und Discs.
+Welche Torrents fehlen noch in Radarr oder Sonarr? Aktiviere **SeedVault** in den Settings, wähle [Kategorien oder Tags](docs/handbuch.md#kategorien-und-tags) aus und klicke auf **Abgleichen**. Über die Zahlen am oberen Rand wechselst du zwischen Torrents, Filmen, Serien, Staffeln, Episoden und Discs.
 
 [![SeedVault mit zwei Kategorien, 14 Torrents und zwei Fassungen von Dämmerung](docs/screenshots/seedvault.png)](docs/screenshots/seedvault.png)
 
@@ -98,11 +98,11 @@ Welche Torrents aus deinen Kategorien fehlen noch in Radarr oder Sonarr? Aktivie
 
 1. Wähle unter **Settings → SeedVault** die Instanzen für den Abgleich, zum Beispiel Radarr **1080p** und Sonarr **Serien**.
 2. Filtere nach **4K**, markiere den gewünschten Film und öffne **Übernahme vorbereiten**. Wähle als Ziel Radarr **4K**. Das funktioniert auch, wenn der Abgleich bereits eine andere Fassung in der 1080p-Bibliothek gefunden hat.
-3. SeedVault prüft die Auswahl im Ziel erneut und lädt dessen Profile und Ordner. Wähle bei neuen Titeln das passende Profil und den Ordner. Kontrolliere die geplanten Hardlinks und den Kategoriewechsel vor der Bestätigung.
+3. SeedVault prüft die Auswahl im Ziel erneut und lädt dessen Profile und Ordner. Wähle bei neuen Titeln das passende Profil und den Ordner. Kontrolliere die geplanten Hardlinks und die Änderungen an Kategorie und Tags vor der Bestätigung.
 
 [![Übernahme von Neonstadt in Radarr 4K mit Profil und Filmordner](docs/screenshots/seedvault-transfer.png)](docs/screenshots/seedvault-transfer.png)
 
-Pro Vorgang wählst du je eine Zielinstanz für Filme und Serien. Übernimm 1080p und 4K in zwei Durchgängen. Der Auflösungsfilter allein startet keine Übernahme. Bei einer Teilauswahl aus einem Staffelpack bleibt der Torrent in seiner Quellkategorie.
+Pro Vorgang wählst du je eine Zielinstanz für Filme und Serien. Übernimm 1080p und 4K in zwei Durchgängen. Der Auflösungsfilter allein startet keine Übernahme. Bei einer Teilauswahl aus einem Staffelpack bleiben Kategorie und Tags unverändert.
 
 [SeedVault einrichten](docs/handbuch.md#seedvault) · [Mehrere Releases vergleichen](docs/handbuch.md#cover-und-liste) · [Übernahme prüfen](docs/handbuch.md#aus-seedvault-übernehmen)
 

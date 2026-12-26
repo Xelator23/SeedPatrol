@@ -41,10 +41,12 @@ class SeedVaultScan(unittest.TestCase):
         self.store = SimpleNamespace(hash_get=self.digests.get, hash_put=self.digests.__setitem__)
         self.progress = []
 
-    def add(self, *names, category='A', label=None, content=b'video'):
+    def add(self, *names, category='A', tags=None, label=None, content=b'video'):
         infohash = f'{len(self.rows) + 1:040x}'
         self.rows.append(dict(category=category, name=label or names[0].split('/')[0], hash=infohash,
                               save_path=str(self.torrents), progress=1.0, state='stalledUP'))
+        if tags is not None:
+            self.rows[-1]['tags'] = tags
         self.files[infohash] = []
         for name in names:
             source = self.torrents / name
@@ -70,9 +72,95 @@ class SeedVaultScan(unittest.TestCase):
                                                     quality={'quality': {'name': 'WEBDL-1080p'}}))
         return row
 
-    def scan(self, categories=('A', 'B')):
-        result = vault.scan(self.config, self.store, list(categories), self.progress.append, threading.Event())
+    def scan(self, categories=('A', 'B'), **kwargs):
+        result = vault.scan(self.config, self.store, list(categories), self.progress.append, threading.Event(), **kwargs)
         return json.loads(json.dumps(result))
+
+    def test_source_modes_filter_before_file_reads_and_skip_tagged_destinations(self):
+        self.add('Both.2020.mkv', tags='Second, First, Second')
+        self.add('Category.2021.mkv')
+        self.add('Other.2022.mkv', category='B', tags='First')
+        self.add('Loose.2023.mkv', category='', tags='Second')
+        self.add('Partial.2024.mkv', category='B', tags='First one, Secondhand')
+        self.add('Moved.2025.mkv', category='Movies', tags='First')
+        self.add('Moved.S01E01.mkv', category='Series', tags='Second')
+        self.add('Invalid.2022.mkv', category='B', tags=['First'])
+        self.client.categories.return_value.extend(['Movies', 'Series'])
+        for mode, expected in [('categories', [0, 1]), ('tags', [0, 2, 3]), ('any', [0, 1, 2, 3]), ('both', [0])]:
+            with self.subTest(mode=mode):
+                self.client.files.reset_mock()
+                categories = [] if mode == 'tags' else ['A']
+                sources = dict(source_mode=mode, categories=categories, tags=['First', 'Second'],
+                               radarr_category='Movies', sonarr_category='Series')
+                snapshot = self.scan(categories, sources=sources if mode != 'categories' else None)
+                hashes = [self.rows[n]['hash'] for n in expected]
+                self.assertEqual([call.args[0] for call in self.client.files.call_args_list], hashes)
+                for field in ('torrents', 'items'):
+                    self.assertEqual([row['hash'] for row in snapshot[field]], hashes)
+                    self.assertEqual(snapshot[field][0]['tags'], ['First', 'Second'])
+                if mode == 'any':
+                    self.assertEqual(vault.summarize(snapshot, '')['items'][0]['category'], '')
+                    self.assertEqual(vault.summarize(snapshot, tag='')['stats']['torrents']['total'], 1)
+                    self.assertEqual(vault.summarize(snapshot, 'B', 'Second')['stats']['movies']['total'], 0)
+                    self.assertEqual(vault.summarize(snapshot, 'A', 'First')['stats']['movies']['total'], 1)
+                    self.assertEqual(vault.summarize(snapshot, tag='First')['stats']['movies']['total'], 2)
+
+    def test_missing_sources_do_not_broaden_tag_or_category_selection(self):
+        self.add('Lost.2020.mkv', category='Missing')
+        self.add('Tagged.2021.mkv', category='B', tags='Include')
+        sources = dict(source_mode='both', categories=['Missing'], tags=['Include'])
+        result = self.scan(['Missing'], sources=sources)
+        self.assertIn('Missing', result['warnings'][0])
+        self.assertEqual(result['torrents'], [])
+        self.client.files.assert_not_called()
+        result = self.scan(['Missing'], sources=dict(sources, source_mode='any'))
+        self.assertEqual([row['category'] for row in result['torrents']], ['B'])
+        self.client.files.assert_called_once_with(self.rows[1]['hash'])
+        self.assertEqual(sources['categories'], ['Missing'])
+        self.client.files.reset_mock()
+        self.rows[1].pop('tags')
+        result = self.scan([], sources=dict(categories=[], tags=['Include'], source_mode='tags'))
+        self.assertFalse(result['torrents'])
+        self.assertIn('Tag', result['warnings'][0])
+        self.client.files.assert_not_called()
+        for mode in ('any', 'both', 'tags'):
+            with self.subTest(mode=mode), self.assertRaises(ClientError):
+                self.scan(['A'], sources=dict(categories=['A'], tags=[], source_mode=mode))
+
+    def test_tag_selection_intersects_preview_hashes_and_preserves_entire_pack(self):
+        self.add('Other.2020.mkv', tags='Include')
+        self.add('Series.S01/Series.S01E01.mkv', 'Series.S01/Series.S01E02.mkv', category='', tags='Include')
+        self.add('Excluded.2021.mkv', tags='Ignore')
+        sources = dict(source_mode='tags', categories=[], tags=['Include'], radarr_category='', sonarr_category='')
+        result = self.scan([], sources=sources, torrent_hashes={row['hash'] for row in self.rows[1:]})
+        self.client.files.assert_called_once_with(self.rows[1]['hash'])
+        report = vault.summarize(result, '', 'Include')
+        self.assertEqual([row['episodes'] for row in report['items']], [[1], [2]])
+        self.assertEqual(report['stats']['torrents']['total'], 1)
+        self.assertEqual(report['stats']['episodes']['total'], 2)
+        self.assertFalse(vault.summarize(result, '', '')['torrents'])
+
+    def test_disc_names_and_counts_resolve_after_category_and_tag_filters(self):
+        self.add('disc.iso', label='First.Movie.1998.DVD9', tags='Red, Shared')
+        self.add('disc.iso', label='Other.Movie.2010.DVD5', tags='Blue, Shared')
+        self.add('disc.iso', label='Last.Movie.2020.DVD9', category='B')
+        snapshot = self.scan()
+        original = json.dumps(snapshot)
+        merged, = vault.summarize(snapshot)['discs']
+        self.assertEqual(merged['tags'], ['Blue', 'Red', 'Shared'])
+        self.assertEqual(merged['categories'], ['A', 'B'])
+        self.assertNotIn('cover_key', merged)
+        shared = vault.summarize(snapshot, 'A', 'Shared')
+        self.assertEqual(shared['stats']['torrents']['total'], 2)
+        self.assertEqual(shared['stats']['discs']['iso'], 1)
+        self.assertNotIn('cover_key', shared['discs'][0])
+        self.assertEqual(vault.summarize(snapshot, tag='Red')['discs'][0]['title'], 'First Movie')
+        blue, = vault.summarize(snapshot, 'A', 'Blue')['discs']
+        self.assertEqual(blue['title'], 'Other Movie')
+        self.assertEqual(blue['tags'], ['Blue', 'Shared'])
+        self.assertFalse(vault.summarize(snapshot, 'B', 'Blue')['discs'])
+        self.assertEqual(vault.summarize(snapshot, tag='')['discs'][0]['title'], 'Last Movie')
+        self.assertEqual(json.dumps(snapshot), original)
 
     def test_scoped_preview_reads_all_pack_files_but_no_unrelated_torrents(self):
         self.add('Other.2020.mkv')

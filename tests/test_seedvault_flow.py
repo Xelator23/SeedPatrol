@@ -45,6 +45,8 @@ class VaultFlow(unittest.TestCase):
         self.scan_contents = []
         self.movie_name = 'Example (2020) - [WEBDL-1080p].mkv'
         self.categories = ['Archive', 'Rare', 'Movies', 'Series']
+        self.tag_names = ['Rare Seed', 'Keep', 'Done', 'TV', 'HD']
+        self.on_tags = None
         self.category_paths = {}
         self.preferences = dict(torrent_changed_tmm_enabled=False, save_path=str(self.torrents))
         self.on_category = None
@@ -115,6 +117,17 @@ class VaultFlow(unittest.TestCase):
             self.writes.append((path, data or json))
         if path == 'api/v2/torrents/categories':
             return reply({name: dict(savePath=self.category_paths.get(name, '')) for name in self.categories})
+        if path == 'api/v2/torrents/tags':
+            return reply(self.tag_names)
+        if path in ('api/v2/torrents/addTags', 'api/v2/torrents/removeTags'):
+            row = self.torrent_rows[data['hashes']]
+            names = {name.strip() for name in row['tags'].split(',') if name.strip()}
+            delta = set(data['tags'].split(','))
+            self.assertNotIn('', delta)
+            row['tags'] = ', '.join(sorted(names | delta if path.endswith('addTags') else names - delta))
+            if self.on_tags:
+                self.on_tags(path, row)
+            return Mock(status_code=200, text='')
         if path == 'api/v2/app/preferences':
             return reply(self.preferences)
         if path == 'api/v2/torrents/info':
@@ -536,6 +549,194 @@ class VaultFlow(unittest.TestCase):
         status = self.wait()
         self.post('apply', dict(token=plan['token']), 400)
         return status
+
+    def tagged_preview(self, **overrides):
+        infohash = self.add('Example.2020.mkv')
+        self.torrent_rows[infohash].update(tags='Rare Seed, Keep')
+        self.settings.update(source_mode='tags', categories=[], tags=['Rare Seed'],
+                             radarr_add_tags=['Done'], radarr_remove_tags=['Rare Seed'])
+        self.settings.update(overrides)
+        row, = self.scan()
+        return infohash, self.preview([dict(id=row['id'], profile_id=4, root=str(self.movies))])
+
+    def test_tag_filters_and_scoped_snapshot(self):
+        self.assertEqual(self.get('options')['tags'], sorted(self.tag_names))
+        first = self.add('Example.2020.mkv')
+        self.torrent_rows[first].update(tags='Rare Seed, HD', category='')
+        self.add('No.Tags.2019.mkv')
+        self.settings.update(source_mode='any', tags=['Rare Seed'])
+        self.assertEqual(len(self.scan()), 2)
+        result = self.get('results?category=&tag=Rare%20Seed')
+        self.assertEqual(result['available_categories'], ['', 'Archive', 'Rare'])
+        self.assertEqual(result['available_tags'], ['', 'HD', 'Rare Seed'])
+        self.assertEqual([r['hash'] for r in result['items']], [first])
+        self.assertEqual(self.get('results?tag=')['torrents'][0]['category'], 'Archive')
+        self.assertIn('error', self.get('results?tag=Seed'))
+        self.post('settings', dict(self.settings, source_mode='both'), 200)
+        self.assertIsNone(self.get('results')['scanned_at'])
+        self.assertFalse(self.writes)
+
+    def test_tag_settings_are_validated(self):
+        for invalid in [dict(source_mode='all'), dict(tags=['Rare Seed']), dict(source_mode='tags'),
+                        dict(source_mode='both', tags=['a,b']), dict(source_mode='any', tags=['a', 'a']),
+                        dict(radarr_add_tags=['']), dict(sonarr_remove_tags='HD'),
+                        dict(radarr_add_tags=['HD'], radarr_remove_tags=['HD']),
+                        dict(radarr_keep_category=True), dict(sonarr_keep_category=1, sonarr_category=''),
+                        dict(radarr_category='', radarr_add_tags=['Done'])]:
+            with self.subTest(invalid=invalid):
+                self.post('settings', dict(self.settings, **invalid), 400)
+        for mode in ('any', 'both'):
+            self.post('settings', dict(self.settings, source_mode=mode, tags=[]), 200)
+            self.post('scan', expected=400)
+        self.assertFalse(self.writes)
+
+    def test_tag_only_keep_category_and_remove_only_selected_tags_after_confirm(self):
+        infohash, plan = self.tagged_preview(radarr_category='', radarr_keep_category=True,
+                                            radarr_add_tags=['Done', 'Keep'], radarr_remove_tags=['Rare Seed', 'HD'])
+        entry, = plan['entries']
+        self.assertTrue(entry['keep_category'])
+        self.assertEqual(entry['add_tags'], ['Done'])
+        self.assertEqual(entry['remove_tags'], ['Rare Seed'])
+        self.assertFalse(self.writes)
+        result = self.confirm(plan)
+        self.assertEqual(result['results'][0]['status'], 'completed', result)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Archive')
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Done, Keep')
+        self.assertEqual([p for p, _ in self.writes if p.startswith('api/v2/')],
+                         ['api/v2/torrents/addTags', 'api/v2/torrents/removeTags'])
+        self.assertEqual(self.get('results')['torrents'], [])
+
+    def test_tag_selected_torrent_keeps_tags_without_actions_and_skips_destination(self):
+        infohash, plan = self.tagged_preview(radarr_add_tags=[], radarr_remove_tags=[])
+        result = self.confirm(plan)
+        self.assertEqual(result['results'][0]['status'], 'completed', result)
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Movies')
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Rare Seed, Keep')
+        self.assertEqual(self.get('results')['torrents'], [])
+        self.assertFalse(any(p.endswith('Tags') for p, _ in self.writes))
+
+    def test_tag_change_or_missing_target_tag_before_apply_blocks_all_writes(self):
+        infohash, plan = self.tagged_preview()
+        self.tag_names.remove('Done')
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
+        self.tag_names.append('Done')
+        item, = self.get('results')['items']
+        plan = self.preview([dict(id=item['id'], profile_id=4, root=str(self.movies))])
+        self.torrent_rows[infohash]['tags'] = 'Keep'
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'failed')
+        self.assertFalse(self.writes)
+
+    def test_tag_retry_after_lost_reply_adds_once_and_preserves_unrelated_changes(self):
+        infohash, plan = self.tagged_preview()
+
+        def lost_reply(path, row):
+            self.assertEqual(row['category'], 'Movies')
+            self.assertTrue(path.endswith('addTags'))
+            raise ClientError('Verbindung unterbrochen.')
+
+        self.on_tags = lost_reply
+        result = self.confirm(plan)
+        pending, = result['pending']
+        self.assertTrue(pending['tags_pending'])
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Done, Keep, Rare Seed')
+        self.torrent_rows[infohash]['tags'] += ', HD'
+        self.on_tags = None
+        self.writes.clear()
+        self.open()
+        self.post('retry', dict(retry_id=pending['retry_id']))
+        result = self.wait()
+        self.assertEqual(result['pending'], [], result)
+        self.assertEqual(self.writes, [('api/v2/torrents/removeTags', {'hashes': infohash, 'tags': 'Rare Seed'})])
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Done, HD, Keep')
+
+    def test_unconfirmed_new_tag_prevents_removal_of_the_source_tag(self):
+        infohash, plan = self.tagged_preview(radarr_category='', radarr_keep_category=True)
+
+        def delayed_add(path, row):
+            self.assertTrue(path.endswith('addTags'))
+            row['tags'] = 'Rare Seed, Keep'
+
+        self.on_tags = delayed_add
+        pending, = self.confirm(plan)['pending']
+        self.assertTrue(pending['tags_pending'])
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Rare Seed, Keep')
+        self.assertEqual([p for p, _ in self.writes if p.endswith('Tags')], ['api/v2/torrents/addTags'])
+
+    def test_lost_reply_to_remove_is_confirmed_without_a_second_write(self):
+        infohash, plan = self.tagged_preview(radarr_category='', radarr_keep_category=True)
+
+        def lost_reply(path, row):
+            if path.endswith('removeTags'):
+                raise ClientError('Verbindung unterbrochen.')
+
+        self.on_tags = lost_reply
+        pending, = self.confirm(plan)['pending']
+        self.assertTrue(pending['tags_pending'])
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Done, Keep')
+        self.writes.clear()
+        self.open()
+        self.post('retry', dict(retry_id=pending['retry_id']))
+        result = self.wait()
+        self.assertEqual(result['pending'], [], result)
+        self.assertFalse(self.writes)
+
+    def test_tag_retry_never_moves_torrent_back_after_external_category_change(self):
+        infohash, plan = self.tagged_preview()
+        self.on_tags = Mock(side_effect=ClientError('Antwort fehlt.'))
+        pending, = self.confirm(plan)['pending']
+        self.torrent_rows[infohash].update(tags='Rare Seed, Keep', category='Archive')
+        self.writes.clear()
+        self.post('retry', dict(retry_id=pending['retry_id']))
+        self.assertTrue(self.wait()['pending'])
+        self.assertFalse(self.writes)
+
+    def test_keep_category_does_not_retag_if_source_tag_disappears_during_scan(self):
+        from linkcheck import seedvault_arr
+        infohash, plan = self.tagged_preview(radarr_category='', radarr_keep_category=True)
+        rescan = seedvault_arr.rescan
+
+        def changed(client, title):
+            rescan(client, title)
+            self.torrent_rows[infohash]['tags'] = 'Keep'
+
+        with patch.object(seedvault_arr, 'rescan', changed):
+            pending, = self.confirm(plan)['pending']
+        self.assertTrue(pending['keep_category'])
+        self.assertIn('Tags', pending['message'])
+        self.assertFalse(any(p.endswith('Tags') for p, _ in self.writes))
+
+    def test_tags_follow_confirmed_move_and_naming_after_automatic_management(self):
+        self.preferences['torrent_changed_tmm_enabled'] = True
+        self.naming['renameMovies'] = True
+        self.on_category = self.move_torrent
+        infohash = self.add('Example.2020.mkv', 'Example.2020.nfo', auto=True)
+        self.torrent_rows[infohash].update(tags='Rare Seed, Keep', category='')
+        self.settings.update(source_mode='tags', categories=[], tags=['Rare Seed'],
+                             radarr_add_tags=['Done'], radarr_remove_tags=['Rare Seed'])
+        row, = self.scan()
+        plan = self.preview([dict(id=row['id'], profile_id=4, root=str(self.movies))])
+        result = self.confirm(plan)
+        self.assertEqual(result['results'][0]['status'], 'completed', result)
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Done, Keep')
+        self.assertEqual(self.torrent_rows[infohash]['save_path'], str(self.torrents / 'Movies'))
+        self.assertEqual([p.rsplit('/', 1)[-1] for p, _ in self.writes if p.startswith('api/v2/')],
+                         ['setCategory', 'addTags', 'removeTags'])
+
+    def test_incomplete_pack_never_retags_before_sonarr_confirms_the_whole_pack(self):
+        infohash = self.add('Example.2020.S01E01.mkv', 'Example.2020.S01E02.mkv')
+        self.torrent_rows[infohash]['tags'] = 'Rare Seed, Keep'
+        self.settings.update(sonarr_add_tags=['TV'], sonarr_remove_tags=['Rare Seed'])
+        a, b = self.scan()
+        plan = self.preview([dict(id=a['id'], profile_id=5, root=str(self.series / 'anime'), series_type='anime')])
+        self.assertEqual(plan['entries'][0]['add_tags'], [])
+        self.assertEqual(plan['entries'][0]['remove_tags'], [])
+        self.assertEqual(self.confirm(plan)['results'][0]['status'], 'completed')
+        self.assertFalse(any(p.endswith('Tags') for p, _ in self.writes))
+        plan = self.preview([dict(id=b['id'])])
+        result = self.confirm(plan)
+        self.assertEqual(result['results'][0]['status'], 'completed', result)
+        self.assertEqual(self.torrent_rows[infohash]['tags'], 'Keep, TV')
+        self.assertEqual(self.torrent_rows[infohash]['category'], 'Series')
 
     def test_scoped_settings_readonly_scan_and_guardrails(self):
         self.assertFalse(self.get('settings')['enabled'])

@@ -11,7 +11,22 @@ class ClientError(RuntimeError):
     """An upstream error safe to display in the dashboard."""
 
 
+MAX_TORRENT_TAG_CHARS = 8192
 _CATEGORY_PREFERENCES = ("torrent_changed_tmm_enabled", "save_path", "use_subcategories")
+
+
+def valid_tag_name(tag):
+    """Keep selected names exact when encoding a comma-separated tag list."""
+    return (isinstance(tag, str) and 1 <= len(tag) <= 128 and tag.isprintable()
+            and tag == tag.strip() and "," not in tag)
+
+
+def _tag_parameter(tags, service, *, error=ClientError):
+    # An empty removeTags parameter tells qBittorrent to remove *all* tags.
+    if (not isinstance(tags, list) or not tags or not all(map(valid_tag_name, tags))
+            or len(set(tags)) != len(tags)):
+        raise error(f"{service}: Ungültige oder leere Tag-Auswahl.")
+    return ",".join(tags)
 
 
 def _category_preferences(values, service):
@@ -197,15 +212,34 @@ class QbitClient(_Client):
         self._request("POST", "api/v2/torrents/setCategory",
                       data={"hashes": self._existing_hash(torrent_hash), "category": category})
 
+    def tags(self):
+        names = self._json("api/v2/torrents/tags")
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ClientError("qBittorrent: Tags konnten nicht gelesen werden.")
+        return sorted(set(names))
+
+    def _change_tags(self, torrent_hash, tags, *, remove):
+        action = "removeTags" if remove else "addTags"
+        data = {"hashes": self._existing_hash(torrent_hash), "tags": _tag_parameter(tags, self.service)}
+        response = self._request("POST", "api/v2/torrents/" + action, data=data)
+        # Empty WebAPI responses may use HTTP 204 as of qBittorrent 5.2.
+        # The caller checks the torrent again after each change.
+        if response.status_code not in (200, 204) or response.text != "":
+            raise ClientError("qBittorrent: Tag-Änderung wurde nicht eindeutig bestätigt.")
+
+    def add_tags(self, torrent_hash, tags):
+        self._change_tags(torrent_hash, tags, remove=False)
+
+    def remove_tags(self, torrent_hash, tags):
+        self._change_tags(torrent_hash, tags, remove=True)
+
     def import_options(self):
         categories = self._json("api/v2/torrents/categories")
-        tags = self._json("api/v2/torrents/tags")
         if (not isinstance(categories, dict) or not all(isinstance(name, str) and isinstance(item, dict)
-                and isinstance(item.get("savePath", ""), str) for name, item in categories.items())
-                or not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)):
-            raise ClientError("qBittorrent: Kategorien oder Tags konnten nicht gelesen werden.")
+                and isinstance(item.get("savePath", ""), str) for name, item in categories.items())):
+            raise ClientError("qBittorrent: Kategorien konnten nicht gelesen werden.")
         return {"categories": [{"name": name, "save_path": item.get("savePath", "")}
-                               for name, item in sorted(categories.items())], "tags": sorted(set(tags))}
+                               for name, item in sorted(categories.items())], "tags": self.tags()}
 
     def import_preflight(self):
         """Version/settings checks performed before creating any media links."""

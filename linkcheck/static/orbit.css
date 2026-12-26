@@ -257,7 +257,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
   padding: 8px 12px;
   font-size: 12px;
 }
-#sv-category {
+#sv-actions select {
   width: 250px;
   max-width: 100%;
   min-width: 0;
@@ -270,6 +270,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 @media (min-width: 761px) {
   .classic-heading .scan-actions { grid-template-columns: 160px 230px; }
   #sv-actions { flex-wrap: nowrap; flex-shrink: 0; }
+  #sv-actions:has(#sv-category:not([hidden]) + #sv-tag:not([hidden])) select { width: clamp(165px, 14vw, 220px); }
 }
 
 /* A bounded search field keeps the status and query together on wide screens. */
@@ -399,7 +400,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
   .classic-heading::before { max-height: 146px; }
   .classic-heading :is(.scan-actions, #sv-actions) { margin-top: 14px; }
   #sv-actions { width: 100%; }
-  #sv-category { flex: 1 1 185px; }
+  #sv-actions select { flex: 1 1 165px; }
   #sv-scan { flex: 1 1 110px; min-width: 0; }
   .library-filters { --filter-gap: 10px; }
   .movie-controls.library-filters { align-items: stretch; }

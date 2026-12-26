@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 
+from . import library_tags
 from .clients import ClientError, RadarrClient
 from .history import _text, record_history, sanitize_candidate_verification, update_search_history
 from .qui_batch import validate_batch_movie_ids
@@ -444,10 +445,11 @@ class QuiSearchManager:
                 or len(set(tags)) != len(tags) or not isinstance(connection_id, str)
                 or len(connection_id) != 64 or any(char not in '0123456789abcdef' for char in connection_id)):
             raise ClientError('Einen Suchauftrag, eine Kategorie und eindeutige Tags der aktuellen Verbindung auswählen.')
-        requested = dict(category=category, tags=list(tags), connection_id=connection_id)
         with self.worker.lock:
             if self.imports is None or not self._job or self._job['job_id'] != job_id:
                 raise ClientError('Für diesen Suchauftrag ist keine automatische Übernahme verfügbar.')
+            tags = library_tags.import_tags(self.worker, self._job['library'], tags)
+            requested = dict(category=category, tags=list(tags), connection_id=connection_id)
             old = self._job.get('auto_import')
             if isinstance(old, dict) and old.get('enabled'):
                 if all(old.get(key) == value for key, value in requested.items()):

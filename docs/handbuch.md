@@ -1,4 +1,4 @@
-# SeedPatrol 1.1.1 · Handbuch
+# SeedPatrol 1.2.0 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -9,7 +9,7 @@
 | Installieren | [Docker Compose](#auf-unraid-starten) · [Unraid Template](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
 | Dienste verbinden | [Settings](#konfiguration) · [Mehrere Instanzen](#mehrere-radarr--und-sonarr-instanzen) · [qBittorrent oder Qui](#torrent-verbindung-wählen) · [Tracker](#tracker-benennen-und-zusammenfassen) |
 | Dateien prüfen | [Scan und Auswertung](#scan-und-auswertung) · [Filmcover](#medienangaben-auf-den-filmcovern) · [Serien und Staffeln](#sonarr-einrichten) |
-| Kategorien abgleichen | [SeedVault einrichten](#seedvault) · [Discs](#discs-erkennen) · [Auflösung und Releases](#cover-und-liste) · [Titel übernehmen](#aus-seedvault-übernehmen) |
+| Kategorien und Tags abgleichen | [SeedVault einrichten](#seedvault) · [Discs](#discs-erkennen) · [Auflösung und Releases](#cover-und-liste) · [Titel übernehmen](#aus-seedvault-übernehmen) |
 | Dateien ändern | [Schreibfunktionen](#hardlink-reparatur-und-torrent-import-aktivieren) · [Filme](#hardlinks-am-einzelnen-film-herstellen) · [Serien](#sha-scan-und-hardlinks-für-serien-und-staffeln) · [NFOs](#fehlende-nfos-aus-torrents-in-radarr-und-sonarr-verlinken) · [Release wechseln](#release-in-sonarr-oder-radarr-ersetzen) |
 | Torrents hinzufügen | [Manueller Import](#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen) · [Qui](#cross-seeding-mit-qui) · [Automatischer Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) |
 | Betrieb | [Orbit](#orbit-und-covergröße) · [Verlauf](#history) · [Umgebungsvariablen](#unterstützte-umgebungsvariablen) · [Fehlersuche](#fehler-eingrenzen) · [Tests](#entwicklung-und-tests) |
@@ -135,7 +135,7 @@ Die [Settings](screenshots/settings.png) haben drei Bereiche.
 | --- | --- |
 | **Verbindungen** | Radarr, Sonarr, qBittorrent und Qui. Klappe einen Dienst auf, um seine Verbindungen einzurichten. |
 | **Ordner & Rechte** | Gemeinsamer Datenordner, Film- und Serienordner der gerade gewählten Instanzen, Torrentpfad und Schreibfunktionen. |
-| **SeedVault** | Quellkategorien, feste Instanzen für den Abgleich, Zielkategorien und Vorlagen. Übernimm Änderungen mit **SeedVault speichern**. |
+| **SeedVault** | Quellkategorien, Tags, Instanzen für den Abgleich, Regeln für die Übernahme und Vorlagen. Übernimm Änderungen mit **SeedVault speichern**. |
 
 **Verbindungen testen** prüft die eingetragenen Verbindungen einschließlich der zusätzlichen Instanzen. **Qui prüfen & Instanzen laden** liest die verfügbaren qBittorrent-Instanzen. Beide verwenden den Entwurf. Erst **Speichern** übernimmt Verbindungen und Ordner gemeinsam, ohne Neustart. Ein leeres Schlüsselfeld behält den gespeicherten Wert bei. Bei einer neuen API-Adresse gibst du den Schlüssel erneut ein. SeedPatrol sendet gespeicherte Zugangsdaten nicht an den Browser zurück.
 
@@ -364,13 +364,40 @@ Die Videodateien und der Laufzustand der Torrents bleiben unverändert. Quelle u
 
 **Bei einem Cross-Seed-Suchtreffer** kann auch eine kleine fehlende NFO oder Untertiteldatei die Bestätigung verhindern. Wenn der Torrent einen Teil dieser Datei zusammen mit vorhandenen Daten in einem Prüfblock speichert, fehlen Bytes für die gemeinsame Prüfsumme. Die Meldung **Nicht vollständig prüfbar** lässt offen, ob die MKV passt. Die Aktion **NFO aus Torrent** benötigt eine vollständige Quelle, die bereits in deinem Client liegt.
 
+## qBittorrent-Tags pro Instanz
+
+Öffne **Settings → Radarr** oder **Settings → Sonarr**. Wähle im Abschnitt **qBittorrent-Tags** der gewünschten Instanz bestehende Tags zum Hinzufügen oder Entfernen. Leere Listen lassen alle Tags unverändert. Mit **Tags neu laden** holst du die aktuelle Auswahl von qBittorrent oder Qui. Speichere die Einstellungen, bevor du den Abgleich startest.
+
+| Instanz | Hinzufügen | Entfernen |
+| --- | --- | --- |
+| Radarr HD | `filme`, `1080p` | `archiv` |
+| Radarr 4K | `filme`, `4k` | `archiv` |
+| Sonarr Anime | `serien`, `anime` | `archiv` |
+
+- **Neue Torrents** erhalten die Regeln der aktiven Instanz beim manuellen oder automatischen Import durch SeedPatrol. Zusätzliche Tags kannst du im Importdialog auswählen. Ein bereits vorhandener Torrent wird beim Import übersprungen.
+- **Hardlinks und Release-Wechsel** lösen die Änderung erst nach erfolgreicher Prüfung aus. Bei einem Staffelpack müssen alle regulären Videos mit der gewählten Bibliothek verlinkt sein. Die Regeln gelten für den verwendeten Torrent. Die Kategorie, andere Tags und die Tags in Radarr und Sonarr bleiben unverändert.
+- **Bestehende Torrents** prüfst du mit **Tags abgleichen** in Radarr oder Sonarr. Die Vorschau umfasst den letzten Scan der aktiven Instanz unabhängig von den Anzeigefiltern. SeedPatrol prüft die Hardlinks am Dateisystem. Bloße Namens- oder Inhaltstreffer, unvollständige Pakete und gemischte Inhalte wie Videos mit Software werden übersprungen.
+- **Bestätigen** kannst du die Vorschau einmal innerhalb von 15 Minuten bei aktivierten Schreibfunktionen. Der Tag-Abgleich ändert keine Dateien. Hat sich ein Torrent geändert, prüfe die Rückmeldung und starte den Abgleich erneut. Bereits bestätigte Änderungen erscheinen nicht erneut in der Vorschau.
+
+Für **SeedVault** legst du die Regeln separat unter **Settings → SeedVault → Nach der Übernahme** fest. So kannst du dort einen eigenen Ablauf mit oder ohne Kategoriewechsel verwenden. Ein gewöhnlicher Bibliotheks- oder SHA-Scan ändert keine Tags.
+
 ## SeedVault
 
-1. Öffne [Settings → SeedVault](screenshots/seedvault-settings.png), aktiviere den Bereich und wähle mindestens eine Quellkategorie. Wenn du mehrere Instanzen nutzt, legst du unter **Instanzen für den Abgleich** die Radarr- und Sonarr-Bibliothek fest. Klicke auf **SeedVault speichern**. Der Eintrag **SeedVault** erscheint links unter **Sonarr**. Diese Vorgaben bleiben beim Wechsel in der Seitenleiste erhalten.
+1. Öffne [Settings → SeedVault](screenshots/seedvault-settings.png), aktiviere den Bereich und wähle unter **Abgleichen nach** Kategorien, Tags oder eine Kombination. Wenn du mehrere Instanzen nutzt, legst du unter **Instanzen für den Abgleich** die Radarr- und Sonarr-Bibliothek fest. Klicke auf **SeedVault speichern**. Der Eintrag **SeedVault** erscheint links unter **Sonarr**. Diese Vorgaben bleiben beim Wechsel in der Seitenleiste erhalten.
 2. Klicke auf **Abgleichen**. Für diesen ersten Test reichen Leserechte. Weder Tracker-Auswahl noch Seederzahl schränken den Bestand ein. Der Checker liest die Dateilisten im Client und die Bibliotheken, ohne eine Indexersuche oder einen Download auszulösen. Gleich große Kopien vergleicht er per SHA-256. Der Vorgang läuft beim Schließen des Tabs weiter, solange der Checker läuft.
-3. Vergleiche alle Kategorien gemeinsam oder wähle eine davon aus. **Torrents** zeigt den Bestand beim letzten Abgleich. Die Medienübersicht zählt jeden erkannten Film, jede Serie, jede Staffel und jede Episode einmal. Eine Staffel zählt ab der ersten vorhandenen Folge. Nach dem Wechsel in die Zielkategorie entfällt der Torrent beim nächsten Abgleich.
+3. Filtere den Bestand nach Kategorie und Tag. **Torrents** zählt jeden Torrent einmal, auch wenn mehrere Tags passen. Für die Tag-Filter einmal neu abgleichen, falls der letzte Abgleich noch keine Tags erfasst hat. Die Medienübersicht zählt jeden erkannten Film, jede Serie, jede Staffel und jede Episode einmal. Eine Staffel zählt ab der ersten vorhandenen Folge. Nach dem Wechsel in die Zielkategorie entfällt der Torrent beim nächsten Abgleich.
 4. Klicke auf **Filme**, **Serien**, **Staffeln** oder **Episoden**, um die offenen Einträge zu filtern. Ein zweiter Klick hebt den Filter auf. Die Bestandszahlen bleiben dabei gleich. Die Staffelansicht fasst Staffelpacks und Einzelfolgen zusammen. In der Episodenansicht kannst du auch einzelne Dateien aus einem Pack auswählen. Doppelfolgen in einer Datei werden gemeinsam übernommen.
 5. **Disc-Bestand** zeigt ISO-Dateien, Blu-rays und UHD Blu-rays mit BDMV sowie DVDs mit VIDEO_TS. Wähle ein Format oder eine Auflösung, um die Treffer einzugrenzen. Ein Klick auf das Cover öffnet die Details. In der Listenansicht stehen Pfad und Quellkategorie direkt neben dem Vorschaubild.
+
+### Kategorien und Tags
+
+Bestehende Einstellungen verwenden weiter **Nur Kategorien**. Bei **Nur Tags** genügt einer der gewählten Tags, auch wenn der Torrent keine Kategorie besitzt. Für **Kategorien ODER Tags** und **Kategorien UND Tags** wählst du mindestens eine Kategorie und einen Tag aus. Bei ODER genügt ein Treffer in einer der beiden Gruppen. Bei UND muss der Torrent eine ausgewählte Kategorie und mindestens einen ausgewählten Tag haben. SeedVault vergleicht ganze Tag-Namen. Eingestellte Zielkategorien sind als Quellen ausgeschlossen.
+
+Unter **Nach der Übernahme** legst du für Radarr und Sonarr getrennt fest, ob die Kategorie wechselt oder erhalten bleibt. Über **Tags hinzufügen** und **Tags entfernen** wählst du vorhandene qBittorrent-Tags aus. Ohne Auswahl bleiben alle Tags erhalten. Die Vorschau zeigt die tatsächlichen Änderungen. Erst nach vollständiger Übernahme, Bestätigung aller Hardlinks und einem eventuellen Kategoriewechsel setzt SeedVault zuerst die neuen Tags und entfernt dann die ausgewählten alten Tags. Bei einer Teilübernahme bleiben Kategorie und Tags unverändert. Bei einer unterbrochenen Änderung kannst du mit **Tags erneut prüfen** fehlende Schritte nachholen.
+
+**Beispiel für eine gemeinsame Kategorie**
+
+Alle Torrents liegen in `seeding`. Wähle **Nur Tags** und den Tag `cryo`. Wähle für Radarr **Kategorie beibehalten**, füge `radarr` hinzu und entferne `cryo`. Ein Film mit `cryo` und `4K` trägt danach `radarr` und `4K`. Er bleibt in `seeding` und fällt beim nächsten Abgleich aus der Auswahl. Mit **Kategorien ODER Tags** und der ebenfalls gewählten Kategorie `seeding` würde er weiter zum Bestand gehören.
 
 ### Discs erkennen
 
@@ -428,7 +455,7 @@ Die offenen Einträge zeigen die vom Client beim letzten Abgleich gemeldeten **S
 
 Wenn die gewöhnliche Titelsuche keinen exakten Treffer liefert, prüft SeedVault auch vollständige Alternativtitel und Übersetzungen mit genau demselben Erscheinungsjahr. Dabei gelten **ae/ä**, **oe/ö** und **ue/ü** als gleichwertig. So kann etwa „Die gruene Kueste“ auch „Die grüne Küste“ finden. Bei mehreren passenden Kennungen wählst du den Titel über **Zuordnung prüfen** aus. SeedVault kontrolliert die Zuordnung vor dem Schreiben erneut. Ein ähnlicher Titel oder ein passendes Cover allein reicht für die Übernahme nicht aus.
 
-Für eine Übernahme aktiviere die Schreibfunktionen, binde den gemeinsamen Datenpfad schreibbar ein und wähle in **Settings → SeedVault** für den jeweiligen Dienst eine Zielkategorie außerhalb der Quellkategorien. Für den Wechsel über Qui benötigt der API-Key Schreibrechte für Torrents.
+Für eine Übernahme aktiviere die Schreibfunktionen, binde den gemeinsamen Datenpfad schreibbar ein und wähle in **Settings → SeedVault** für den jeweiligen Dienst **Kategorie beibehalten** oder eine Zielkategorie außerhalb der Quellkategorien. **Nur abgleichen** deaktiviert die Übernahme für diesen Dienst. Für Kategorie- und Tag-Änderungen über Qui benötigt der API-Key Schreibrechte für Torrents.
 
 **Beispiel für getrennte 1080p- und 4K-Bibliotheken**
 
@@ -449,7 +476,7 @@ Für Serien wählst du zusätzlich den Serientyp. Vorlagen wie **Anime** speiche
 - Bei mehreren Filmen oder bei Serien prüft SeedVault weiterhin, zu welchem Video jede Begleitdatei gehört. NFOs behalten ihren Namen. Neue Untertitel folgen dem Namen der Videodatei und behalten Sprach- und Forced-Kennzeichen. In der Vorschau siehst du, welche Dateien der Checker auslässt. Belegte Dateien bleiben erhalten. IDX und SUB übernimmt SeedVault nur als vollständiges Paar.
 - Bei einem belegten endgültigen Namen oder fehlender Scanbestätigung bleibt die Kategorie unverändert. Prüfe den Hinweis unter **Offene Übernahmen** und wähle nach der Klärung **Benennung fortsetzen**. SeedVault überschreibt keine fremden Dateien.
 - Nach der Übernahme fordert der Checker einen neuen Bibliotheksscan für den Titel an. Erst wenn die Bibliothek alle zugehörigen Videos und der Checker die Hardlinks zur konkreten Torrent-Quelle bestätigen, darf der einzelne Torrent die Kategorie wechseln. Teilweise übernommene Staffelpacks behalten ihre Quellkategorie.
-- Bei manueller Verwaltung bleibt der Speicherort gleich. Bei automatischer Verwaltung muss qBittorrent für den Kategoriewechsel auf **Torrent verschieben** eingestellt sein. Die Vorschau zeigt den erwarteten Zielordner. Der Checker setzt ausschließlich die Kategorie des einzelnen Torrents. qBittorrent übernimmt die Verschiebung und die automatische Verwaltung bleibt aktiv.
+- Bei manueller Verwaltung bleibt der Speicherort gleich. Bei automatischer Verwaltung muss qBittorrent für den Kategoriewechsel auf **Torrent verschieben** eingestellt sein. Die Vorschau zeigt den erwarteten Zielordner. qBittorrent übernimmt die Verschiebung und die automatische Verwaltung bleibt aktiv.
 - Der Zielordner muss innerhalb des freigegebenen Torrent-Ordners auf demselben Dateisystem liegen. Bei belegten Dateizielen oder einem von mehreren Torrents derselben Instanz gemeinsam genutzten Dateipfad bleibt der Wechsel offen. Nach dem Wechsel prüft SeedVault die Hardlinks am neuen Ort, einschließlich verlinkter NFOs und Untertitel. Die Bibliotheksdateien bleiben an ihrem Platz.
 - Bei unklaren Einstellungen oder ausstehender Bestätigung findest du den Grund unter **SeedVault → Offene Kategoriewechsel**. Dort oder im zugehörigen **History**-Eintrag kannst du den Vorgang fortsetzen. Wähle bei älteren Übernahmen **Kategoriewechsel erlauben**, damit qBittorrent die Dateien bei Bedarf verschieben darf. Ein erneuter Import ist dafür nicht nötig.
 
@@ -482,7 +509,7 @@ Ein Journal unter `/config/repairs` und temporäre Sicherungen ermöglichen die 
 
 ## Vorhandenen Film mit einer .torrent in qBittorrent aufnehmen
 
-Beim Import merkt sich der Checker deine **zuletzt gewählte Kategorie je Torrent-Verbindung**. Beim nächsten Import wird sie wieder ausgewählt und ihr aktueller Speicherpfad übernommen. Ist ihr Pfad leer, kann der Qui-Modus den Basisordner und die Einstellung **By Tracker** der gewählten Instanz nutzen: beispielsweise `/data/torrents/cross-seed/BeispielTracker`. Tags wählst du je Import. Ohne eindeutige Pfadzuordnung bleibt das Pfadfeld leer. Normale Bibliotheks- und SHA-Scans verlinken keine Dateien automatisch.
+Beim Import merkt sich der Checker deine **zuletzt gewählte Kategorie je Torrent-Verbindung**. Beim nächsten Import wird sie wieder ausgewählt und ihr aktueller Speicherpfad übernommen. Ist ihr Pfad leer, kann der Qui-Modus den Basisordner und die Einstellung **By Tracker** der gewählten Instanz nutzen: beispielsweise `/data/torrents/cross-seed/BeispielTracker`. Zusätzliche Tags wählst du je Import. Ohne eindeutige Pfadzuordnung bleibt das Pfadfeld leer. Normale Bibliotheks- und SHA-Scans verlinken keine Dateien automatisch.
 
 **Mit „qBittorrent direkt“ und „Qui“ verfügbar.** Im Qui-Modus spricht der Checker die native Qui-API für die ausdrücklich gewählte Instanz an. Er verwendet weder den qBittorrent-Proxy von Qui noch einen direkten qBittorrent-Zugang als Rückfall. Vorschau und Ergebnis nennen die verwendete Verbindung und bei Qui die Instanz-ID.
 
@@ -495,7 +522,7 @@ Der Film liegt bereits in Radarr, sein Torrent fehlt aber in qBittorrent: Am Fil
 3. **Datei hochladen & Plan prüfen** überträgt die `.torrent` an deinen Checker, liest alle benötigten lokalen Dateien und vergleicht ihre Inhalte mit den zugehörigen Pieces der `.torrent`. Fehlende NFOs und Untertitel dürfen zusammen höchstens 1 % des Inhalts ausmachen und keine Pieces mit vorhandenen Dateien teilen. Ein mehrteiliger Torrent erhält seinen Original-Hauptordner unter dem gewählten Zielpfad; bei einer einzelnen Datei liegt der Originaldateiname direkt dort. Die Vorschau zeigt jeden vollständigen Quell- und Zielpfad sowie Kategorie und Tags.
 4. Erst **Hardlinks anlegen & in qBit übernehmen** erstellt die Links und fügt die `.torrent` gestoppt hinzu. Vor der erneuten qBittorrent-Prüfung bestätigt der Checker den gestoppten Zustand und wartet gegebenenfalls laufende Prüfungen ab. Nach der Datenprüfung müssen alle verknüpften Dateien vollständig sein und mindestens 99 % des gesamten Torrents vorliegen. Nur ausdrücklich im Plan aufgeführte fehlende NFOs und Untertitel sind erlaubt. Dann startet der Checker genau diesen Torrent einmalig mit einem normalen Startbefehl und bestätigt den Zustand erneut. qBittorrents Warteschlangenregeln bleiben aktiv. Ergebnis und History zeigen den bestätigten Start sowie gegebenenfalls noch fehlende NFOs und Untertitel. Unter 99 %, bei unvollständiger Filmdatei oder unklarer Prüfung gibt es keinen automatischen Start. Die Hauptfilmdatei muss unabhängig davon exakt dieselbe Größe wie im Torrent haben. Bei einer Abweichung nennt die Meldung beide Größen und die Differenz in Byte; fehlende oder mehrere Hauptvideos werden gesondert erklärt. Suchtreffer-Größen sind noch kein Nachweis für die Größe der Hauptdatei in der `.torrent`.
 
-Nur die Kategorie wird wiederverwendet; Tags und manuelle Pfadänderungen gelten für diesen Import. Eine gelöschte Kategorie wird mit Hinweis angezeigt und weder ausgewählt noch durch eine andere ersetzt. **Keine Kategorie** speichert eine leere Auswahl. Ein Importplan gilt 15 Minuten und lässt sich nur einmal anwenden. Während der Vorbereitung kann abgebrochen werden. Nach Übergabe an qBittorrent wird der Vorgang noch bestätigt; Abbrechen ist dann gesperrt.
+Die gespeicherte Kategorie und die Tag-Regeln der Instanz werden wiederverwendet. Zusätzlich ausgewählte Tags und manuelle Pfadänderungen gelten für diesen Import. Eine gelöschte Kategorie wird mit Hinweis angezeigt und weder ausgewählt noch durch eine andere ersetzt. **Keine Kategorie** speichert eine leere Auswahl. Ein Importplan gilt 15 Minuten und lässt sich nur einmal anwenden. Während der Vorbereitung kann abgebrochen werden. Nach Übergabe an qBittorrent wird der Vorgang noch bestätigt; Abbrechen ist dann gesperrt.
 
 Voraussetzungen sind aktivierte Schreibfunktionen unter **Settings**, ein beschreibbarer gemeinsamer `/data`-Mount und **qBittorrent 5 mit WebAPI ab 2.11**. Automatische Torrent-Verwaltung bleibt für den importierten Torrent aus, damit der ausdrücklich gewählte Pfad erhalten bleibt. Das globale Anhängen von `.!qB` an unvollständige Dateien und externe Programme beim Hinzufügen/Abschluss müssen für den Import deaktiviert sein; sonst erscheint vor dem Anlegen der Links eine Erklärung.
 

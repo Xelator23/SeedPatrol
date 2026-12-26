@@ -30,6 +30,59 @@
   color: var(--theme-warn, var(--amber));
 }
 .connection-removed, #movie_root-label, #series_root-label { overflow-wrap: anywhere; }
+.instance-tags {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+}
+.instance-tags p { margin-top: 7px; }
+.instance-tags [role=status] { color: var(--theme-warn); }
+.instance-tags-head, .library-tools {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  align-items: center;
+}
+.pending-removal .instance-tags { display: none; }
+.library-tools { grid-column: 1/-1; }
+#library-tags-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 6px;
+  background: transparent;
+  color: var(--cyan);
+  font-size: 12px;
+  font-weight: 600;
+  text-shadow: 0 1px 5px #020815;
+  border: 0;
+  border-radius: 6px;
+}
+#library-tags-open:enabled:hover { background: var(--theme-soft); }
+#library-tags-open svg { width: 15px; height: 15px; flex: none; }
+#library-tags-list { overflow-wrap: anywhere; }
+#library-tags-list .tag-add { color: var(--theme-good); }
+#library-tags-list .tag-remove { color: var(--theme-warn); }
+#library-tags-list .small { margin-block: 4px; }
+#library-tags-dialog .repair-actions:has(button:not([hidden])) {
+  position: sticky;
+  bottom: -22px;
+  padding: 12px 0;
+  background: var(--panel);
+}
+#torrent-import-tag-rule { margin-bottom: 10px; }
+.torrent-import-tag:has([data-locked]) { color: var(--muted); cursor: default; }
+.torrent-import-tag:has([data-locked]:checked) { color: var(--cyan); }
+@media (max-width: 500px) {
+  #library-tags-dialog .repair-actions:has(button:not([hidden])) { bottom: -16px; }
+  #library-tags-open { min-height: 36px; }
+  .instance-tags { padding: 10px; }
+}
 @media (min-width: 681px) and (max-width: 1010px) {
   .connection-meta { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) 108px; }
   :is(#settings-radarr-fields, #settings-sonarr-fields) .service-inputs:not(.connection-meta) > :last-child { grid-column: 1 / -1; }
