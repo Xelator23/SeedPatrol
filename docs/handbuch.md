@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.0 · Handbuch
+# SeedPatrol 1.2.1 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -446,6 +446,8 @@ Beispiel aus der [Galerie](screenshots/resolution.png) – „Dämmerung“ lieg
 - **Zuordnung prüfen** öffnet die Auswahl bei mehreren passenden Treffern. Du kannst die Zuordnung auch wieder aufheben. Die Übernahmevorschau prüft die gewählte Kennung erneut. Ein Cover allein ändert weder den Bibliotheksstatus noch Dateien oder Kategorien. Ohne Cover bleiben die Titel und Torrent-Angaben verfügbar.
 
 SeedVault nutzt für **MKV und MP4** vorrangig den Torrentnamen aus qBittorrent, auch über Qui. Bei Serien prüft es Staffel und Folge anhand der Dateipfade. Beispielsweise wird `grp.nord.licht.s02e01.mp4` im Staffelpack `Nord.Licht.Am.Hafen.S02.1080p-GRP` als **Nord Licht Am Hafen · S02E01** erkannt. Stimmen die Angaben zum Torrent nicht überein, bleibt ein eindeutiger Dateititel erhalten. Widersprüche bei Staffel, Folge oder Erscheinungsjahr verhindern die Übernahme.
+
+Bei manchen Releases kürzt die Gruppe auch ihren eigenen Namen ab. So kann SeedVault `mox-hanselgretel1987-1080p.mkv` dem Torrent `Haensel.und.Gretel.1987.German.1080p-MOCKX` zuordnen. Das angehängte Jahr bestätigt hier die Jahresangabe im Torrent. Bei Staffelpacks kann ein einzelner Name vor „und“ genügen, wenn auch das Gruppenkürzel passt. Ein erneuter Abgleich aktualisiert die Zuordnung und lässt die Dateien unverändert.
 
 Bei einem einzelnen Film kann der Torrentname auch einen gekürzten Dateinamen ergänzen. So erkennt SeedVault `grp-hafen-1080p.mkv` im Torrent `Der.Letzte.Hafen.2025.German.1080p-GRP` als **Der letzte Hafen (2025)**. Dazu müssen bei diesem Kürzel Release-Gruppe und Auflösung übereinstimmen. Bei mehreren Filmen prüft SeedVault jede Datei einzeln. Reichen die Angaben nur für ein Cover, bleibt die Übernahme gesperrt.
 

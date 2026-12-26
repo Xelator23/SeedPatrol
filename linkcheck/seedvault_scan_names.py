@@ -187,16 +187,61 @@ def _compact_stem(stem, title, release, file_year, *, exact_group):
     return len(parts) >= 2 and key in {''.join(parts), ''.join(w[:3] for w in parts[:-1]) + parts[-1]}
 
 
-def _same_resolution(filename, release):
+def _same_resolution(filename, release, *, allow_missing=False):
     resolutions = {r.casefold() for r in _RESOLUTION.findall(filename)}
-    return len(resolutions) == 1 and resolutions == {r.casefold() for r in _RESOLUTION.findall(release)}
+    expected = {r.casefold() for r in _RESOLUTION.findall(release)}
+    if len(expected) != 1:
+        return False
+    if allow_missing and not resolutions:
+        return not _UHD.search(filename)
+    return resolutions == expected
 
 
-def _single_release_matches(filename, prefix, stem, file_year, release, group, title):
+def _short_group_stem(stem, title, file_year, release_year):
+    """Require recognizable title words in addition to the three-letter group code."""
+    words = _abbreviable_words(title)
+    if len(words) < 2:
+        return False
+    key = normalized(stem)
+    # Some filenames append the year directly to the last word. Only strip
+    # the year already present in the torrent, never infer it from digits.
+    attached_year = key.endswith(str(release_year))
+    if attached_year:
+        key = key[:-4]
+    if len(key) < 5 or not key.isalpha() or key in _OMITTED:
+        return False
+    if len(words) == 2:
+        return words[0] in _LEADING_ARTICLES and key == words[1]
+    # An intact main title before an article introducing a subtitle.
+    head = stem.casefold().split()
+    if (2 <= len(head) < len(words) - 1 and len(key) >= 8 and head == words[:len(head)]
+            and words[len(head)] in _ARTICLES and sum(w not in _OMITTED for w in head) >= 2):
+        return True
+    # Joined words with a missing connector need independent year evidence.
+    # Compare simplified umlauts locally, keeping the torrent's spelling.
+    if ((file_year or attached_year) and len(words) == 3 and words[1] in {'und', 'and', 'nach'}
+            and min(len(words[0]), len(words[2])) >= 4):
+        joined = words[0] + words[2]
+        return key in {joined, re.sub(r'([aou])e', r'\1', umlaut_key(joined))}
+    return False
+
+
+def _single_release_matches(filename, prefix, stem, file_year, release, group, title, release_year):
+    # Groups use their first three letters or the first two plus the last.
+    folded = group.casefold()
+    if (len(prefix) == 3 and prefix not in _ARTICLES and len(folded) > 3
+            and prefix in {folded[:3], folded[:2] + folded[-1]}
+            and _short_group_stem(stem, title, file_year, release_year)):
+        # A dated file can omit its resolution. Never use a conflicting one.
+        if _same_resolution(filename, release, allow_missing=bool(file_year)):
+            return True
+        if _RESOLUTION.search(release) and (_RESOLUTION.search(filename) or _UHD.search(filename)):
+            raise ClientError('Widersprüchliche Auflösungen in Datei und Torrent.')
+        return False
     if not _same_resolution(filename, release):
         return False
-    exact_group = group.casefold() == prefix
-    if exact_group or (len(prefix) >= 4 and prefix not in _ARTICLES and group.casefold().startswith(prefix)):
+    exact_group = folded == prefix
+    if exact_group or (len(prefix) >= 4 and prefix not in _ARTICLES and folded.startswith(prefix)):
         if _compact_stem(stem, title, release, file_year, exact_group=exact_group):
             return True
     # A two-letter abbreviation must match the group's initials and the
@@ -232,7 +277,7 @@ def _movie_title(filename, hints, single_release):
             release_group = suffix[1].casefold()
             scene_release = bool(_SCENE_TAG.search(name))
             if name == single_release and release_year and _single_release_matches(
-                    filename, prefix, stem, year, name, suffix[1], title):
+                    filename, prefix, stem, year, name, suffix[1], title, release_year):
                 candidates.setdefault(normalized(title), title)
                 continue
             if release_group != prefix and not (
@@ -311,11 +356,13 @@ def _series_title(path, hints):
         suffix = _GROUP_SUFFIX.search(name)
         same_group = group and suffix and suffix[1].casefold() == group[1].casefold()
         if same_group and group[2] != '-':
-            # A dot may just separate ordinary title words. Require the complete
-            # show name or at least two matching words before a subtitle.
+            # A dot may just separate ordinary title words. One word only
+            # suffices when it is a distinct name before a conjunction.
             short = file_title[group.end():].casefold().split()
             full = title.casefold().split()
-            same_group = short == full or (len(short) >= 2 and short == full[:len(short)])
+            first_name = (len(short) == 1 and len(short[0]) >= 5 and short[0].isalpha()
+                          and len(full) >= 3 and full[1] in {'und', 'and', '&'})
+            same_group = short == full or ((len(short) >= 2 or first_name) and short == full[:len(short)])
         initials = len(words) > 1 and key == normalized(''.join(word[0] for word in words))
         if same_group or initials:
             abbreviated = True

@@ -462,6 +462,56 @@ class SeedVaultScan(unittest.TestCase):
                 self.movie(title, year=year)
         self.assertEqual([row['arr_id'] for row in self.scan()['items']], list(range(1, len(examples) + 1)))
 
+    def test_three_letter_scene_codes_use_the_dated_qbit_release(self):
+        examples = [
+            ('The.Raven.2012.German.DL.1080p.BluRay.x264-EXAMPLE',
+             'exe-raven.1080p.mkv', 'The Raven', 2012),
+            ('Cabin.Fever.The.New.Outbreak.2016.German.DL.1080p.BluRay.x264-DEMOSET',
+             'dem-cabin.fever.1080p.mkv', 'Cabin Fever The New Outbreak', 2016),
+            ('Haensel.und.Gretel.1987.German.DL.1080p.BluRay.x264-MOCKX',
+             'mox-hanselgretel1987-1080p.mkv', 'Haensel und Gretel', 1987),
+            ('Mord.nach.Mass.1972.German.DL.1080p.BluRay.x264-MOCKX',
+             'mox-mordmass.1972-1080p.mkv', 'Mord nach Mass', 1972),
+        ]
+        for folder, filename, _, _ in examples:
+            self.add(f'{folder}/{filename}', f'{folder}/info.nfo')
+        for row, (folder, filename, title, year) in zip(self.scan()['items'], examples, strict=True):
+            with self.subTest(filename=filename):
+                self.assertEqual((row['title'], row['year']), (title, year))
+                self.assertEqual((row['status'], row['ready']), ('unlisted', True))
+                self.assertEqual((row['relative_path'], row['torrent']), (f'{folder}/{filename}', folder))
+                self.movie(title.replace('Haensel', 'Hänsel').replace('Mass', 'Maß'), year=year)
+        self.assertEqual([row['arr_id'] for row in self.scan()['items']], [1, 2, 3, 4])
+
+    def test_joined_scene_words_with_a_year_can_omit_but_not_contradict_the_resolution(self):
+        label = 'Mord.nach.Mass.1972.German.DL.1080p.BluRay.x264-MOCKX'
+        self.add('mox-mordmass-1972.mp4', label=label)
+        self.add('mox-mordmass.1972.4K.mkv', label=label)
+        self.add('mox-mordmass.1972.720p.mkv', label=label)
+        first, *conflicts = self.scan()['items']
+        self.assertEqual((first['title'], first['year'], first['ready']), ('Mord nach Mass', 1972, True))
+        for row in conflicts:
+            self.assertEqual((row['status'], row['ready'], row['key']), ('unknown', False, ''))
+            self.assertIn('Auflösungen', row['reason'])
+
+    def test_three_letter_scene_codes_require_consistent_title_group_and_release(self):
+        label = 'Haensel.und.Gretel.1987.German.1080p-MOCKX'
+        name = 'mox-hanselgretel1987-1080p.MP4'
+        self.add(name, label=label)
+        self.add(name.replace('1987', '1986'), label=label)
+        self.add(name.replace('1080p', '720p'), label=label)
+        self.add(name, label=label.replace('MOCKX', 'MOCKZ'))
+        self.add(name, label=label.replace('Gretel', 'Peter'))
+        self.add(name, 'second.mkv', label=label)
+        self.add(f'Other.1987.German.1080p-MOCKX/{name}', label=label)
+        self.add('dem-cabin.fever.1080p.mkv', label='Cabin.Fever.The.Outbreak.II.2016.1080p-DEMOSET')
+        self.add('exe-raven.2011.1080p.mkv', label='The.Raven.2012.1080p-EXAMPLE')
+        first, *others = self.scan()['items']
+        self.assertEqual((first['title'], first['year'], first['ready']), ('Haensel und Gretel', 1987, True))
+        for row in others:
+            with self.subTest(name=row['relative_path'], label=row['torrent']):
+                self.assertEqual((row['status'], row['ready'], row['key']), ('unknown', False, ''))
+
     def test_abbreviated_movie_uses_torrent_title_with_or_without_a_release_folder(self):
         release = 'Vier.Faeuste.Hart.wie.Diamanten.1976.German.720p.WEB.h264-DEMOHiLL'
         self.add('demo-vier_diamanten_720p.mkv', label=release)
@@ -742,6 +792,28 @@ class SeedVaultScan(unittest.TestCase):
                                 path=str(self.shows / 'Show')))
         self.sonarr._episodes.return_value = ([], [dict(number=n, season=10) for n in range(1, 9)])
         self.assertEqual({row['key'] for row in self.scan()['items']}, {'sonarr:9'})
+
+    def test_series_group_and_first_name_before_conjunction_identify_a_season_pack(self):
+        label = 'Alvinnn.und.die.Chipmunks.S04.German.1080p.Webrip.x264-TVTEST'
+        names = [f'{label}/tvtest.alvinnn.s04e{n:02}-1080p.mkv' for n in range(1, 27)]
+        self.add(*names)
+        rows = self.scan()['items']
+        self.assertEqual({row['title'] for row in rows}, {'Alvinnn und die Chipmunks'})
+        self.assertEqual([row['episodes'] for row in rows], [[n] for n in range(1, 27)])
+        self.assertTrue(all(row['season'] == 4 and row['pack'] for row in rows))
+        self.assertEqual(len({row['key'] for row in rows}), 1)
+
+    def test_series_first_name_needs_a_matching_group_conjunction_and_scope(self):
+        label = 'Alvinnn.und.die.Chipmunks.S04.German.1080p.Webrip.x264-TVTEST'
+        self.add('tvtest_alvinnn_s04e01.mp4', label=label)
+        self.add('other.alvinnn.s04e02.mkv', label=label)
+        self.add('tvtest.alvinnn.s04e03.mkv', label=label.replace('und.die', 'bei.den'))
+        self.add('tvtest.alvinnn.s05e04.mkv', label=label)
+        self.add('Other.Series.S04/tvtest.alvinnn.s04e05.mkv', label=label)
+        first, group, title, season, conflict = self.scan()['items']
+        self.assertEqual(first['title'], 'Alvinnn und die Chipmunks')
+        self.assertEqual([group['title'], title['title']], ['other alvinnn', 'tvtest alvinnn'])
+        self.assertFalse(season['ready'] or conflict['ready'])
 
     def test_pack_named_after_first_video_still_checks_conflicting_series_ids(self):
         self.add('Show.S01E01.[tvdbid-456].mp4', 'Show.S01E02.[tvdbid-123].mkv')
