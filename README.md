@@ -4,7 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**Neu in 1.2.5** · In Radarr, Sonarr und SeedVault kannst du jetzt [nach Release-Gruppe filtern](docs/handbuch.md#nach-release-gruppe-filtern). Bei gemischten Staffeln zeigt Sonarr nur die passenden Folgen. SeedVault kombiniert die Gruppe mit der Auflösung und berücksichtigt auch Discs und übersprungene Torrents. Ein normaler Scan ergänzt fehlende Gruppenangaben aus Radarr und Sonarr.
+**Neu in 1.2.6** · In Radarr, Sonarr und SeedVault zeigt der [Filter für Release-Gruppen](docs/handbuch.md#nach-release-gruppe-filtern) die Trefferzahl hinter jeder Gruppe. Die Zahlen passen sich deiner Suche und den übrigen Filtern an. Gruppen ohne Treffer werden ausgeblendet.
 
 Mit [qBittorrent-Tags pro Instanz](docs/handbuch.md#qbittorrent-tags-pro-instanz) kannst du bestehende Hardlinks per Vorschau abgleichen und Regeln für neue Importe festlegen. SeedVault unterstützt Kategorien und Tags als Quellen sowie optionale Tag-Änderungen nach der Übernahme.
 

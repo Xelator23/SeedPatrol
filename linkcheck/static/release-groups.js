@@ -7,6 +7,7 @@ const ReleaseGroups = (() => {
   const technical = /^(?:\d+[pi]?|[xh]26[45]|xvid|divx|avc|hevc|av1|vc1|mpeg2|4k|uhd|hdr(?:10)?|hdr10plus|dv|sdr|web|webdl|webrip|bluray|bdrip|hdtv|dvd|dvdrip|hd|ma|dl|de|ger|german|multi|rip|ray|remux|dts|e?ac3|aac|flac|atmos|truehd|repack|proper|internal|s\d+(?:e\d+)?|(?:tmdb|tvdb|imdb)(?:id)?(?:tt)?\d+)$/i;
   const marker = /(?:^|[^a-z0-9])(?:(?:19|20)\d{2}|s\d{1,3}(?:e\d+)?|\d{3,4}[pi]|4k|uhd|[hx][. ]?26[45]|xvid|divx|avc|hevc|av1|web(?:[. -]?(?:dl|rip))?|blu[. -]?ray|hdtv|dvd(?:rip)?|bdrip|bd(?:25|50|66|100)|remux)(?![a-z0-9])/i;
   const collator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' });
+  const count = new Intl.NumberFormat('de-DE');
   const menus = new WeakMap();
 
   function fromLabel(label) {
@@ -36,35 +37,45 @@ const ReleaseGroups = (() => {
     return file.relative_path || file.kind ? fromLabel(parts.pop()) : '';
   }
 
+  function key(file) {
+    return name(file).toLowerCase() || unknown;
+  }
+
   function matches(file, value) {
-    return !value || (name(file).toLowerCase() || unknown) === value;
+    return !value || key(file) === value;
   }
 
-  function options(files) {
-    const names = new Map();
-    for (const file of files) {
-      const label = name(file);
-      const key = label.toLowerCase() || unknown;
-      if (!names.has(key)) names.set(key, label || 'Unbekannt');
+  // Count each visible row once per group. A row can include files from several groups.
+  function populateRows(select, rows, filesForRow, rowKey = row => row) {
+    const groups = new Map(), total = new Set();
+    for (const row of rows) {
+      const id = rowKey(row);
+      total.add(id);
+      for (const file of filesForRow(row)) {
+        const label = name(file);
+        const value = label.toLowerCase() || unknown;
+        if (!groups.has(value)) groups.set(value, { label: label || 'Unbekannt', ids: new Set() });
+        groups.get(value).ids.add(id);
+      }
     }
-    return [...names].sort(([a], [b]) => a === unknown ? 1 : b === unknown ? -1 : collator.compare(a, b));
-  }
-
-  function populate(select, files) {
-    const previous = menus.get(select);
-    if (previous?.files === files) return select.value;
-    const choices = options(files);
+    const choices = [...groups].sort(([a], [b]) => a === unknown ? 1 : b === unknown ? -1 : collator.compare(a, b))
+      .map(([value, group]) => [value, group.label, group.ids.size]);
+    choices.unshift(['', 'Alle Release-Gruppen', total.size]);
     const signature = JSON.stringify(choices);
     // Leave an open dropdown alone while the dashboard polls for new results.
-    if (previous?.signature !== signature) {
+    if (menus.get(select) !== signature) {
       const current = select.value;
-      select.replaceChildren(new Option('Alle Release-Gruppen', ''), ...choices.map(([value, label]) => new Option(label, value)));
-      select.value = choices.some(([value]) => value === current) ? current : '';
-      select.disabled = !choices.length;
+      select.replaceChildren(...choices.map(([value, label, size]) => new Option(label + ' (' + count.format(size) + ')', value)));
+      select.value = groups.has(current) ? current : '';
+      select.disabled = !groups.size;
+      menus.set(select, signature);
     }
-    menus.set(select, { files, signature });
     return select.value;
   }
 
-  return { name, matches, options, populate };
+  function populate(select, files, rowKey) {
+    return populateRows(select, files, file => [file], rowKey);
+  }
+
+  return { name, key, matches, populate, populateRows };
 })();

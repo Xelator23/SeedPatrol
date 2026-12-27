@@ -86,7 +86,7 @@
   min-height: 38px; padding: 7px 11px; font-size: 12px;
 }
 #page-seedvault .sv-toolbar #sv-status { width: 198px; }
-#sv-release-group { width: 180px; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+#sv-release-group { width: 208px; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 #page-seedvault .sv-toolbar #sv-search { flex: 0 1 320px; }
 .sv-toolbar #sv-size[hidden] + #sv-view { margin-inline-start: auto; }
 .sv-toolbar :is(select, #sv-search):focus-visible { outline-offset: 2px; }

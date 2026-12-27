@@ -372,6 +372,27 @@ function seedVaultReleaseRows(movies, seasons, type, covers) {
   return covers ? rows : rows.flatMap(row => row.first.library === 'radarr' ? row.parts : [row]);
 }
 
+function seedVaultRowFiles(row) {
+  return row.parts ? row.parts.flatMap(part => part.items) : row.items;
+}
+
+// Multi-release search keeps all sources of a matching title together. A group
+// must have its own match, even when a different release brought the title in.
+function seedVaultReleaseMenu(select, rows, matches, listMovies) {
+  if (!matches) return ReleaseGroups.populateRows(select, rows, seedVaultRowFiles);
+  const movieGroups = new Map();
+  for (const movie of listMovies) {
+    // In list view each source of the matching group gets its own movie row.
+    const hits = seedVaultRowFiles(movie).filter(matches);
+    movieGroups.set(movie.first.key, new Set(hits.map(ReleaseGroups.key)));
+  }
+  return ReleaseGroups.populateRows(select, rows, row => {
+    if (row.parts) return seedVaultRowFiles(row).filter(matches);
+    const groups = movieGroups.get(row.items[0].key);
+    return row.items.filter(item => groups.has(ReleaseGroups.key(item)));
+  });
+}
+
 function seedVaultSwarm(parts) {
   if (parts.length === 1) return seedVaultSeederText(parts[0].items[0]);
   // Counts refer to individual swarms. Adding them would count a seeder more than once.
@@ -948,7 +969,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       }
       metadataNotice(data);
       if (data.running) metadataTimer = setTimeout(() => loadMetadata(), 2000);
-      else if ($('sv-search').value.trim() && !visible.length && !detailsDialog.open) filter();
+      else if ($('sv-search').value.trim() && !detailsDialog.open) filter();
     } catch (error) {
       if (request !== metadataRequest) return;
       if (action === 'match') {
@@ -1307,7 +1328,6 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   function filter() {
     const status = $('sv-status').value, type = activeKind, search = $('sv-search').value.trim().toLowerCase();
     const resolution = resolutionFilter.value;
-    const releaseGroup = groupFilter.value;
     const discs = type === 'discs' || type.startsWith('disc-');
     const torrents = type === 'torrents';
     const readOnly = discs || torrents;
@@ -1336,9 +1356,14 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       for (const node of $('sv-torrent-filters').children) {
         node.setAttribute('aria-pressed', String(node.dataset.status === torrentStatus));
       }
-      visible = seedVaultFilterTorrents(torrentRows, torrentStatus, search, title, episodeName, resolution, releaseGroup);
+      const rows = seedVaultFilterTorrents(torrentRows, torrentStatus, search, title, episodeName, resolution);
+      const group = ReleaseGroups.populateRows(groupFilter, rows, row =>
+        resolution ? row.media.filter(item => seedVaultResolution(item) === resolution) : row.media);
+      visible = group ? rows.filter(row => row.media.some(item => seedVaultMatchesMedia(item, resolution, group))) : rows;
     } else if (discs) {
-      visible = seedVaultDiscRows(report?.discs || [], type, search, displayName, resolution, releaseGroup);
+      const rows = seedVaultDiscRows(report?.discs || [], type, search, displayName, resolution);
+      const group = ReleaseGroups.populate(groupFilter, rows);
+      visible = group ? rows.filter(disc => ReleaseGroups.matches(disc, group)) : rows;
     } else {
       const sources = [];
       const grouped = ['series', 'season', 'episodes'].includes(type);
@@ -1350,12 +1375,20 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
         if (items.length) sources.push({ items, source });
       }
       if (multiple || multiplePacks) {
-        if (multiple) matchingMovies = seedVaultMultiReleaseMovies(sources, matches, resolution, releaseGroup);
-        if (multiplePacks) matchingSeasons = seedVaultMultiReleaseSeasons(sources, matches, resolution, releaseGroup);
-        visible = seedVaultReleaseRows(matchingMovies, matchingSeasons, type, covers);
+        const releases = group => {
+          if (multiple) matchingMovies = seedVaultMultiReleaseMovies(sources, matches, resolution, group);
+          if (multiplePacks) matchingSeasons = seedVaultMultiReleaseSeasons(sources, matches, resolution, group);
+          return seedVaultReleaseRows(matchingMovies, matchingSeasons, type, covers);
+        };
+        const rows = releases('');
+        const group = seedVaultReleaseMenu(groupFilter, rows, search ? matches : null, covers ? [] : matchingMovies);
+        visible = group ? releases(group) : rows;
       } else {
-        const filtered = seedVaultFilterParts(sources, resolution, releaseGroup);
-        visible = covers ? seedVaultCoverRows(filtered, type) : seedVaultMediaRows(filtered, type);
+        const parts = seedVaultFilterParts(sources, resolution);
+        const renderRows = covers ? seedVaultCoverRows : seedVaultMediaRows;
+        const rows = renderRows(parts, type);
+        const group = ReleaseGroups.populateRows(groupFilter, rows, seedVaultRowFiles);
+        visible = group ? renderRows(seedVaultFilterParts(parts, '', group), type) : rows;
       }
     }
     const units = { series: ['Serie', 'Serien'], season: ['Staffel', 'Staffeln'], episodes: ['Episode', 'Episoden'] };
@@ -1441,9 +1474,6 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       metadata = data.cover_titles || {};
       renderSeedVaultStats($, el, data.stats);
       torrentRows = seedVaultTorrentRows(data.torrents || [], data.items, data.discs);
-      // Include per-torrent discs and skipped torrents alongside the deduplicated media.
-      const extraSources = torrentRows.flatMap(row => row.media.slice(row.items.length));
-      ReleaseGroups.populate(groupFilter, [...data.items, ...(data.discs || []), ...extraSources]);
       const priorResolution = resolutionFilter.value;
       const resolutions = seedVaultResolutionOptions(data.items, data.discs || [], torrentRows);
       resolutionFilter.replaceChildren(new Option('Alle Auflösungen', ''));

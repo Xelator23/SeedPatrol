@@ -23,6 +23,23 @@ function seriesCoverFormats(files, mediaLabels) {
   return { resolutions, range: common('range'), video: common('video') };
 }
 
+// The menu uses the same series as the grid, before selecting a release group.
+function seriesBeforeRelease(series, filter, query, selected, statusFor) {
+  const candidates = [], files = [];
+  if (!selected.length) return { candidates, files };
+  for (const group of series) {
+    if (query && !String(group.info.series_title).toLocaleLowerCase('de-DE').includes(query)) continue;
+    const matches = filter === 'all' || filter === 'library' ? group.matches :
+      group.matches.filter(file => selected.some(t => statusFor(file, t.id).status === filter));
+    if (!matches.length && filter !== 'library') continue;
+    candidates.push({ ...group, matches });
+    for (const file of filter === 'library' ? group.files : matches) {
+      if (!file.noFile) files.push(file);
+    }
+  }
+  return { candidates, files };
+}
+
 // Keep complete scopes for actions that address an entire series or season.
 // Episodes without a file have no release and don't belong to the unknown group.
 function seriesForRelease(group, releaseGroup) {
@@ -384,12 +401,9 @@ function createSonarrBrowser({
     const filter = $('series-status').value;
     const query = $('series-search').value.trim().toLocaleLowerCase('de-DE');
     const movies = Array.isArray(snapshot?.movies) ? snapshot.movies : [];
-    const releaseGroup = !signature || freshSignature !== snapshotSignature
-      ? ReleaseGroups.populate(releaseFilter, movies.filter(validFile)) : releaseFilter.value;
-    const current = JSON.stringify([selected.map(t => [t.id, t.name]), mode, filter, query, releaseGroup, data?.config?.sonarr_configured, data?.config?.sonarr_missing]);
-    if (signature === current && freshSignature === snapshotSignature) { updateActions(); placePanel(); return; }
+    const current = () => JSON.stringify([selected.map(t => [t.id, t.name]), mode, filter, query, releaseFilter.value, data?.config?.sonarr_configured, data?.config?.sonarr_missing]);
+    if (signature === current() && freshSignature === snapshotSignature) { updateActions(); placePanel(); return; }
     snapshotSignature = freshSignature;
-    signature = current;
     grid.replaceChildren();
     $('series-empty').hidden = true;
     const warnings = Array.isArray(snapshot?.warnings) ? snapshot.warnings : [];
@@ -411,12 +425,12 @@ function createSonarrBrowser({
     $('nav-series-count').textContent = snapshot && selected.length ? eligible.length.toLocaleString('de-DE') : '';
     groups = [];
     const includeLinked = filter === 'library' && selected.length > 0;
-    for (const series of includeLinked ? byId.values() : eligible) {
-      if (query && !String(series.info.series_title).toLocaleLowerCase('de-DE').includes(query)) continue;
+    const { candidates, files } = seriesBeforeRelease(includeLinked ? byId.values() : eligible, filter, query, selected, statusFor);
+    const releaseGroup = ReleaseGroups.populate(releaseFilter, files, file => file.series_id);
+    signature = current();
+    for (const series of candidates) {
       const group = seriesForRelease(series, releaseGroup);
-      if (!group) continue;
-      if (filter !== 'all' && !includeLinked) group.matches = group.matches.filter(file => selected.some(t => statusFor(file, t.id).status === filter));
-      if (!group.matches.length && !includeLinked) continue;
+      if (!group || (!group.matches.length && !includeLinked)) continue;
       const order = (a, b) => a.season - b.season || a.episodes[0].number - b.episodes[0].number;
       group.files.sort(order);
       group.matches.sort(order);

@@ -43,10 +43,41 @@ test('menu combines case variants, keeps a valid choice and resets a missing or 
   const select = { value: '', replaceChildren(...options) { this.options = options; } };
   const files = ['Group10', 'Group2', 'GROUP2', ''].map(release_group => ({ release_group }));
   groups.populate(select, files);
-  assert.deepEqual(select.options.map(o => o.text), ['Alle Release-Gruppen', 'Group2', 'Group10', 'Unbekannt']);
+  assert.deepEqual(select.options.map(o => o.text),
+    ['Alle Release-Gruppen (4)', 'Group2 (2)', 'Group10 (1)', 'Unbekannt (1)']);
   select.value = 'group2';
   assert.equal(groups.populate(select, files.slice(2)), 'group2');
+  assert.equal(select.options[1].text, 'GROUP2 (1)');
   assert.equal(groups.populate(select, files.slice(3)), '');
+  assert.deepEqual(select.options.map(o => o.text), ['Alle Release-Gruppen (1)', 'Unbekannt (1)']);
   assert.equal(groups.populate(select, []), '');
+  assert.deepEqual(select.options.map(o => o.text), ['Alle Release-Gruppen (0)']);
   assert.equal(select.disabled, true);
+});
+
+test('series count once per group and once overall even if several files match', () => {
+  const select = { value: '', replaceChildren(...options) { this.options = options; } };
+  const files = [
+    { series_id: 1, release_group: 'ALPHA' }, { series_id: 1, release_group: 'alpha' },
+    { series_id: 1, release_group: 'Beta' }, { series_id: 2, release_group: 'Beta' }
+  ];
+  groups.populate(select, files, file => file.series_id);
+  assert.deepEqual(select.options.map(o => o.text), ['Alle Release-Gruppen (2)', 'ALPHA (1)', 'Beta (2)']);
+  const initial = select.options;
+  select.value = 'alpha';
+  groups.populate(select, files.slice(), file => file.series_id);
+  assert.equal(select.options, initial);
+  groups.populate(select, files, file => file);
+  assert.deepEqual(select.options.map(o => o.text), ['Alle Release-Gruppen (4)', 'ALPHA (2)', 'Beta (2)']);
+  assert.equal(select.value, 'alpha');
+});
+
+test('a different status removes groups with no hits even if the group was selected', () => {
+  const select = { value: '', replaceChildren(...options) { this.options = options; } };
+  const film = { release_group: 'DEMOGROUP', linked: true };
+  const movies = [film, { release_group: 'Beta', linked: false }];
+  groups.populate(select, movies);
+  select.value = 'demogroup';
+  assert.equal(groups.populate(select, movies.filter(m => !m.linked)), '');
+  assert.deepEqual(select.options.map(o => o.text), ['Alle Release-Gruppen (1)', 'Beta (1)']);
 });

@@ -285,6 +285,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 }
 .library-filters .field-inline { flex: none; max-width: 100%; }
 .library-filters .field-inline select { width: 198px; }
+.library-filters .field-inline select[id$="-release-group"] { width: 208px; text-overflow: ellipsis; }
 .library-filters .search {
   flex: 0 1 320px;
   min-width: 0;
@@ -486,7 +487,8 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 }
 @media (max-width: 390px) {
   .classic-main .classic-heading { --orbit-gutter: 12px; }
-  .library-filters .field-inline select { flex: none; width: 100%; }
+  .library-filters .field-inline select,
+  .library-filters .field-inline select[id$="-release-group"] { flex: none; width: 100%; }
 }
 @media (forced-colors: active) {
   .classic-heading::before { display: none; }

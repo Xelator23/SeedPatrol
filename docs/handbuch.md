@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.5 · Handbuch
+# SeedPatrol 1.2.6 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -255,7 +255,9 @@ Für die Cover gibt es fünf Größen, nämlich **Klein (120 px)**, **Kompakt (1
 
 ## Nach Release-Gruppe filtern
 
-Über **Alle Release-Gruppen** kannst du in Radarr, Sonarr und SeedVault eine Gruppe auswählen. **Unbekannt** zeigt Dateien ohne erkennbare Gruppe. Mit **Alle Release-Gruppen** hebst du den Filter wieder auf. Die Bestandszahlen bleiben dabei gleich.
+Über **Alle Release-Gruppen** kannst du in Radarr, Sonarr und SeedVault eine Gruppe auswählen. Die Zahl in Klammern gibt an, wie viele Treffer du mit dieser Gruppe und deinen übrigen Filtern sehen würdest. Gruppen ohne Treffer verschwinden. Fällt die gewählte Gruppe weg, springt die Auswahl auf **Alle Release-Gruppen** zurück. **Unbekannt** zeigt Dateien ohne erkennbare Gruppe.
+
+Radarr zählt Filme und Sonarr zählt Serien. SeedVault zählt die sichtbaren Karten oder Listenzeilen der jeweiligen Ansicht. Eine Serie mit Folgen aus zwei Gruppen zählt bei beiden Gruppen jeweils einmal, in der Gesamtzahl ebenfalls nur einmal. Die Bestandszahlen bleiben beim Filtern gleich.
 
 - **Radarr und Sonarr** verwenden die Gruppe aus dem letzten Scan. Fehlt diese Angabe, prüft SeedPatrol den Dateinamen. Ein normaler Scan ergänzt die Angaben der jeweiligen Instanz. Bei gemischten Staffeln zeigt Sonarr nur die passenden Folgen. Die Cross-Seed-Suche berücksichtigt die Gruppe. Andere Aktionen für eine ganze Serie oder Staffel behalten ihren vollständigen Umfang.
 - **SeedVault** prüft zuerst den qBittorrent-Namen, danach Datei und Release-Ordner. Der Filter funktioniert auch für Discs und im Torrent-Bestand. Wenn du zusätzlich eine Auflösung wählst, müssen beide Angaben zur selben Datei passen. Bei **mehreren Releases** zählt SeedVault zuerst die unterschiedlichen Quellen und zeigt danach die passenden Versionen an. Bereits markierte Dateien bleiben beim Filtern ausgewählt.

@@ -7,7 +7,8 @@ const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../linkcheck/static/sonarr.js'), 'utf8');
 const releaseGroups = readFileSync(join(__dirname, '../linkcheck/static/release-groups.js'), 'utf8');
-const seriesForRelease = vm.runInNewContext(releaseGroups + '\n' + source + '\nseriesForRelease');
+const { seriesForRelease, seriesBeforeRelease } = vm.runInNewContext(
+  releaseGroups + '\n' + source + '\n({seriesForRelease, seriesBeforeRelease})');
 const seriesCoverFormats = vm.runInNewContext(source + '\nseriesCoverFormats');
 const cover = files => seriesCoverFormats(files, file => file);
 const labels = files => Array.from(cover(files).resolutions);
@@ -66,4 +67,27 @@ test('unknown group includes linked files without a group but excludes episodes 
   assert.deepEqual(filtered.files, [linked]);
   assert.deepEqual(filtered.matches, []);
   assert.equal(seriesForRelease({ files: [unassigned], matches: [] }, '?'), null);
+});
+
+test('release choices use the active trackers, status and title before narrowing to an episode group', () => {
+  const first = { series_id: 1, release_group: 'ALPHA', a: 'missing', b: 'candidate' };
+  const second = { series_id: 1, release_group: 'Alpha', a: 'missing', b: 'missing' };
+  const copy = { series_id: 1, release_group: 'Beta', a: 'copy', b: 'missing' };
+  const linked = { series_id: 2, release_group: 'Gamma', a: 'linked', b: 'linked' };
+  const groups = [
+    { info: { series_title: 'Südlicht' }, files: [first, second, copy, { noFile: true }], matches: [first, second, copy] },
+    { info: { series_title: 'Polarlicht' }, files: [linked], matches: [] }
+  ];
+  const choices = (filter, query = '', tracks = ['a']) => seriesBeforeRelease(groups, filter, query,
+    tracks.map(id => ({ id })), (file, id) => ({ status: file[id] }));
+  const { candidates, files } = choices('missing');
+  assert.deepEqual([...files], [first, second]);
+  assert.deepEqual([...candidates[0].matches], [first, second]);
+  assert.equal(candidates[0].files, groups[0].files);
+  assert.deepEqual([...choices('missing', '', ['b']).files], [second, copy]);
+  assert.deepEqual([...choices('all').files], [first, second, copy]);
+  assert.deepEqual([...choices('library', 'süd').files], [first, second, copy]);
+  assert.deepEqual([...choices('library', 'polar').files], [linked]);
+  assert.equal(choices('all', 'polar').files.length, 0);
+  assert.equal(choices('library', '', []).files.length, 0);
 });

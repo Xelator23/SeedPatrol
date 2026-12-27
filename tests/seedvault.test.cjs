@@ -10,13 +10,14 @@ const source = ['release-groups', 'seedvault'].map(name =>
 const { selectSeedVaultSource: select, seedVaultRequest: request, seedVaultTargetChoices, appendSeedVaultFiles, appendSeedVaultMovieMatch, seedVaultRetryLabel,
   seedVaultReady, seedVaultSettings, seedVaultCanTransfer, seedVaultSourcePrompt, seedVaultResultsPath, seedVaultChanges, seedVaultPendingHeading,
   seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,
-  seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,
+  seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultReleaseMenu, seedVaultSwarm,
   seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultFilterParts } =
   vm.runInNewContext(source + '\n({selectSeedVaultSource, seedVaultRequest, seedVaultTargetChoices, appendSeedVaultFiles, appendSeedVaultMovieMatch, seedVaultRetryLabel,' +
     'seedVaultReady, seedVaultSettings, seedVaultCanTransfer, seedVaultSourcePrompt, seedVaultResultsPath, seedVaultChanges, seedVaultPendingHeading,' +
     'seedVaultRetryRequest, renderSeedVaultStats, seedVaultSeederText, seedVaultMediaRows, seedVaultDiscRows,' +
-    'seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultSwarm,' +
-    'seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultFilterParts})');
+    'seedVaultCoverRows, seedVaultMultiReleaseMovies, seedVaultMultiReleaseSeasons, seedVaultReleaseRows, seedVaultReleaseMenu, seedVaultSwarm,' +
+    'seedVaultPosters, seedVaultTorrentRows, seedVaultFilterTorrents, seedVaultResolutionOptions, seedVaultFilterParts})',
+    { Option: class { constructor(text, value) { this.text = text; this.value = value; } } });
 const single = { id: 'a', key: 'series', library: 'sonarr', season: 1, episodes: [2], category: 'A' };
 const anime = { profile_id: 7, root: '/library/anime', series_type: 'anime', name: 'Anime' };
 
@@ -240,6 +241,40 @@ function seasonSource(hash, season, episodes, key = 'series') {
     pack: episodes.length > 1, episodes: [number].flat() }));
   return { items, source: items };
 }
+
+test('group counts follow the actual film rows in multi-release cover, list and search views', () => {
+  const menu = { value: '', replaceChildren(...options) { this.options = options; } };
+  const sources = ['Alpha', 'Alpha', 'Beta'].map((release_group, hash) => {
+    const items = [{ hash: 'movie' + hash, key: 'id', library: 'radarr', release_group }];
+    return { items, source: items };
+  });
+  const movies = seedVaultMultiReleaseMovies(sources, () => true);
+  const options = (covers, match) => {
+    const rows = seedVaultReleaseRows(movies, [], 'movie', covers);
+    seedVaultReleaseMenu(menu, rows, match, covers ? [] : movies);
+    return menu.options.map(o => o.text);
+  };
+  assert.deepEqual(options(true), ['Alle Release-Gruppen (1)', 'Alpha (1)', 'Beta (1)']);
+  assert.deepEqual(options(false), ['Alle Release-Gruppen (3)', 'Alpha (2)', 'Beta (1)']);
+  const search = item => item.hash === 'movie0';
+  menu.value = 'beta';
+  assert.deepEqual(options(true, search), ['Alle Release-Gruppen (1)', 'Alpha (1)']);
+  assert.equal(menu.value, '');
+  assert.deepEqual(options(false, search), ['Alle Release-Gruppen (3)', 'Alpha (2)']);
+});
+
+test('one multi-episode file counts once per visible episode and once in a season or series', () => {
+  const menu = { value: '', replaceChildren(...options) { this.options = options; } };
+  const sources = [seasonSource('a', 1, [[1, 2], 3]), seasonSource('b', 1, [1, 2]), seasonSource('c', 2, [1])];
+  for (const part of sources) for (const file of part.items) file.release_group = part === sources[1] ? 'Beta' : 'Alpha';
+  const options = type => {
+    seedVaultReleaseMenu(menu, seedVaultCoverRows(sources, type), null, []);
+    return menu.options.map(o => o.text);
+  };
+  assert.deepEqual(options('series'), ['Alle Release-Gruppen (1)', 'Alpha (1)', 'Beta (1)']);
+  assert.deepEqual(options('season'), ['Alle Release-Gruppen (2)', 'Alpha (2)', 'Beta (1)']);
+  assert.deepEqual(options('episodes'), ['Alle Release-Gruppen (4)', 'Alpha (4)', 'Beta (2)']);
+});
 
 test('resolution filter keeps only matching releases and episodes after deciding which titles have alternatives', () => {
   const films = ['4K', '1080p'].map((resolution, i) => {

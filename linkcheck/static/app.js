@@ -736,7 +736,7 @@
     return article;
   }
   function empty(title, description) { $('empty-state').hidden = false; $('empty-title').textContent = title; $('empty-description').textContent = description; }
-  function movieList() {
+  function movieList(updateMenu = false) {
     const snapshot = state.data?.snapshot, movies = Array.isArray(snapshot?.movies) ? snapshot.movies : [], selected = selectedTrackers();
     const open = [], unknown = [], eligible = [];
     for (const movie of movies) {
@@ -748,15 +748,16 @@
     const source = state.view === 'linked' ? movies.filter(movie => selected.some(t => linkedStates.has(statusFor(movie, t.id).status)))
       : state.view === 'all' ? eligible : eligible.filter(movie => selected.some(tracker => statusFor(movie, tracker.id).status === state.view));
     const query = state.query.trim().toLocaleLowerCase('de-DE');
-    const releaseGroup = $('movie-release-group').value;
-    const filtered = source.filter(movie => ReleaseGroups.matches(movie, releaseGroup) &&
-      (!query || (String(movie.title || '') + ' ' + (movie.year || '')).toLocaleLowerCase('de-DE').includes(query)));
+    const matches = query ? source.filter(movie =>
+      (String(movie.title || '') + ' ' + (movie.year || '')).toLocaleLowerCase('de-DE').includes(query)) : source;
+    const menu = $('movie-release-group');
+    const releaseGroup = updateMenu ? ReleaseGroups.populate(menu, matches) : menu.value;
+    const filtered = matches.filter(movie => ReleaseGroups.matches(movie, releaseGroup));
     filtered.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'de', { numeric: true }));
-    return { snapshot, movies, selected, open, unknown, eligible, source, query, filtered, searchable: state.view === 'linked' ? [] : filtered };
+    return { snapshot, movies, selected, open, unknown, eligible, source, query, releaseGroup, filtered, searchable: state.view === 'linked' ? [] : filtered };
   }
   function renderMovies(force = false) {
-    const releaseGroup = ReleaseGroups.populate($('movie-release-group'), state.data?.snapshot?.movies || []);
-    const { snapshot, movies, selected, open, unknown, eligible, source, query, filtered } = movieList();
+    const { snapshot, movies, selected, open, unknown, eligible, source, query, releaseGroup, filtered } = movieList(true);
     const signature = JSON.stringify([snapshot, activeTrackers().map(t => [t.id, t.name]), selected.map(t => t.id), missingMode(), state.view, state.query, releaseGroup]);
     if (!force && signature === state.movieSignature) return;
     if ($('movie-details-dialog').open) $('movie-details-dialog').close();
