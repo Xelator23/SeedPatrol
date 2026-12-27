@@ -20,7 +20,7 @@ Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs
 docker pull ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Bei der Freigabe wird das bereits getestete Image unverändert übernommen. Nur wenn Programmcode, Abhängigkeiten und Build-Dateien übereinstimmen, wird `latest` aktualisiert. Der öffentliche GitHub-Workflow führt ausschließlich Prüfungen durch. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
+Die Python- und JavaScript-Tests laufen beim Build auf unserem eigenen Rechner. Für die öffentliche Freigabe übernehmen wir das getestete Image unverändert. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
 
 SeedPatrol braucht Zugriff auf dieselben Dateien unter denselben Pfaden wie deine Mediendienste. Wenn Radarr einen Film unter `/data/media/movies` meldet, muss SeedPatrol ihn dort ebenfalls finden. Für Hardlinks müssen Quelle und Ziel auf demselben Dateisystem liegen.
 

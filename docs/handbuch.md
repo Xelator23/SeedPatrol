@@ -747,7 +747,9 @@ docker compose logs --tail=100 linkcheck
 
 ## Image prüfen
 
-Der [öffentliche Workflow](https://github.com/Xelator23/SeedPatrol/actions/workflows/docker.yml) prüft Python, JavaScript und die Installationsvorlagen. Die Freigabe erfolgt gesondert. Sie übernimmt das bereits getestete Image unverändert, wenn der Programmcode, die Abhängigkeiten und die Build-Dateien zum öffentlichen Commit passen. Bei Abweichungen bleibt `latest` unverändert.
+Auf unserem eigenen Build-Rechner laufen die Python- und JavaScript-Tests vor der Freigabe. Das öffentliche Repository hat keinen eigenen Workflow und wiederholt diese Tests daher nicht.
+
+Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der öffentliche Commit-Tag denselben Digest wie das getestete Image hat, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
 
 Mit Docker Buildx kannst du die beiden Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der zweiten Zeile durch die vollständige öffentliche Commit-ID der gewünschten Freigabe.
 
