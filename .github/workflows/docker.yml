@@ -57,8 +57,16 @@ jobs:
           trap 'docker logs seedpatrol-check; docker rm -f seedpatrol-check >/dev/null' EXIT
           base="http://$(docker port seedpatrol-check 8090/tcp)"
           version=$(python3 -c 'from linkcheck import __version__; print(__version__)')
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 --max-time 10 "$base/healthz" \
-            | jq -e --arg v "$version" '.status == "ok" and .version == $v'
+          # Docker may accept the connection before the application starts listening.
+          for attempt in {1..45}; do
+            if health=$(curl -fs --max-time 3 "$base/healthz"); then break; fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' seedpatrol-check)" != true || "$attempt" == 45 ]]; then
+              echo 'SeedPatrol did not become ready' >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          jq -e --arg v "$version" '.status == "ok" and .version == $v' <<< "$health"
           curl -fsS "$base/api/automation" | jq -e '.schedules | length > 0 and all(.enabled == false and .auto_search == false and .auto_repair == false)'
           for asset in automation.js automation.css icon.png; do
             curl -fsS "$base/static/$asset" | cmp - "linkcheck/static/$asset"
