@@ -6,11 +6,35 @@ Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf diesel
 
 **Neu in 1.2.7** · Plane [automatische Scans](#automatik) für einzelne Bibliotheken und den SeedVault-Abgleich. Pro Radarr- und Sonarr-Instanz kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche einschalten. Alle Zeitpläne und Aktionen sind anfangs aus.
 
-Mit [qBittorrent-Tags pro Instanz](docs/handbuch.md#qbittorrent-tags-pro-instanz) kannst du bestehende Hardlinks per Vorschau abgleichen und Regeln für neue Importe festlegen. SeedVault unterstützt Kategorien und Tags als Quellen sowie optionale Tag-Änderungen nach der Übernahme.
+[Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
-Du kannst mehrere Radarr- und Sonarr-Instanzen verbinden und bei jeder SeedVault-Übernahme die Zielbibliothek auswählen. Wenn du mit je einer Instanz arbeitest, bleibt die Navigation wie bisher.
+## Funktionsübersicht
 
-[Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
+Beim ersten Scan bleiben deine Dateien unverändert. Für Reparaturen und Importe musst du die [Schreibfunktionen freischalten](docs/handbuch.md#hardlink-reparatur-und-torrent-import-aktivieren).
+
+| Funktion | Was du damit machen kannst |
+| --- | --- |
+| **[Dateiabgleich](docs/handbuch.md#scan-und-auswertung)** | Prüfe pro Tracker, ob Bibliothek und Torrent auf dieselbe Datei zeigen. Das funktioniert auch bei unterschiedlichen Dateinamen. |
+| **[SHA-Prüfung](#erster-scan)** | Vergleiche gleich große Dateien per SHA-256. Prüfe gezielt einen Film, eine [Staffel oder Serie](docs/handbuch.md#sha-scan-und-hardlinks-für-serien-und-staffeln) oder die ganze Bibliothek. |
+| **[Radarr](#radarr)** | Erkenne fehlende Hardlinks am Filmcover. Die Prüfdetails zeigen Dateipfade, Qualität, Video- und Audioformat. Ein Klick aufs Cover öffnet den Film in Radarr. |
+| **[Sonarr](#sonarr)** | Auf dem Seriencover siehst du die Zahl der offenen Folgen. Suche Cross-Seeds für Folgen, Staffeln oder Serien und [importiere passende Torrents](docs/handbuch.md#serie-oder-staffel-importieren). |
+| **[SeedVault](#seedvault)** | Gleiche qBittorrent-Kategorien und Tags mit deinen Bibliotheken ab. Vergleiche Filmfassungen und Staffelpacks und übernimm ausgewählte MKV- oder MP4-Dateien als Hardlinks. |
+| **[Disc-Bestand](docs/handbuch.md#discs-erkennen)** | Durchsuche ISO-Dateien, DVDs, Blu-rays und UHD Blu-rays mit Titel und Cover. Discs bleiben von der Übernahme ausgeschlossen. |
+| **[Release-Gruppen](docs/handbuch.md#nach-release-gruppe-filtern)** | In Radarr, Sonarr und SeedVault siehst du nur Gruppen mit Treffern. Die Zahl daneben berücksichtigt alle aktiven Filter. |
+| **[Hardlink-Reparatur](docs/handbuch.md#hardlinks-am-einzelnen-film-herstellen)** | Ersetze bestätigte Kopien durch Hardlinks. Pfad und Dateiname bleiben erhalten. Bei der manuellen Reparatur in Radarr kannst du auch NFOs und Untertitel einbeziehen. |
+| **[Release ersetzen](docs/handbuch.md#release-in-sonarr-oder-radarr-ersetzen)** | Vergleiche Qualität, Größe und Release-Gruppe, bevor du eine andere Fassung übernimmst. Danach prüft SeedPatrol nur den betroffenen Film, die Staffel oder die Serie erneut. |
+| **[NFOs ergänzen](docs/handbuch.md#fehlende-nfos-aus-torrents-in-radarr-und-sonarr-verlinken)** | Verlinke fehlende NFOs unter ihrem Originalnamen beim Film oder der Folge. In Sonarr kannst du auch eine [fehlende NFO im Torrent ergänzen](docs/handbuch.md#fehlende-nfos-in-serien-torrents-ergänzen). |
+| **[`.torrent`-Import](docs/handbuch.md#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen)** | Verlinke geprüfte Dateien unter den Originalnamen. Nach der Prüfung in qBittorrent startet der Torrent ab 99 %, wenn alle verlinkten Dateien vollständig sind und höchstens vorgemerkte NFOs oder Untertitel fehlen. |
+| **[Cross-Seed-Suche mit Qui](docs/handbuch.md#cross-seeding-mit-qui)** | Suche auf ausgewählten Trackern nach passenden Releases. Bei Serien und Staffeln prüft SeedPatrol zuerst Staffelpacks und sucht dann gezielt nach den übrigen Folgen. |
+| **[Automatischer Import](docs/handbuch.md#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen)** | Gib für eine manuell gestartete Suche den Import bestätigter Treffer frei. Kategorie und Tags wählst du für diesen Auftrag. |
+| **[Automatik](#automatik)** | Plane Scans zu einer festen Uhrzeit oder alle paar Stunden. Aktiviere Reparatur und Cross-Seed-Suche je Instanz getrennt. Geplante Suchen zeigen Treffer nur in der History. |
+| **[Instanzen](#instanzen)** | Verwalte getrennte Radarr- und Sonarr-Bibliotheken für 1080p, 4K oder Anime. Wähle bei jeder SeedVault-Übernahme die Zielbibliothek. |
+| **[qBittorrent-Tags](docs/handbuch.md#qbittorrent-tags-pro-instanz)** | Prüfe Tag-Änderungen für bestehende Hardlinks in der Vorschau. Lege pro Instanz Regeln für neue Importe fest oder ändere Tags nach einer vollständigen SeedVault-Übernahme. |
+| **[Tracker](docs/handbuch.md#tracker-benennen-und-zusammenfassen)** | Wähle Tracker aus und blende andere aus. Gruppiere Adressen bei direkter qBittorrent-Verbindung selbst oder übernimm Namen, Symbole und Gruppen aus Qui. |
+| **[History](docs/handbuch.md#history)** | Verfolge Scans, Reparaturen, Importe und Qui-Aufträge je Instanz. In den Details siehst du, warum ein Vorgang fehlgeschlagen ist und welche Schritte noch möglich sind. |
+| **[Orbit und Covergröße](docs/handbuch.md#orbit-und-covergröße)** | Wähle in allen drei Ansichten zwischen fünf Covergrößen. In SeedVault kannst du zusätzlich zwischen Covern und Liste wechseln. |
+| **[Settings](docs/handbuch.md#konfiguration)** | Verbinde Radarr, Sonarr und qBittorrent, richte bei Bedarf Qui ein und lege die Vorgaben für SeedVault fest. |
+| **[Python und uv](docs/handbuch.md#ohne-docker-mit-pythonuv-starten)** | Starte SeedPatrol ohne Docker direkt auf einem Rechner mit Zugriff auf deine Medien und Torrents. |
 
 ## Installation
 
@@ -125,14 +149,6 @@ Pro Vorgang wählst du je eine Zielinstanz für Filme und Serien. Übernimm 1080
 
 ## Weitere Aufgaben
 
-| Ich möchte … | Anleitung |
-| --- | --- |
-| nur Releases einer bestimmten Gruppe anzeigen | [Release-Gruppen und Trefferzahlen](docs/handbuch.md#nach-release-gruppe-filtern) |
-| eine vorhandene Datei mit einer `.torrent` verknüpfen | [Torrent importieren](docs/handbuch.md#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen) |
-| einen Treffer anhand der Torrent-Prüfsummen bestätigen | [Cross-Seeding mit Qui](docs/handbuch.md#cross-seeding-mit-qui) |
-| eine andere Fassung in die Bibliothek übernehmen | [Release ersetzen und Nachscan prüfen](docs/handbuch.md#release-in-sonarr-oder-radarr-ersetzen) |
-| einen fehlgeschlagenen Vorgang nachvollziehen | [History](docs/handbuch.md#history) · [Fehler eingrenzen](docs/handbuch.md#fehler-eingrenzen) |
-| die Oberfläche anpassen | [Orbit und Covergröße](docs/screenshots/README.md#bibliotheken) |
-| den Code testen | [Lokale Tests und Paketbau](docs/handbuch.md#entwicklung-und-tests) |
-
-Die [Galerie](docs/screenshots/README.md) zeigt fiktive Bibliotheken und eigens gestaltete Cover.
+- **[Fehler eingrenzen](docs/handbuch.md#fehler-eingrenzen)** – Prüfe bei fehlgeschlagenen Vorgängen die Verbindungen, Pfade und Zugriffsrechte.
+- **[Oberfläche ansehen](docs/screenshots/README.md#bibliotheken)** – Die Galerie zeigt fiktive Bibliotheken und eigens gestaltete Cover.
+- **[Lokal testen](docs/handbuch.md#entwicklung-und-tests)** – Hier findest du die Befehle für die Tests und den Paketbau.
