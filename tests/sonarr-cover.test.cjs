@@ -6,6 +6,8 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../linkcheck/static/sonarr.js'), 'utf8');
+const releaseGroups = readFileSync(join(__dirname, '../linkcheck/static/release-groups.js'), 'utf8');
+const seriesForRelease = vm.runInNewContext(releaseGroups + '\n' + source + '\nseriesForRelease');
 const seriesCoverFormats = vm.runInNewContext(source + '\nseriesCoverFormats');
 const cover = files => seriesCoverFormats(files, file => file);
 const labels = files => Array.from(cover(files).resolutions);
@@ -38,4 +40,30 @@ test('unknown metadata does not suppress existing labels or invent missing ones'
   assert.deepEqual(labels([{ resolution: '1080p' }, {}, { quality: 'SDTV' }]), ['1080p', 'SDTV']);
   assert.equal(cover([{ video: 'HEVC' }, { noFile: true }]).video, 'HEVC');
   assert.equal(cover([]).range, '');
+});
+
+test('release group selects episode files across seasons and preserves the full scope for series actions', () => {
+  const first = { id: 1, season: 1, release_group: 'Beta', resolution: '4K' };
+  const double = { id: 2, season: 2, release_group: 'ALPHA', resolution: '720p', episodes: [{ number: 1 }, { number: 2 }] };
+  const linked = { id: 3, season: 2, release_group: 'Alpha', resolution: '1080p' };
+  const series = { info: first, files: [first, double, linked], matches: [first, double] };
+  const filtered = seriesForRelease(series, 'alpha');
+  assert.equal(filtered.info, double);
+  assert.deepEqual(filtered.files, [double, linked]);
+  assert.deepEqual(filtered.matches, [double]);
+  assert.deepEqual(labels(filtered.files), ['1080p', '720p']);
+  assert.equal(filtered.scopeFiles, series.files);
+  assert.deepEqual(series.matches, [first, double]);
+  assert.equal(seriesForRelease(series, 'gamma'), null);
+  assert.equal(seriesForRelease(series, ''), series);
+});
+
+test('unknown group includes linked files without a group but excludes episodes without a file', () => {
+  const unassigned = { noFile: true, season: 1 };
+  const linked = { id: 1, season: 2, release_group: '' };
+  const series = { info: linked, files: [linked, unassigned], matches: [] };
+  const filtered = seriesForRelease(series, '?');
+  assert.deepEqual(filtered.files, [linked]);
+  assert.deepEqual(filtered.matches, []);
+  assert.equal(seriesForRelease({ files: [unassigned], matches: [] }, '?'), null);
 });

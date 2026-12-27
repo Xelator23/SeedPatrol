@@ -1116,7 +1116,7 @@ class SeedVaultScan(unittest.TestCase):
         scoped = vault.summarize(result, 'B')
         self.assertEqual(scoped['stats']['discs']['iso'], 1)
         self.assertEqual(scoped['discs'], [dict(path=str(self.torrents / 'Disc.2160p.iso'), kind='iso',
-                                                categories=['B'], resolution='2160p')])
+                                                categories=['B'], resolution='2160p', torrent_name='Disc.2160p.iso')])
         self.radarr.movies.assert_not_called()
         self.sonarr._list.assert_not_called()
         self.assertFalse(self.digests)
@@ -1151,6 +1151,7 @@ class SeedVaultScan(unittest.TestCase):
         disc, = vault.summarize(snapshot)['discs']
         self.assertEqual(disc['categories'], ['A', 'B'])
         self.assertNotIn('cover_key', disc)
+        self.assertNotIn('torrent_name', disc)
         self.assertEqual(vault.summarize(snapshot, 'B')['discs'][0]['title'], 'Other Movie')
 
     def test_partial_failure_does_not_invent_new_titles(self):

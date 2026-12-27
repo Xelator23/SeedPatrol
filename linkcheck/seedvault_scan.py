@@ -608,12 +608,16 @@ def summarize(snapshot, category=None, tag=None):
             Path(d['path']).name, d.get('torrent_name', '')) for d in sources}
         if len(resolutions) == 1 and (resolution := resolutions.pop()):
             row['resolution'] = resolution
+        # A disc can have a release group even if it has no usable cover identity.
+        names = {d.get('torrent_name') for d in sources}
+        if len(names) == 1 and (name := names.pop()):
+            row['torrent_name'] = name
         # If two sources disagree about the same disc, don't guess a cover.
         named = {d['cover_key']: d for d in sources if d.get('cover_key')}
         if len(named) == 1:
             source = next(iter(named.values()))
             row.update({field: source[field] for field in (
-                'title', 'year', 'library', 'season', 'disc_number', 'cover_key', 'torrent_name') if field in source})
+                'title', 'year', 'library', 'season', 'disc_number', 'cover_key') if field in source})
         disc_rows.append(row)
     # MAMA releases put the German title first. Keep the full title for identity
     # and search, even if the catalog is unavailable or has no German alias.

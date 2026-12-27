@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.4 · Handbuch
+# SeedPatrol 1.2.5 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | Installieren | [Docker Compose](#auf-unraid-starten) · [Unraid Template](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
 | Dienste verbinden | [Settings](#konfiguration) · [Mehrere Instanzen](#mehrere-radarr--und-sonarr-instanzen) · [qBittorrent oder Qui](#torrent-verbindung-wählen) · [Tracker](#tracker-benennen-und-zusammenfassen) |
-| Dateien prüfen | [Scan und Auswertung](#scan-und-auswertung) · [Filmcover](#medienangaben-auf-den-filmcovern) · [Serien und Staffeln](#sonarr-einrichten) |
+| Dateien prüfen | [Scan und Auswertung](#scan-und-auswertung) · [Release-Gruppen](#nach-release-gruppe-filtern) · [Filmcover](#medienangaben-auf-den-filmcovern) · [Serien und Staffeln](#sonarr-einrichten) |
 | Kategorien und Tags abgleichen | [SeedVault einrichten](#seedvault) · [Discs](#discs-erkennen) · [Auflösung und Releases](#cover-und-liste) · [Titel übernehmen](#aus-seedvault-übernehmen) |
 | Dateien ändern | [Schreibfunktionen](#hardlink-reparatur-und-torrent-import-aktivieren) · [Filme](#hardlinks-am-einzelnen-film-herstellen) · [Serien](#sha-scan-und-hardlinks-für-serien-und-staffeln) · [NFOs](#fehlende-nfos-aus-torrents-in-radarr-und-sonarr-verlinken) · [Release wechseln](#release-in-sonarr-oder-radarr-ersetzen) |
 | Torrents hinzufügen | [Manueller Import](#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen) · [Qui](#cross-seeding-mit-qui) · [Automatischer Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) |
@@ -252,6 +252,13 @@ Für die Cover gibt es fünf Größen, nämlich **Klein (120 px)**, **Kompakt (1
 - Die Einzelprüfung aktualisiert nur den gewählten Film in der gespeicherten Auswertung. Ergebnisse anderer Filme und der Zeitpunkt des letzten vollständigen Scans bleiben erhalten. Es läuft immer nur ein Scan, Reparaturvorgang oder Torrent-Import gleichzeitig; eine Einzelprüfung lässt sich über den vorhandenen Fortschrittsbereich abbrechen. Bei Abbruch oder einem fehlgeschlagenen Scan bleibt das vorherige Ergebnis erhalten.
 - Nicht erreichbare Dateien oder fehlgeschlagene API-Abfragen ergeben einen ungeklärten Status. Sie werden nicht als bestätigter fehlender Hardlink ausgegeben.
 - Der Scan prüft vorhandene lokale Torrents. Die gesonderte Cross-Seed-Suche fragt über Qui die ausgewählten Indexer ab. Erst mit deiner Freigabe für einen einzelnen Import oder den automatischen Import dieser Suche legt der Checker Hardlinks an. Der Torrent wird gestoppt hinzugefügt. Nach der Prüfung startet er ab 99 %, wenn alle verlinkten Dateien vollständig sind und höchstens vorgemerkte NFOs oder Untertitel fehlen.
+
+## Nach Release-Gruppe filtern
+
+Über **Alle Release-Gruppen** kannst du in Radarr, Sonarr und SeedVault eine Gruppe auswählen. **Unbekannt** zeigt Dateien ohne erkennbare Gruppe. Mit **Alle Release-Gruppen** hebst du den Filter wieder auf. Die Bestandszahlen bleiben dabei gleich.
+
+- **Radarr und Sonarr** verwenden die Gruppe aus dem letzten Scan. Fehlt diese Angabe, prüft SeedPatrol den Dateinamen. Ein normaler Scan ergänzt die Angaben der jeweiligen Instanz. Bei gemischten Staffeln zeigt Sonarr nur die passenden Folgen. Die Cross-Seed-Suche berücksichtigt die Gruppe. Andere Aktionen für eine ganze Serie oder Staffel behalten ihren vollständigen Umfang.
+- **SeedVault** prüft zuerst den qBittorrent-Namen, danach Datei und Release-Ordner. Der Filter funktioniert auch für Discs und im Torrent-Bestand. Wenn du zusätzlich eine Auflösung wählst, müssen beide Angaben zur selben Datei passen. Bei **mehreren Releases** zählt SeedVault zuerst die unterschiedlichen Quellen und zeigt danach die passenden Versionen an. Bereits markierte Dateien bleiben beim Filtern ausgewählt.
 
 ## Medienangaben auf den Filmcovern
 

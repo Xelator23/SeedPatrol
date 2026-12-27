@@ -191,9 +191,13 @@ function seedVaultResolutionOptions(items, discs, torrents) {
   return [...values].sort((a, b) => height(b) - height(a) || b.localeCompare(a));
 }
 
-function seedVaultPartsAtResolution(parts, resolution) {
-  if (!resolution) return parts;
-  return parts.map(part => ({ ...part, items: part.items.filter(item => seedVaultResolution(item) === resolution) }))
+function seedVaultMatchesMedia(item, resolution, releaseGroup) {
+  return (!resolution || seedVaultResolution(item) === resolution) && ReleaseGroups.matches(item, releaseGroup);
+}
+
+function seedVaultFilterParts(parts, resolution, releaseGroup) {
+  if (!resolution && !releaseGroup) return parts;
+  return parts.map(part => ({ ...part, items: part.items.filter(item => seedVaultMatchesMedia(item, resolution, releaseGroup)) }))
     .filter(part => part.items.length);
 }
 
@@ -247,18 +251,20 @@ function seedVaultTorrentRows(torrents, items, discs = []) {
   return torrents.map(torrent => {
     const files = byHash.get(torrent.hash) || [];
     const first = files.find(item => item.key);
-    const media = [...files, ...torrent.discs.map(disc => byPath.get(disc.path) || disc)];
+    // Two torrents may point at the same disc. In the inventory each keeps its own name.
+    const media = [...files, ...torrent.discs.map(disc => ({ ...(byPath.get(disc.path) || disc), torrent: torrent.name }))];
     const resolutions = new Set(media.map(seedVaultResolution));
     if (!media.length) resolutions.add('unknown');
-    return { torrent, items: files, first, releases: films.get(first?.key)?.size, resolutions };
+    return { torrent, items: files, first, releases: films.get(first?.key)?.size, resolutions,
+      media: media.length ? media : [torrent] };
   }).sort((a, b) => collator.compare(a.torrent.name, b.torrent.name));
 }
 
-function seedVaultFilterTorrents(rows, status, search, title, episodeName, resolution = '') {
+function seedVaultFilterTorrents(rows, status, search, title, episodeName, resolution = '', releaseGroup = '') {
   const matches = fields => fields.join(' ').toLowerCase().includes(search);
-  return rows.filter(({ torrent, items, resolutions }) => {
+  return rows.filter(({ torrent, items, media }) => {
     if (status !== 'total' && torrent.status !== status) return false;
-    if (resolution && !resolutions.has(resolution)) return false;
+    if ((resolution || releaseGroup) && !media.some(item => seedVaultMatchesMedia(item, resolution, releaseGroup))) return false;
     return !search || matches([torrent.name, torrent.category, ...(torrent.tags || []), torrent.hash, torrent.reason]) ||
       items.some(item => matches([title(item), item.title, episodeName(item), item.relative_path, item.reason])) ||
       torrent.discs.some(disc => matches([disc.path, seedVaultDiscKinds[disc.kind]]));
@@ -303,10 +309,10 @@ function seedVaultDiscInfo(disc) {
     disc.resolution].filter(Boolean);
 }
 
-function seedVaultDiscRows(discs, type, search, displayName = seedVaultDiscName, resolution = '') {
+function seedVaultDiscRows(discs, type, search, displayName = seedVaultDiscName, resolution = '', releaseGroup = '') {
   const collator = new Intl.Collator('de', { numeric: true });
   return discs.filter(disc => (type === 'discs' || type === 'disc-' + disc.kind) &&
-    (!resolution || seedVaultResolution(disc) === resolution) &&
+    seedVaultMatchesMedia(disc, resolution, releaseGroup) &&
     [displayName(disc), disc.title, disc.year, ...seedVaultDiscInfo(disc), disc.torrent_name, disc.path,
       seedVaultDiscKinds[disc.kind], ...disc.categories, ...(disc.tags || [])].join(' ').toLowerCase().includes(search))
     .sort((a, b) => collator.compare(displayName(a), displayName(b)) || a.year - b.year ||
@@ -330,29 +336,29 @@ function seedVaultCoverRows(sources, type) {
   return [...rows.values()];
 }
 
-// Count the releases first, then restrict the visible and selectable files to the chosen resolution.
-function seedVaultMatchingReleases(rows, matches, resolution) {
+// Count distinct releases before narrowing the visible and selectable files.
+function seedVaultMatchingReleases(rows, matches, resolution, releaseGroup) {
   const result = [];
   for (const { first, parts } of rows) {
     if (!parts.some(part => part.items[0].hash !== first.hash)) continue;
-    const visible = seedVaultPartsAtResolution(parts, resolution);
+    const visible = seedVaultFilterParts(parts, resolution, releaseGroup);
     if (visible.some(part => part.items.some(matches))) result.push({ first: visible[0].items[0], parts: visible });
   }
   return result;
 }
 
-function seedVaultMultiReleaseMovies(sources, matches, resolution) {
+function seedVaultMultiReleaseMovies(sources, matches, resolution, releaseGroup) {
   const movies = sources.filter(({ items: [first] }) => first.library === 'radarr' && first.key && first.hash);
-  return seedVaultMatchingReleases(seedVaultCoverRows(movies, 'movie'), matches, resolution);
+  return seedVaultMatchingReleases(seedVaultCoverRows(movies, 'movie'), matches, resolution, releaseGroup);
 }
 
-function seedVaultMultiReleaseSeasons(sources, matches, resolution) {
+function seedVaultMultiReleaseSeasons(sources, matches, resolution, releaseGroup) {
   // The scan marks packs per torrent. Check the original files for this season
   // even when a status filter or an existing link hides some of its episodes.
   const packs = sources.filter(({ items: [first], source }) =>
     first.library === 'sonarr' && first.pack && first.hash &&
     new Set(source.flatMap(item => item.episodes)).size > 1);
-  return seedVaultMatchingReleases(seedVaultMediaRows(packs, 'season'), matches, resolution);
+  return seedVaultMatchingReleases(seedVaultMediaRows(packs, 'season'), matches, resolution, releaseGroup);
 }
 
 function seedVaultReleaseRows(movies, seasons, type, covers) {
@@ -436,6 +442,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   const releaseFilter = $('sv-multiple-releases');
   const packFilter = $('sv-multiple-packs');
   const resolutionFilter = $('sv-resolution');
+  const groupFilter = $('sv-release-group');
   const sourceFilters = [$('sv-category'), $('sv-tag')];
   const dialog = $('sv-dialog');
   const detailsDialog = $('sv-details');
@@ -1116,7 +1123,8 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   function fileRow(item) {
     const row = el('div', 'sv-file');
     const copy = el('div', 'sv-grow');
-    const name = [episodeName(item), seedVaultVideoFormat(item.source), item.resolution, formatBytes(item.size), labels[item.status]].filter(Boolean).join(' · ');
+    const name = [episodeName(item), seedVaultVideoFormat(item.source), item.resolution, ReleaseGroups.name(item),
+      formatBytes(item.size), labels[item.status]].filter(Boolean).join(' · ');
     const heading = el('strong', '', name);
     heading.append(' · ', el('span', 'sv-swarm', seedVaultSeederText(item, true)));
     copy.append(heading, el('p', 'small muted', item.source));
@@ -1153,7 +1161,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     if (collection === 'series' || (collection === 'season' && !first.pack)) meta.unshift(suffix);
     if (number != null && first.episodes.length > 1) meta.push('Gemeinsame Datei ' + episodeName(first));
     if (first.pack && number == null) {
-      const episodes = new Set((resolutionFilter.value ? items : source).flatMap(item => item.episodes)).size;
+      const episodes = new Set((resolutionFilter.value || groupFilter.value ? items : source).flatMap(item => item.episodes)).size;
       if (episodes) meta.push(count(episodes) + (episodes === 1 ? ' Episode' : ' Episoden'));
     }
     body.append(el('span', 'small muted', meta.filter(Boolean).join(' · ')));
@@ -1231,7 +1239,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       posters.render(poster, match?.poster, { lazy: true, onLoad: () => { fallback.hidden = true; } });
     });
     details.append(name,
-      el('p', 'small muted', [seedVaultDiscKinds[disc.kind], ...disc.categories.map(categoryName)].join(' · ')),
+      el('p', 'small muted', [seedVaultDiscKinds[disc.kind], ReleaseGroups.name(disc), ...disc.categories.map(categoryName)].filter(Boolean).join(' · ')),
       el('p', 'small muted', disc.path));
     appendTags(details, disc);
     row.append(poster, details);
@@ -1299,6 +1307,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   function filter() {
     const status = $('sv-status').value, type = activeKind, search = $('sv-search').value.trim().toLowerCase();
     const resolution = resolutionFilter.value;
+    const releaseGroup = groupFilter.value;
     const discs = type === 'discs' || type.startsWith('disc-');
     const torrents = type === 'torrents';
     const readOnly = discs || torrents;
@@ -1319,7 +1328,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
     $('sv-list-heading').textContent = torrents ? 'Torrent-Bestand' : discs ? 'Disc-Bestand' : status === 'linked' ? 'Verlinkte Einträge' : 'Offene Einträge';
     $('sv-status').hidden = $('sv-prepare').hidden = readOnly;
     $('sv-torrent-filters').hidden = !torrents || !report?.torrents;
-    $('sv-search').hidden = resolutionFilter.hidden = torrents && !report?.torrents;
+    $('sv-search').hidden = resolutionFilter.hidden = groupFilter.hidden = torrents && !report?.torrents;
     const searchTarget = torrents ? 'Torrent, Titel, Tag oder Hash' : discs ? 'Titel, Disc, Tag oder Pfad' : 'Titel, Torrent oder Tag';
     $('sv-search').placeholder = searchTarget + ' …';
     $('sv-search').setAttribute('aria-label', searchTarget + ' suchen');
@@ -1327,9 +1336,9 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       for (const node of $('sv-torrent-filters').children) {
         node.setAttribute('aria-pressed', String(node.dataset.status === torrentStatus));
       }
-      visible = seedVaultFilterTorrents(torrentRows, torrentStatus, search, title, episodeName, resolution);
+      visible = seedVaultFilterTorrents(torrentRows, torrentStatus, search, title, episodeName, resolution, releaseGroup);
     } else if (discs) {
-      visible = seedVaultDiscRows(report?.discs || [], type, search, displayName, resolution);
+      visible = seedVaultDiscRows(report?.discs || [], type, search, displayName, resolution, releaseGroup);
     } else {
       const sources = [];
       const grouped = ['series', 'season', 'episodes'].includes(type);
@@ -1341,11 +1350,11 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
         if (items.length) sources.push({ items, source });
       }
       if (multiple || multiplePacks) {
-        if (multiple) matchingMovies = seedVaultMultiReleaseMovies(sources, matches, resolution);
-        if (multiplePacks) matchingSeasons = seedVaultMultiReleaseSeasons(sources, matches, resolution);
+        if (multiple) matchingMovies = seedVaultMultiReleaseMovies(sources, matches, resolution, releaseGroup);
+        if (multiplePacks) matchingSeasons = seedVaultMultiReleaseSeasons(sources, matches, resolution, releaseGroup);
         visible = seedVaultReleaseRows(matchingMovies, matchingSeasons, type, covers);
       } else {
-        const filtered = seedVaultPartsAtResolution(sources, resolution);
+        const filtered = seedVaultFilterParts(sources, resolution, releaseGroup);
         visible = covers ? seedVaultCoverRows(filtered, type) : seedVaultMediaRows(filtered, type);
       }
     }
@@ -1432,6 +1441,9 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
       metadata = data.cover_titles || {};
       renderSeedVaultStats($, el, data.stats);
       torrentRows = seedVaultTorrentRows(data.torrents || [], data.items, data.discs);
+      // Include per-torrent discs and skipped torrents alongside the deduplicated media.
+      const extraSources = torrentRows.flatMap(row => row.media.slice(row.items.length));
+      ReleaseGroups.populate(groupFilter, [...data.items, ...(data.discs || []), ...extraSources]);
       const priorResolution = resolutionFilter.value;
       const resolutions = seedVaultResolutionOptions(data.items, data.discs || [], torrentRows);
       resolutionFilter.replaceChildren(new Option('Alle Auflösungen', ''));
@@ -1468,6 +1480,7 @@ function createSeedVault({ $, el, api, errorText, state, settingsView, formatByt
   $('sv-clear').addEventListener('click', () => { selected.clear(); syncSelection(); });
   $('sv-status').addEventListener('change', filter);
   resolutionFilter.addEventListener('change', filter);
+  groupFilter.addEventListener('change', filter);
   releaseFilter.addEventListener('change', filter);
   packFilter.addEventListener('change', filter);
   $('sv-torrent-filters').addEventListener('click', event => {

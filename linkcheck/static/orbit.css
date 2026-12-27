@@ -439,6 +439,15 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
     --orbit-shade: linear-gradient(90deg, #070f20ed, #070f2099 37%, transparent 64%, #070f201c);
   }
 }
+@media (760px < width <= 1060px) {
+  .movie-controls.library-filters {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+  .library-filters .field-inline select { flex: 1; }
+  .movie-controls.library-filters .search,
+  .movie-controls.library-filters .cover-size-control { width: 100%; }
+}
 @media (max-width: 760px) {
   .classic-main .classic-heading {
     --orbit-gutter: 16px;

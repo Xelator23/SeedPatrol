@@ -1,5 +1,5 @@
 'use strict';
-// Cover formats describe the whole local series, independent of the status filter.
+// Cover formats describe all files in the chosen release group, independent of the status filter.
 function seriesCoverFormats(files, mediaLabels) {
   const media = files.filter(file => !file.noFile).map(mediaLabels);
   const labels = new Set();
@@ -23,8 +23,16 @@ function seriesCoverFormats(files, mediaLabels) {
   return { resolutions, range: common('range'), video: common('video') };
 }
 
-// Single actions address an episode file. Scope actions explicitly target
-// a season or series, independent of filters and the first visible episode.
+// Keep complete scopes for actions that address an entire series or season.
+// Episodes without a file have no release and don't belong to the unknown group.
+function seriesForRelease(group, releaseGroup) {
+  if (!releaseGroup) return group;
+  const matches = file => !file.noFile && ReleaseGroups.matches(file, releaseGroup);
+  const files = group.files.filter(matches);
+  if (!files.length) return null;
+  return { info: files[0], files, matches: group.matches.filter(matches), scopeFiles: group.files };
+}
+
 function createSonarrBrowser({
   $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels, posterUrl = url => url,
   safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch, isBusy, phaseLabel,
@@ -32,6 +40,8 @@ function createSonarrBrowser({
 }) {
 
   const grid = $('series-grid');
+  const releaseFilter = $('series-release-group');
+  const defaultOnlyOpen = () => !releaseFilter.value || $('series-status').value !== 'library';
   const storageKey = 'xelavie-link-check.seriesCoverSize';
   const count = (n, singular, plural) => n.toLocaleString('de-DE') + ' ' + (n === 1 ? singular : plural);
   const numberOfEpisodes = files => files.reduce((total, file) => total + file.episodes.length, 0);
@@ -85,7 +95,7 @@ function createSonarrBrowser({
     const tile = button('', 'series-tile', () => {
       expanded = expanded === info.series_id ? null : info.series_id;
       season = null;
-      onlyOpen = true;
+      onlyOpen = defaultOnlyOpen();
       showPanel();
     });
     tile.dataset.seriesId = String(info.series_id);
@@ -166,6 +176,7 @@ function createSonarrBrowser({
       (media.resolution === '4K' && /2160p/i.test(quality)) ? '' : media.resolution;
     const format = [quality, resolution, media.range, media.video, media.audio, file.size && formatBytes(file.size)].filter(Boolean);
     if (format.length) info.append(el('dt', '', 'Format'), el('dd', '', format.join(' · ')));
+    info.append(el('dt', '', 'Release-Gruppe'), el('dd', '', ReleaseGroups.name(file) || 'Unbekannt'));
     if (file.sha_scanned_at) info.append(el('dt', '', 'SHA-Scan'), el('dd', '', formatDate(file.sha_scanned_at)));
     if (file.path) info.append(el('dt', '', 'Sonarr-Datei'), el('dd', '', file.path));
     const actions = el('div', 'episode-actions'), extra = el('div', 'episode-actions');
@@ -209,13 +220,15 @@ function createSonarrBrowser({
     const last = groups[Math.min(groups.length, Math.ceil((index + 1) / columns) * columns) - 1].tile;
     if (last.nextElementSibling !== activePanel) last.after(activePanel);
   }
-  function scopeActions(info, files, seasonNumber) {
+  function scopeActions({ info, files, scopeFiles = files }, seasonNumber) {
     const series = seasonNumber === undefined;
     const scope = { series_id: info.series_id };
     if (!series) scope.season = seasonNumber;
     const label = series ? 'Ganze Serie' : seasonName(seasonNumber);
     const title = info.series_title + ' · ' + label;
-    const available = files.filter(canCheck);
+    const inScope = file => (series || file.season === seasonNumber) && canCheck(file);
+    const available = scopeFiles.filter(inScope);
+    const searchable = files === scopeFiles ? available : files.filter(inScope);
     const sources = trackers.filter(tracker => available.some(file => statusFor(file, tracker.id).status === 'copy'));
     const actions = el('div', 'series-scope');
     actions.setAttribute('role', 'group');
@@ -230,14 +243,16 @@ function createSonarrBrowser({
       control.setAttribute('aria-label', text + ' · ' + title);
       if (type !== 'sha') control.setAttribute('aria-haspopup', 'dialog');
       control.disabled = true;
-      if (!type.startsWith('nfo') && !available.length) control.dataset.empty = 'true';
+      const candidates = type === 'search' ? searchable : available;
+      if (!type.startsWith('nfo') && !candidates.length) control.dataset.empty = 'true';
       if (type === 'repair' && !sources.length) control.dataset.noCopies = 'true';
       buttons.append(control);
     };
     action('sha', 'SHA-Scan', () => scan(null, scope));
     action('repair', 'Hardlinks erstellen', trigger => repair({ title, series_scope: scope }, sources, trigger));
     action('release', 'Release ersetzen', trigger => release({ title, series_scope: scope }, trigger));
-    action('search', 'Cross-Seed suchen', trigger => search(trigger, available.map(file => file.id), scope));
+    const searchLabel = releaseFilter.value ? 'Cross-Seed suchen (' + searchable.length + ')' : 'Cross-Seed suchen';
+    action('search', searchLabel, trigger => search(trigger, searchable.map(file => file.id), scope));
     action('import', '.torrent hinzufügen', trigger => openImport({ title, series_scope: scope }, trigger));
     if (series) {
       action('nfo', 'NFOs prüfen', () => openNfo(info));
@@ -277,9 +292,9 @@ function createSonarrBrowser({
       tab.setAttribute('aria-pressed', String(id === season));
       tabs.append(tab);
     }
-    head.append(title, scopeActions(info, files));
+    head.append(title, scopeActions(group));
     const currentSeason = el('div', 'series-scope-row');
-    currentSeason.append(tabs, scopeActions(info, all, season));
+    currentSeason.append(tabs, scopeActions(group, season));
     const sub = el('div', 'series-sub');
     const controls = el('div', 'series-title');
     const linked = all.filter(file => !file.noFile && classify(file, trackers) === 'linked');
@@ -287,7 +302,9 @@ function createSonarrBrowser({
       ? count(numberOfEpisodes(relevant), 'offene Folge', 'offene Folgen') + ' · ' + count(relevant.length, 'Datei', 'Dateien')
       : numberOfEpisodes(linked) + ' von ' + numberOfEpisodes(all) + ' verknüpft';
     controls.append(el('span', 'small muted', summary));
-    controls.append(el('span', 'small muted', 'Der SHA-Scan umfasst alle Dateien der Serie oder Staffel. Hardlinks sind für bestätigte SHA-Kopien möglich.'));
+    controls.append(el('span', 'small muted', group.scopeFiles
+      ? 'Die Cross-Seed-Suche nutzt die gewählte Release-Gruppe. Alle anderen Serien- und Staffelaktionen gelten für alle Gruppen.'
+      : 'Der SHA-Scan umfasst alle Dateien der Serie oder Staffel. Hardlinks sind für bestätigte SHA-Kopien möglich.'));
     const toggle = el('label', 'episode-toggle');
     const check = el('input');
     check.type = 'checkbox';
@@ -366,7 +383,10 @@ function createSonarrBrowser({
 
     const filter = $('series-status').value;
     const query = $('series-search').value.trim().toLocaleLowerCase('de-DE');
-    const current = JSON.stringify([selected.map(t => [t.id, t.name]), mode, filter, query, data?.config?.sonarr_configured, data?.config?.sonarr_missing]);
+    const movies = Array.isArray(snapshot?.movies) ? snapshot.movies : [];
+    const releaseGroup = !signature || freshSignature !== snapshotSignature
+      ? ReleaseGroups.populate(releaseFilter, movies.filter(validFile)) : releaseFilter.value;
+    const current = JSON.stringify([selected.map(t => [t.id, t.name]), mode, filter, query, releaseGroup, data?.config?.sonarr_configured, data?.config?.sonarr_missing]);
     if (signature === current && freshSignature === snapshotSignature) { updateActions(); placePanel(); return; }
     snapshotSignature = freshSignature;
     signature = current;
@@ -377,7 +397,7 @@ function createSonarrBrowser({
     $('series-warnings').querySelector('summary').textContent = count(warnings.length, 'Hinweis', 'Hinweise') + ' zum Scan';
     $('series-warnings').querySelector('ul').replaceChildren(...warnings.map(w => el('li', '', typeof w === 'string' ? w : w.message)));
     const byId = new Map();
-    for (const file of Array.isArray(snapshot?.movies) ? snapshot.movies : []) {
+    for (const file of movies) {
       if (!validFile(file)) continue;
       if (!byId.has(file.series_id)) byId.set(file.series_id, { info: file, files: [], matches: [] });
       const group = byId.get(file.series_id);
@@ -391,8 +411,10 @@ function createSonarrBrowser({
     $('nav-series-count').textContent = snapshot && selected.length ? eligible.length.toLocaleString('de-DE') : '';
     groups = [];
     const includeLinked = filter === 'library' && selected.length > 0;
-    for (const group of includeLinked ? byId.values() : eligible) {
-      if (query && !String(group.info.series_title).toLocaleLowerCase('de-DE').includes(query)) continue;
+    for (const series of includeLinked ? byId.values() : eligible) {
+      if (query && !String(series.info.series_title).toLocaleLowerCase('de-DE').includes(query)) continue;
+      const group = seriesForRelease(series, releaseGroup);
+      if (!group) continue;
       if (filter !== 'all' && !includeLinked) group.matches = group.matches.filter(file => selected.some(t => statusFor(file, t.id).status === filter));
       if (!group.matches.length && !includeLinked) continue;
       const order = (a, b) => a.season - b.season || a.episodes[0].number - b.episodes[0].number;
@@ -414,6 +436,7 @@ function createSonarrBrowser({
     else if (!snapshot) empty('Bereit für den ersten Scan', 'Starte einen Scan, um deine Folgen mit den Torrent-Dateien abzugleichen.');
     else if (!selected.length) empty('Tracker auswählen', 'Wähle mindestens einen Tracker für den Abgleich aus.', 'trackers');
     else if (!byId.size) empty('Keine Seriendateien', 'Sonarr hat keine zugeordneten Episodendateien geliefert. Prüfe die Scan-Hinweise.');
+    else if (!groups.length && releaseGroup) empty('Keine passenden Serien', 'Prüfe Release-Gruppe, Status und Suchbegriff.');
     else if (!groups.length) empty(query || filter !== 'all' ? 'Keine passenden Serien' : 'Keine offenen Folgen', includeLinked ? 'Prüfe den Suchbegriff.' : 'Wähle „Alle Serien inkl. verlinkter“, um auch bei vollständig verlinkten Serien NFOs zu prüfen.');
     else {
       const fragment = document.createDocumentFragment();
@@ -424,11 +447,12 @@ function createSonarrBrowser({
     else activePanel = null;
   }
   function onFilter() {
-    onlyOpen = true;
+    onlyOpen = defaultOnlyOpen();
     selectionChanged();
   }
   $('series-search').addEventListener('input', onFilter);
   $('series-status').addEventListener('change', onFilter);
+  releaseFilter.addEventListener('change', onFilter);
   $('series-cover-size').addEventListener('input', event => applySize(event.target.value, true));
   if (typeof ResizeObserver === 'function') new ResizeObserver(placePanel).observe(grid);
   else window.addEventListener('resize', placePanel);

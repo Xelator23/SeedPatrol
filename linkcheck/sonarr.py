@@ -60,7 +60,7 @@ def _file_data(file, file_id, folder):
     quality = quality.get('quality') if isinstance(quality, dict) else None
     name = _text(quality.get('name')) if isinstance(quality, dict) else ''
     size = file.get('size')
-    return dict(id=file_id, path=_file_path(folder, file), mediaInfo=media,
+    return dict(id=file_id, path=_file_path(folder, file), mediaInfo=media, releaseGroup=_text(file.get('releaseGroup')),
                 size=size if type(size) is int and size >= 0 else 0,
                 quality={'quality': {'name': name}} if name else {})
 

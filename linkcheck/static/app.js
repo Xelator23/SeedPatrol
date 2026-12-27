@@ -639,7 +639,7 @@
   function openMovieDetails(trigger, { movie, title, meta, results, media }) {
     movieDetailsTrigger = trigger;
     $('movie-details-title').textContent = title;
-    $('movie-details-meta').textContent = meta.join(' · ');
+    $('movie-details-meta').textContent = [...meta, ReleaseGroups.name(movie)].filter(Boolean).join(' · ');
     $('movie-details-review').dataset.movieId = String(movie.id);
     updateMovieReview();
     renderMovieTrackers($('movie-details-trackers'), results, true);
@@ -748,13 +748,16 @@
     const source = state.view === 'linked' ? movies.filter(movie => selected.some(t => linkedStates.has(statusFor(movie, t.id).status)))
       : state.view === 'all' ? eligible : eligible.filter(movie => selected.some(tracker => statusFor(movie, tracker.id).status === state.view));
     const query = state.query.trim().toLocaleLowerCase('de-DE');
-    const filtered = source.filter(movie => !query || (String(movie.title || '') + ' ' + (movie.year || '')).toLocaleLowerCase('de-DE').includes(query));
+    const releaseGroup = $('movie-release-group').value;
+    const filtered = source.filter(movie => ReleaseGroups.matches(movie, releaseGroup) &&
+      (!query || (String(movie.title || '') + ' ' + (movie.year || '')).toLocaleLowerCase('de-DE').includes(query)));
     filtered.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'de', { numeric: true }));
     return { snapshot, movies, selected, open, unknown, eligible, source, query, filtered, searchable: state.view === 'linked' ? [] : filtered };
   }
   function renderMovies(force = false) {
+    const releaseGroup = ReleaseGroups.populate($('movie-release-group'), state.data?.snapshot?.movies || []);
     const { snapshot, movies, selected, open, unknown, eligible, source, query, filtered } = movieList();
-    const signature = JSON.stringify([snapshot, activeTrackers().map(t => [t.id, t.name]), selected.map(t => t.id), missingMode(), state.view, state.query]);
+    const signature = JSON.stringify([snapshot, activeTrackers().map(t => [t.id, t.name]), selected.map(t => t.id), missingMode(), state.view, state.query, releaseGroup]);
     if (!force && signature === state.movieSignature) return;
     if ($('movie-details-dialog').open) $('movie-details-dialog').close();
     state.movieSignature = signature;
@@ -765,14 +768,14 @@
     $('movie-status').value = state.view;
     const descriptions = { linked: 'Filme mit einer Verbindung zu mindestens einem ausgewählten Tracker. „NFO aus Torrent“ prüft fehlende NFOs im Radarr-Ordner.', missing: 'Für mindestens einen ausgewählten Tracker wurde kein Hardlink gefunden.', candidate: 'Gleiche Dateigröße; ein SHA-Scan kann den Inhalt bestätigen.', copy: 'SHA-256 bestätigt identischen Inhalt in separaten Dateien.', unknown: 'Mindestens eine Zuordnung ist noch nicht sicher prüfbar.' };
     $('result-description').textContent = descriptions[state.view] || 'Fehlende Hardlinks und ungeklärte Zuordnungen.';
-    $('result-count').textContent = snapshot && selected.length ? filtered.length + (filtered.length === 1 ? ' Film' : ' Filme') + (query ? ' von ' + source.length : '') : '';
+    $('result-count').textContent = snapshot && selected.length ? filtered.length + (filtered.length === 1 ? ' Film' : ' Filme') + (query || releaseGroup ? ' von ' + source.length : '') : '';
     if (coverObserver) coverObserver.disconnect();
     const grid = $('movie-grid'); grid.replaceChildren(); $('empty-state').hidden = true;
     if (!snapshot) empty('Bereit für den ersten Scan', 'Starte einen Scan, um deine Radarr-Filme mit qBittorrent abzugleichen.');
     else if (!movies.length && Number(snapshot.excluded_no_file) > 0) empty('Noch keine Filmdateien in Radarr', 'Radarr-Einträge ohne Filmdatei werden beim Abgleich ausgelassen.');
     else if (!selected.length) empty('Tracker auswählen', 'Wähle auf der Tracker-Seite mindestens einen Tracker für den Abgleich aus.');
     else if (!movies.length) empty('Keine Filme im Scan', 'Radarr hat keine Filme für die Auswertung geliefert. Prüfe Verbindung und Scan-Hinweise.');
-    else if (!filtered.length && (query || state.view !== 'all')) empty('Keine passenden Filme', 'Für diesen Status und Suchbegriff gibt es in deiner Tracker-Auswahl keine Treffer.');
+    else if (!filtered.length && (query || releaseGroup || state.view !== 'all')) empty('Keine passenden Filme', 'Für diese Filter gibt es in deiner Tracker-Auswahl keine Treffer.');
     else if (!filtered.length) empty('Keine offenen Verbindungen', 'Wähle „Verknüpfte Filme“, um fehlende NFOs aus Torrents zu verlinken.');
     else {
       const fragment = document.createDocumentFragment(); filtered.forEach(movie => fragment.append(createMovieCard(movie, selected))); grid.append(fragment);
@@ -2965,6 +2968,7 @@
   $('setup-test').addEventListener('click', () => { showSettingsTab($('settings-tab-connections')); window.location.hash = 'settings'; });
   $('sv-configure').addEventListener('click', () => showSettingsTab($('settings-tab-vault')));
   $('movie-search').addEventListener('input', event => { state.query = event.target.value; renderMovies(); });
+  $('movie-release-group').addEventListener('change', () => renderMovies());
   $('cover-size').addEventListener('input', event => { applyCoverSize(event.target.value, true); });
   $('manage-trackers').addEventListener('click', () => openTrackerManager());
   $('qui-trackers-sync').addEventListener('click', syncQuiTrackers);

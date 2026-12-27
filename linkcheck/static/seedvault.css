@@ -86,6 +86,7 @@
   min-height: 38px; padding: 7px 11px; font-size: 12px;
 }
 #page-seedvault .sv-toolbar #sv-status { width: 198px; }
+#sv-release-group { width: 180px; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 #page-seedvault .sv-toolbar #sv-search { flex: 0 1 320px; }
 .sv-toolbar #sv-size[hidden] + #sv-view { margin-inline-start: auto; }
 .sv-toolbar :is(select, #sv-search):focus-visible { outline-offset: 2px; }
@@ -100,25 +101,26 @@
 .sv-release-filters:not(:has(label:not([hidden]))) { display: none; }
 .sv-release-filter { display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 12px; cursor: pointer; }
 .sv-release-filter:has(input:checked) { color: var(--cyan); }
-@container sv-report (width >= 1100px) {
+@container sv-report (width >= 1300px) {
   .sv-toolbar:has(#sv-torrent-filters[hidden]) { flex-wrap: nowrap; }
-  .sv-release-filters, #sv-resolution, #sv-view { flex-shrink: 0; }
+  .sv-release-filters, #sv-resolution, #sv-release-group, #sv-view { flex-shrink: 0; }
 }
-@container sv-report (1100px <= width < 1340px) {
+@container sv-report (1300px <= width < 1520px) {
   #page-seedvault .sv-toolbar #sv-status { width: 150px; }
 }
-@container sv-report (width < 1100px) {
+@container sv-report (width < 1300px) {
   .sv-release-filters { flex: 1 1 48%; }
+  #page-seedvault .sv-toolbar #sv-search { flex: 1 1 160px; }
 }
 @container sv-report (width < 760px) {
   .sv-release-filters { flex-basis: 100%; display: flex; gap: 4px 20px; flex-wrap: wrap; }
-  .sv-toolbar :is(.field-inline, #sv-resolution, #sv-size, #sv-view) { flex: 1 1 40%; }
+  .sv-toolbar :is(.field-inline, #sv-resolution, #sv-release-group, #sv-size, #sv-view) { flex: 1 1 40%; }
   #page-seedvault .sv-toolbar #sv-status { flex: 1; }
   #page-seedvault .sv-toolbar #sv-search { flex: 1 1 100%; }
   .sv-view button { flex: 1; }
 }
 @container sv-report (width < 450px) {
-  .sv-toolbar :is(.field-inline, #sv-resolution, #sv-size, #sv-view) { flex-basis: 100%; }
+  .sv-toolbar :is(.field-inline, #sv-resolution, #sv-release-group, #sv-size, #sv-view) { flex-basis: 100%; }
   #page-seedvault .sv-toolbar #sv-status { flex: auto; width: 100%; }
   .sv-selection .sv-grow { flex-basis: 100%; }
 }

@@ -92,6 +92,7 @@ class SonarrTests(unittest.TestCase):
                 apply_settings(self.config, draft)
 
     def test_library_joins_by_file_id_and_ignores_no_file_without_losing_specials(self):
+        self.file['releaseGroup'] = 'BETA'
         other = dict(self.episode, id=2, episodeNumber=6, title='Die Boje')
         wanted = dict(id=3, seriesId=19, seasonNumber=2, episodeNumber=7, hasFile=False, episodeFileId=0)
         special = dict(self.episode, id=4, seasonNumber=0, episodeNumber=1, episodeFileId=24,
@@ -110,6 +111,7 @@ class SonarrTests(unittest.TestCase):
         self.assertEqual(pair['sonarr_url'], 'https://sonarr.example/base/series/nordlicht')
         self.assertEqual([e['id'] for e in pair['episodes']], [1, 2])
         self.assertEqual(pair['movieFile']['path'], str(self.folder / 'S02' / 'E05+06.mkv'))
+        self.assertEqual(pair['movieFile']['releaseGroup'], 'BETA')
         self.assertEqual(pair['movieFile']['mediaInfo']['audioChannels'], 5.1)
         self.assertNotIn('ignore', json.dumps(pair))
         self.assertEqual(self.session.headers, {'X-Api-Key': 'series-secret'})

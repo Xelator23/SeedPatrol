@@ -463,6 +463,7 @@ def test_claimed_but_unreachable_movie_file_stays_unknown_not_excluded(setup):
 def test_media_info_uses_existing_radarr_response_without_extra_reads(setup):
     s = setup
     s.torrent.write_bytes(s.movie.read_bytes())
+    s.library[0]["movieFile"]["releaseGroup"] = "ALPHA"
     s.library[0]["movieFile"]["mediaInfo"] = {
         "resolution": "3840x2160", "scanType": "Progressive", "videoCodec": "x265",
         "videoDynamicRange": "HDR", "videoDynamicRangeType": "DV HDR10Plus",
@@ -470,6 +471,7 @@ def test_media_info_uses_existing_radarr_response_without_extra_reads(setup):
     }
     with patch.object(s.radarr, "movies", wraps=s.radarr.movies) as movies:
         result = run(s)
+    assert result["movies"][0]["release_group"] == "ALPHA"
     assert result["movies"][0]["media_info"] == {
         "resolution": "4K", "video_codec": "x265",
         "dynamic_range": "Dolby Vision / HDR10+",

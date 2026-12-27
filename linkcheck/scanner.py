@@ -692,6 +692,8 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                      "quality": quality.get("name", "Unbekannt"), "size": _number(movie_file.get("size")),
                      "path": str(path or ""), "media_info": media_info,
                      "media_info_sources": media_info_sources, "statuses": {}}
+            if release_group := _media_text(movie_file.get("releaseGroup")):
+                movie["release_group"] = release_group
             if series:
                 movie.update({key: raw[key] for key in
                               ('series_id', 'series_title', 'tvdb_id', 'season', 'episodes', 'sonarr_url')})
