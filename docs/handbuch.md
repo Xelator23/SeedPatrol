@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.6 · Handbuch
+# SeedPatrol 1.2.7 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -9,6 +9,7 @@
 | Installieren | [Docker Compose](#auf-unraid-starten) · [Unraid Template](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
 | Dienste verbinden | [Settings](#konfiguration) · [Mehrere Instanzen](#mehrere-radarr--und-sonarr-instanzen) · [qBittorrent oder Qui](#torrent-verbindung-wählen) · [Tracker](#tracker-benennen-und-zusammenfassen) |
 | Dateien prüfen | [Scan und Auswertung](#scan-und-auswertung) · [Release-Gruppen](#nach-release-gruppe-filtern) · [Filmcover](#medienangaben-auf-den-filmcovern) · [Serien und Staffeln](#sonarr-einrichten) |
+| Scans planen | [Zeitpläne und Beispiele](#automatische-scans) · [Hardlink-Reparatur und Cross-Seed-Suche](#optionale-aktionen-nach-dem-scan) |
 | Kategorien und Tags abgleichen | [SeedVault einrichten](#seedvault) · [Discs](#discs-erkennen) · [Auflösung und Releases](#cover-und-liste) · [Titel übernehmen](#aus-seedvault-übernehmen) |
 | Dateien ändern | [Schreibfunktionen](#hardlink-reparatur-und-torrent-import-aktivieren) · [Filme](#hardlinks-am-einzelnen-film-herstellen) · [Serien](#sha-scan-und-hardlinks-für-serien-und-staffeln) · [NFOs](#fehlende-nfos-aus-torrents-in-radarr-und-sonarr-verlinken) · [Release wechseln](#release-in-sonarr-oder-radarr-ersetzen) |
 | Torrents hinzufügen | [Manueller Import](#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen) · [Qui](#cross-seeding-mit-qui) · [Automatischer Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) |
@@ -18,7 +19,15 @@ Beginne mit einem normalen Scan. Er verändert keine Mediendateien. Für eine Re
 
 ## Auf Unraid starten
 
-Für den Start auf Unraid kannst du Docker Compose oder die [Unraid-Vorlage](#unraid-docker-template) nutzen. In beiden Fällen baust du das Image `seedpatrol:local` auf deinem Server. Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien. Die Hostnamen unter `.example` sind Platzhalter.
+Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [Unraid-Vorlage](#unraid-docker-template). Beide verwenden das öffentliche Image für `linux/amd64` aus der GitHub Container Registry. Für den Download brauchst du keine Anmeldung.
+
+```text
+ghcr.io/xelator23/seedpatrol:latest
+```
+
+Nach erfolgreicher Veröffentlichung zeigt `latest` auf das geprüfte Image. Für einen festen Stand kannst du in der Compose-Datei oder im Feld **Repository** der Vorlage `latest` durch `sha-<vollständige Commit-ID>` ersetzen. Mit einem festen Tag entscheidest du selbst, wann du auf einen neuen Commit wechselst. Ist das Image noch nicht abrufbar, prüfe den [Veröffentlichungslauf auf GitHub](https://github.com/Xelator23/SeedPatrol/actions) und warte auf dessen erfolgreichen Abschluss.
+
+Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
 | Dienst oder Pfad | Wert |
 | --- | --- |
@@ -33,60 +42,78 @@ Für den Start auf Unraid kannst du Docker Compose oder die [Unraid-Vorlage](#un
 | Dashboard | `http://unraid.example:8090` |
 | App-Daten auf Unraid | `/mnt/user/appdata/seedpatrol` |
 
-### Quellcode holen und Konfiguration anlegen
+### Docker Compose
 
-Für eine Neuinstallation klonst du das Repository oder entpackst das ZIP unter **Code → Download ZIP**. Bei einem ZIP wechselst du direkt in den entpackten Projektordner und beginnst mit `umask 077`.
+**Neuinstallation.** Du brauchst die [Compose-Datei](../compose.yaml) und die [Beispielkonfiguration](../.env.example). Führe die Befehle in einem dauerhaft gespeicherten Ordner auf deinem Server aus. Der Block bricht ab, falls der Unterordner `seedpatrol-compose` bereits existiert. Vorhandene Installationen kannst du [direkt aktualisieren](#docker-compose-aktualisieren).
 
 ```bash
-git clone https://github.com/Xelator23/SeedPatrol.git
-cd SeedPatrol
-umask 077
-cp .env.example .env
+(
+  set -e
+  umask 077
+  mkdir seedpatrol-compose
+  cd seedpatrol-compose
+  curl -fsSL https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/compose.yaml -o compose.yaml
+  curl -fsSL https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/.env.example -o .env.example
+  cp .env.example .env
+)
+```
+
+Wechsle nach erfolgreichem Download in den neuen Ordner und öffne die Konfiguration.
+
+```bash
+cd seedpatrol-compose
 nano .env
 ```
 
-Setze für eine neue Installation in `.env` den Eintrag `SEEDPATROL_APPDATA=/mnt/user/appdata/seedpatrol`. Dort kannst du auch den Port und einen App-Login festlegen. Zugangsdaten für die Dienste und Medienordner trägst du nach dem Start unter **Settings** ein.
+Prüfe in `.env` den Pfad `SEEDPATROL_APPDATA=/mnt/user/appdata/seedpatrol`, den Port und bei Bedarf den App-Login. Setze Werte mit `$` oder `#` in einfache Anführungszeichen und halte die Datei vertraulich. Liegen deine Medien außerhalb von `/mnt/user/data`, passe in `compose.yaml` den Hostpfad für `/data` an.
 
-Werte mit `$` oder `#` in `.env` mit einfachen Anführungszeichen umschließen. Diese Datei nicht committen. `.gitignore` und `.dockerignore` schließen lokale Zugangsdaten aus.
-
-Lege bei einer Neuinstallation den gewählten Konfigurationsordner für den Containerbenutzer an. Für den Standardpfad verwendest du folgenden Befehl.
+Lege den App-Datenordner nur bei einer Neuinstallation an. Für den Standardpfad verwendest du folgenden Befehl.
 
 ```bash
 install -d -o 99 -g 100 -m 0770 /mnt/user/appdata/seedpatrol
 ```
 
-### Lokal bauen
-
-Docker Compose baut `seedpatrol:local` aus dem Quellcode im Projektordner. Wiederhole die Befehle nach jeder Aktualisierung des Quellcodes.
+Lade das Image und starte den Container.
 
 ```bash
-docker compose build --pull
-docker compose up -d --no-build --pull never
+docker compose pull && docker compose up -d
 docker compose ps
 ```
 
 Öffne das Dashboard, beispielsweise unter `http://unraid.example:8090`. Richte beim ersten Start unter **Settings** die Verbindungen ein, teste sie und speichere sie. Starte dann einen normalen Scan und wähle unter **Tracker** deine Tracker aus.
 
-### Unraid-Docker-Template
+### Docker Compose aktualisieren
 
-Baue zuerst im Projektordner auf dem Unraid-Server das lokale Image.
+Wechsle in den bisherigen Compose-Ordner. Behalte deine `.env`, die Hostpfade für `/config` und `/data`, die Zugriffsrechte und die Portzuordnung bei. Falls deine bisherige Compose-Datei noch einen lokalen Build verwendet, setze im Dienst `linkcheck` einmalig `image: ghcr.io/xelator23/seedpatrol:latest` und entferne den zugehörigen `build`-Abschnitt sowie `pull_policy: never`. Vergleiche bei Bedarf die [aktuelle Vorlage](../compose.yaml) mit deiner Datei.
+
+Warte das Ende laufender Vorgänge ab und führe im selben Ordner diese Befehle aus.
 
 ```bash
-docker build --target runtime -t seedpatrol:local .
+docker compose pull && docker compose up -d
+docker compose ps
 ```
 
-Kopiere die [Unraid-Vorlage](unraid.xml) nach `/boot/config/plugins/dockerMan/templates-user/`. Wähle sie unter **Docker → Add Container** aus. Das Feld **Repository** muss `seedpatrol:local` enthalten. Bei einer bestehenden Installation kannst du den bisherigen Container bearbeiten und dabei den vorhandenen Hostpfad für `/config` beibehalten.
+Bei einem fehlgeschlagenen Download bleibt der laufende Container erhalten. Wiederhole den Vorgang, sobald das Image verfügbar ist.
 
-Stelle sicher, dass `99:100` im Konfigurationsordner schreiben darf. Starte SeedPatrol entweder über die Vorlage oder über Compose. Trage die Dienstzugänge anschließend unter **Settings** ein. Nach einem Update des Quellcodes baust du das lokale Image erneut und erstellst den Container damit neu.
+### Unraid-Docker-Template
+
+1. Speichere die [XML-Vorlage](https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/docs/unraid.xml) bei einer Neuinstallation als `/boot/config/plugins/dockerMan/templates-user/my-seedpatrol.xml` und wähle sie unter **Docker → Add Container** aus.
+2. Prüfe das Feld **Repository**. Für laufende Updates verwendest du `ghcr.io/xelator23/seedpatrol:latest`.
+3. Kontrolliere den Port und die Hostpfade für `/data` und `/config`. Der Containerbenutzer `99:100` muss im App-Datenordner schreiben können.
+4. Klicke auf **Übernehmen**. Öffne anschließend die Weboberfläche und richte unter **Settings** die Verbindungen ein.
+
+**Update.** Bearbeite bei einem Wechsel vom lokalen Image den vorhandenen Container und ändere nur das Feld **Repository** auf `ghcr.io/xelator23/seedpatrol:latest`. Behalte insbesondere die bisherigen Ordnerzuordnungen und Zugriffsrechte bei. So bleiben Einstellungen, History und SHA-Cache erhalten. Für weitere Updates prüfst du im Tab **Docker** auf Aktualisierungen und startest das Update für SeedPatrol, sobald alle laufenden Vorgänge abgeschlossen sind.
 
 ### Hardlink-Reparatur und Torrent-Import aktivieren
 
-Standardmäßig sind die Schreibfunktionen deaktiviert und der Daten-Mount ist **Read Only**. Zum Aktivieren in **Settings** die Hardlink-Schreibfunktionen einschalten und speichern. Zusätzlich muss der Daten-Mount Schreibzugriff erlauben:
+Die Schreibfunktionen sind anfangs ausgeschaltet. Aktiviere sie unter **Settings → Ordner & Rechte** und speichere die Änderung. Zusätzlich muss der Container auf den standardmäßig schreibgeschützten Datenordner schreiben dürfen.
 
-- **Unraid:** Den Container bearbeiten und den Mount von `/mnt/user/data` nach `/data` auf **Read/Write** stellen. Die Änderung übernehmen.
-- **Compose:** In der lokalen `.env` `DATA_ACCESS_MODE=rw` setzen und den Container mit `docker compose up -d --no-build --pull never` neu erstellen.
+- **Unraid** · Bearbeite den Container, stelle den Mount für `/data` auf **Read/Write** und übernimm die Änderung.
+- **Compose** · Setze in der lokalen `.env` den Wert `DATA_ACCESS_MODE=rw` und übernimm die Änderung mit `docker compose up -d`.
 
-Jede Reparatur und jeder Import erfordern weiterhin einen geprüften Plan. Manuelle Vorgänge bestätigst du einzeln; einen automatischen Import aktivierst du ausdrücklich für die betreffende Suche. Settings kann weder Docker-Mounts noch Linux-Dateirechte ändern. Zum Deaktivieren die Schreibfunktionen in Settings ausschalten; bei Bedarf den Mount wieder auf Read Only setzen. Bestehende `REPAIR_ENABLED`-Variablen gelten als Ausgangswert, solange noch keine Settings gespeichert wurden.
+Manuelle Reparaturen und Importe bestätigst du einzeln. Für die [automatische Hardlink-Reparatur](#optionale-aktionen-nach-dem-scan) gibst du die Änderungen im Zeitplan der jeweiligen Instanz frei. Den [automatischen Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) kannst du für eine einzelne, manuell gestartete Suche aktivieren.
+
+Um den Schreibzugriff zu entziehen, schalte die Schreibfunktionen in den Settings aus. Docker-Mounts und Linux-Dateirechte verwaltest du separat. Bei Bedarf setzt du den Mount wieder auf **Read Only**. Die Umgebungsvariable `REPAIR_ENABLED` gilt als Ausgangswert, solange noch keine Settings gespeichert wurden.
 
 Die Importvorbereitung erkennt auf Linux einen schreibgeschützten Ziel-Mount vor der aufwendigen Inhaltsprüfung. Vor dem Ausführen wird dies erneut geprüft. Auch bei Ordnerrechten `777` bleibt ein `ro`-Mount schreibgeschützt. Spätere Dateisystemfehler nennen den konkreten Fehlercode, beispielsweise `EROFS` für Schreibschutz oder `EXDEV` für eine Dateisystemgrenze, ohne vertrauliche Fehlertexte auszugeben.
 
@@ -129,17 +156,18 @@ In einer Python-3.12+-Umgebung kannst du das Paket auch mit `python -m pip insta
 
 ## Konfiguration
 
-Die [Settings](screenshots/settings.png) haben drei Bereiche.
+Die [Settings](screenshots/settings.png) haben vier Bereiche.
 
 | Bereich | Was du hier einstellst |
 | --- | --- |
 | **Verbindungen** | Radarr, Sonarr, qBittorrent und Qui. Klappe einen Dienst auf, um seine Verbindungen einzurichten. |
 | **Ordner & Rechte** | Gemeinsamer Datenordner, Film- und Serienordner der gerade gewählten Instanzen, Torrentpfad und Schreibfunktionen. |
 | **SeedVault** | Quellkategorien, Tags, Instanzen für den Abgleich, Regeln für die Übernahme und Vorlagen. Übernimm Änderungen mit **SeedVault speichern**. |
+| **[Automatik](#automatische-scans)** | Zeitzone, Zeitpläne pro Instanz und SeedVault-Abgleich. Für Radarr und Sonarr kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche auswählen. |
 
 **Verbindungen testen** prüft die eingetragenen Verbindungen einschließlich der zusätzlichen Instanzen. **Qui prüfen & Instanzen laden** liest die verfügbaren qBittorrent-Instanzen. Beide verwenden den Entwurf. Erst **Speichern** übernimmt Verbindungen und Ordner gemeinsam, ohne Neustart. Ein leeres Schlüsselfeld behält den gespeicherten Wert bei. Bei einer neuen API-Adresse gibst du den Schlüssel erneut ein. SeedPatrol sendet gespeicherte Zugangsdaten nicht an den Browser zurück.
 
-Umgebungsvariablen dienen als Ausgangswerte. Nach dem Speichern haben die Werte aus den Settings Vorrang. Während laufender Scans, Reparaturen und Importe sind Änderungen gesperrt. Ändert sich eine Verbindung, ein Schlüssel oder ein Medienpfad, musst du die betroffene Bibliothek erneut scannen. Änderungen an gemeinsam verwendeten Pfaden oder der Torrent-Verbindung können mehrere Instanzen betreffen.
+Umgebungsvariablen dienen als Ausgangswerte. Nach dem Speichern haben die Werte aus den Settings Vorrang. Während laufender Scans, Reparaturen und Importe sind Änderungen an Verbindungen und Ordnern gesperrt. Zeitpläne kannst du weiterhin ausschalten. Ändert sich eine Verbindung, ein Schlüssel oder ein Medienpfad, musst du die betroffene Bibliothek erneut scannen. Änderungen an gemeinsam verwendeten Pfaden oder der Torrent-Verbindung können mehrere Instanzen betreffen.
 
 SeedPatrol speichert die Zugangsdaten lokal in SQLite. Schütze den Konfigurationsordner und seine Sicherungen vor unbefugtem Zugriff. Port, App-Login, Konfigurationsordner und Docker-Mounts legst du außerhalb der Settings fest.
 
@@ -169,7 +197,7 @@ Die Medienordner müssen innerhalb desselben Datenpfads liegen. Halte die Serien
 
 Die [History](screenshots/history.png) zeigt die Vorgänge der links ausgewählten Radarr- und Sonarr-Instanzen. Bei einer SeedVault-Übernahme gehört der Eintrag zur tatsächlichen Zielinstanz. Wenn du beispielsweise einen Film in **Radarr → 4K** übernommen hast, wähle links **4K**, um seinen Eintrag zu sehen. Bei einem Update bleiben bisherige Einträge den ursprünglichen Instanzen zugeordnet.
 
-Filtere nach Bibliothek und Vorgangstyp. Die Details zeigen den Status, verfügbare Fehlergründe und je nach Vorgang weitere Aktionen. Importfähige Kandidaten der letzten Suche kannst du direkt im zugehörigen Eintrag prüfen. Ältere Einträge ohne diese Zuordnung bleiben lesbar.
+Filtere nach Bibliothek und Vorgangstyp. Die Details zeigen den Status, verfügbare Fehlergründe und je nach Vorgang weitere Aktionen. Importfähige Kandidaten der letzten manuell gestarteten Suche kannst du direkt im zugehörigen Eintrag prüfen. Geplante Vorgänge erkennst du am Zusatz **Automatik**. Ihre Suchergebnisse dienen zur Ansicht.
 
 Du kannst einzelne Einträge oder den Verlauf der ausgewählten Instanzen nach Bestätigung löschen. Mediendateien, SHA-Cache, Scanergebnisse und Wiederherstellungsjournale bleiben erhalten. SeedPatrol speichert insgesamt bis zu 1.000 Verlaufseinträge.
 
@@ -190,7 +218,7 @@ Du kannst einzelne Einträge oder den Verlauf der ausgewählten Instanzen nach B
 | `QUI_INSTANCE_ID` | ID der Zielinstanz in Qui, beispielsweise `1`; für Qui-Torrentzugriff und Qui Cross-Seed benötigt, in Settings auswählbar |
 | `DATA_ROOT` | Gemeinsamer Daten-Mount, `/data` |
 | `DATA_ACCESS_MODE` | Nur Compose: Zugriffsmodus des Daten-Mounts, standardmäßig `ro`; für Reparaturen und Importe `rw` |
-| `REPAIR_ENABLED` | Hardlink-Reparatur und Torrent-Import nach Vorschau und Bestätigung erlauben, standardmäßig `false`; benötigt zusätzlich einen beschreibbaren Daten-Mount |
+| `REPAIR_ENABLED` | Erlaubt Hardlink-Reparaturen und Torrent-Importe bei beschreibbarem Daten-Mount. Standardwert ist `false`. Automatische Reparaturen musst du zusätzlich im jeweiligen Zeitplan freigeben. |
 | `MOVIE_ROOT` | Filmverzeichnis, `/data/media/movies` |
 | `SERIES_ROOT` | Serienverzeichnis, standardmäßig `media/series` unter `DATA_ROOT` |
 | `TORRENT_ROOT` | Torrent-Verzeichnis, `/data/torrents` |
@@ -253,6 +281,43 @@ Für die Cover gibt es fünf Größen, nämlich **Klein (120 px)**, **Kompakt (1
 - Nicht erreichbare Dateien oder fehlgeschlagene API-Abfragen ergeben einen ungeklärten Status. Sie werden nicht als bestätigter fehlender Hardlink ausgegeben.
 - Der Scan prüft vorhandene lokale Torrents. Die gesonderte Cross-Seed-Suche fragt über Qui die ausgewählten Indexer ab. Erst mit deiner Freigabe für einen einzelnen Import oder den automatischen Import dieser Suche legt der Checker Hardlinks an. Der Torrent wird gestoppt hinzugefügt. Nach der Prüfung startet er ab 99 %, wenn alle verlinkten Dateien vollständig sind und höchstens vorgemerkte NFOs oder Untertitel fehlen.
 
+## Automatische Scans
+
+Unter **Settings → Automatik** kannst du für jede Radarr- und Sonarr-Instanz einen eigenen Zeitplan einrichten. Für SeedVault gibt es einen gemeinsamen Abgleich. Alle Zeitpläne und Zusatzaktionen sind zunächst ausgeschaltet. Solange SeedPatrol läuft, darf der Browser geschlossen bleiben.
+
+1. Starte einmal einen [normalen Scan](#scan-und-auswertung) und wähle unter **Tracker** die gewünschten Tracker aus. Die Auswahl gilt für alle Bibliotheken.
+2. Öffne **Settings → Automatik**. Prüfe die **Zeitzone für alle Zeitpläne**. SeedPatrol schlägt die Zeitzone deines Browsers vor, etwa `Europe/Berlin`.
+3. Schalte die gewünschte Instanz ein. Wähle unter **Prüfung** zwischen **Normaler Scan** und **SHA-Tiefenscan**. Für SeedVault verwendet der Abgleich die dort gespeicherten Quellen und Zielinstanzen.
+4. Wähle unter **Rhythmus** entweder **Täglich** mit einer Uhrzeit oder **Intervall** mit 1 bis 168 ganzen Stunden. Ein neues Intervall beginnt beim Speichern.
+5. Wähle bei Bedarf die [Aktionen nach dem Scan](#optionale-aktionen-nach-dem-scan) und klicke auf **Zeitpläne speichern**. Neben jeder Instanz siehst du den nächsten Start und das Ergebnis des letzten Laufs.
+
+[![Beispiel mit getrennten Zeitplänen für Radarr, Sonarr und SeedVault](screenshots/automation.png)](screenshots/automation.png)
+
+| Beispiel | Wann läuft die Prüfung? | Was passiert dabei? |
+| --- | --- | --- |
+| Radarr · 1080p | Täglich um 03:30 Uhr | Der SHA-Tiefenscan prüft gleich große Dateien. SeedPatrol repariert eindeutige Kopien und sucht anschließend über Qui nach Cross-Seeds. |
+| Radarr · 4K | Ausgeschaltet | Du startest die Prüfung bei Bedarf von Hand. |
+| Sonarr | Alle 8 Stunden | Nach dem normalen Scan sucht Qui nach Cross-Seeds. Die automatische Reparatur bleibt aus. |
+| SeedVault | Täglich um 06:00 Uhr | SeedPatrol gleicht die gewählten Kategorien und Tags ab. Übernahmen startest du weiterhin selbst. |
+
+Der Zeitplan gilt auch dann für **Radarr · 1080p**, wenn du links gerade **4K** geöffnet hast. Um die Ergebnisse einzusehen, wähle die geprüfte Instanz und öffne die [History](#history).
+
+Gleichzeitig fällige Prüfungen laufen nacheinander. Nach einer Pause holt SeedPatrol pro Zeitplan höchstens einen verpassten Termin nach. Bei einer offenen Übernahmevorschau wartet der SeedVault-Abgleich. Tägliche Termine richten sich nach der gewählten Ortszeit. Bei der Zeitumstellung im Frühjahr rückt eine übersprungene Uhrzeit um die Zeitdifferenz vor. Im Herbst zählt das erste Auftreten der Uhrzeit.
+
+### Optionale Aktionen nach dem Scan
+
+Du kannst beide Aktionen unabhängig voneinander einschalten. Sie starten nur nach einem vollständigen geplanten Scan der jeweiligen Radarr- oder Sonarr-Instanz. Manuelle Scans, abgebrochene oder unvollständige Prüfungen und SeedVault-Abgleiche lösen keine dieser Aktionen aus.
+
+**Hardlink-Reparatur.** Mit dem Häkchen und **Zeitpläne speichern** erlaubst du wiederkehrende Reparaturen ohne Einzelbestätigung. Dafür brauchst du [aktivierte Schreibfunktionen](#hardlink-reparatur-und-torrent-import-aktivieren), Schreibzugriff und ein gemeinsames Dateisystem für Quelle und Ziel. Ein normaler Scan nutzt vorhandene SHA-Nachweise für unveränderte Dateien. Wähle den SHA-Tiefenscan, wenn SeedPatrol neue Kopien erkennen soll.
+
+SeedPatrol prüft Quelle, Ziel und Inhalt vor dem Austausch erneut. Nur wenn die Zuordnung eindeutig ist und der Dateiinhalt übereinstimmt, ersetzt SeedPatrol die Videokopie in der Bibliothek durch einen Hardlink zur Torrent-Datei. Der Pfad in Radarr oder Sonarr bleibt gleich. Bereits verknüpfte Dateien, NFOs und Untertitel bleiben unverändert.
+
+**Cross-Seed-Suche.** Richte zuerst [Qui](#cross-seeding-mit-qui) ein und ordne unter **Tracker** jeder ausgewählten Trackergruppe mindestens einen Such-Indexer zu. Sind beide Aktionen eingeschaltet, prüft die Suche nach der Reparatur die noch offenen Dateien. Sie berücksichtigt die Tracker-Auswahl und die Einstellung für fehlende Links. Die Titelsuche und der Filter für Release-Gruppen in der geöffneten Ansicht haben darauf keinen Einfluss.
+
+Die geplante Suche zeigt geprüfte Treffer in der **History**. Sie fügt keine Torrents hinzu und ändert weder Kategorien noch Tags. Für einen Import startest du die Suche am gewünschten Titel von Hand und prüfst die [Importmöglichkeiten](#kandidaten-prüfen-und-importieren).
+
+**Pausieren.** Entferne das Häkchen der Aktion oder schalte den ganzen Zeitplan aus und speichere die Änderung. Ein laufender Scan kann fertig werden. SeedPatrol überspringt die ausgeschalteten Aktionen. Schaltest du die automatische Suche während des Laufs aus, erhält sie ein Abbruchsignal. Bereits abgeschlossene Reparaturen bleiben erhalten.
+
 ## Nach Release-Gruppe filtern
 
 Über **Alle Release-Gruppen** kannst du in Radarr, Sonarr und SeedVault eine Gruppe auswählen. Die Zahl in Klammern gibt an, wie viele Treffer du mit dieser Gruppe und deinen übrigen Filtern sehen würdest. Gruppen ohne Treffer verschwinden. Fällt die gewählte Gruppe weg, springt die Auswahl auf **Alle Release-Gruppen** zurück. **Unbekannt** zeigt Dateien ohne erkennbare Gruppe.
@@ -281,6 +346,8 @@ Diese Ergänzung funktioniert beim Laden auch für ältere gespeicherte Auswertu
 1. Trage unter **Settings → Verbindungen → Sonarr** die API-Adresse (z. B. `http://sonarr:8989`) und den Sonarr-API-Key ein. Das Feld für Serienlinks kann leer bleiben, wenn dein Browser dieselbe Adresse erreicht. Den Serienordner legst du unter **Ordner & Rechte** fest.
 2. Der Ordner muss unter dem gemeinsamen Datenpfad liegen, z. B. `/data/media/series`. Er darf sich weder mit dem Filmordner noch mit dem Torrent-Ordner überschneiden. Sonarr und Checker müssen die Serien unter denselben Pfaden sehen. Bei einem bereits passenden `/data`-Mount genügt die Einstellung im Checker.
 3. Verbindung testen, speichern und unter **Sonarr → Scan starten** die Serien einlesen. Die Ergebnisse von Radarr bleiben getrennt. Die Auswahl unter **Tracker** gilt für beide Bibliotheken. Über den Bibliotheksfilter in **History** kannst du ihre Vorgänge getrennt anzeigen.
+
+Die Zahl neben **Sonarr** in der Seitenleiste zeigt die offenen Serien der ausgewählten Instanz. Sobald ein Scan gespeichert und mindestens ein Tracker ausgewählt ist, erscheint sie schon beim Laden von SeedPatrol. Wenn bei „Nordlicht“ sechs Folgen und bei einer zweiten Serie zwei Folgen offen sind, steht dort **2**. Jede Serie zählt einmal. Folgen ohne Datei zählen nicht mit.
 
 Das Seriencover zeigt jede bekannte Auflösung einmal, zum Beispiel **4K**, **1080p** und **720p**. Auch bereits verknüpfte Folgen zählen mit. Bei mehr als drei Formaten zeigt **+N** an, wie viele hinzukommen. Die ganze Liste siehst du beim Aufklappen. Fehlt die Auflösung, verwendet der Checker die Qualitätsangabe von Sonarr. So steht bei einer DVD je nach verfügbaren Daten etwa **576i**, **720×480** oder einfach **DVD**.
 
@@ -672,7 +739,7 @@ Die Oberfläche verwendet durchgehend das Design **Orbit**. In [Radarr](screensh
 - **Hardlink lässt sich nicht anlegen:** Schreibrechte und das tatsächliche Dateisystem von Quelle und Ziel prüfen. Auch unter einem gemeinsamen `/mnt/user/data`-Pfad kann eine Dateisystemgrenze die Verbindung verhindern. Die Link-Vorbereitung muss auf der laufenden Linux-/Unraid-Installation erfolgreich sein.
 - **Reparaturkonflikt oder offene Sicherung.** Prüfe die Meldung im Reparaturdialog. Abweichende Begleitdateien und Hauptfilmdateien mit anderen Hardlinks bleiben erhalten. Bewahre die Journale unter `/config/repairs` und die zugehörigen Sicherungen bis zur Klärung auf.
 - **Keine Daten in einer neuen Instanz.** Öffne links die gewünschte Bibliothek und starte dort einen Scan.
-- **Lokales Image fehlt.** Baue das Image mit `docker compose build --pull` oder folge der [Anleitung für die Unraid-Vorlage](#unraid-docker-template).
+- **Download des Images schlägt fehl.** Prüfe, ob in Compose oder im Unraid-Feld **Repository** genau `ghcr.io/xelator23/seedpatrol:latest` steht. Kontrolliere bei einem festen Tag die vollständige Commit-ID. Ist die Veröffentlichung unter [GitHub Actions](https://github.com/Xelator23/SeedPatrol/actions) noch offen, warte auf den erfolgreichen Abschluss und wiederhole den Download. Das öffentliche Image benötigt keine Anmeldung und ist für `linux/amd64` vorgesehen.
 
 ```bash
 docker compose logs --tail=100 linkcheck

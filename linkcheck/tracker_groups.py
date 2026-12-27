@@ -1,5 +1,6 @@
 """Pure, reversible projection of raw-host evidence onto logical trackers."""
 
+from collections import Counter, defaultdict
 from copy import deepcopy
 
 
@@ -11,6 +12,43 @@ def _hosts(group):
     if not isinstance(hosts, (list, tuple)):
         return []
     return list(dict.fromkeys(host for host in hosts if isinstance(host, str) and host))
+
+
+def sonarr_link_patterns(snapshot):
+    """Keep distinct endpoint coverage per series without episode metadata or file paths."""
+    series = defaultdict(set)
+    for file in snapshot.get("movies", []):
+        # Match validFile in sonarr.js. Episodes without a file never open a series.
+        if (not isinstance(file, dict) or type(file.get("id")) is not int or not 0 < file["id"] < 2**53
+                or type(file.get("series_id")) is not int or abs(file["series_id"]) >= 2**53
+                or type(file.get("season")) is not int
+                or not isinstance(file.get("episodes"), list) or not file["episodes"]):
+            continue
+        statuses = file.get("statuses")
+        if not isinstance(statuses, dict):
+            statuses = {}
+        linked = tuple(sorted(host for host, result in statuses.items()
+                              if isinstance(result, dict) and result.get("status") in ("linked", "shared")))
+        series[file["series_id"]].add(linked)
+    # Many series have the same coverage. Store that pattern only once.
+    return list(Counter(tuple(sorted(files)) for files in series.values()).items())
+
+
+def selected_host_groups(trackers, preferences):
+    active = [tracker for tracker in trackers if not tracker.get("ignored")]
+    selected = preferences.get("selected_trackers")
+    if selected is None and active:
+        selected = [next((t["id"] for t in active if "rocket" in t["id"].lower()), active[0]["id"])]
+    ids = set(selected or ())
+    return tuple(frozenset(_hosts(t)) for t in active if t["id"] in ids)
+
+
+def count_open_series(patterns, groups, mode):
+    # A linked endpoint covers its whole tracker. All other states, including
+    # unknown, count toward the badge. Evaluate each file before grouping series.
+    missing = all if mode == "all" else any
+    return sum(size for files, size in patterns
+               if any(missing(group.isdisjoint(linked) for group in groups) for linked in files))
 
 
 def _names(entries):

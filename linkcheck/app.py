@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from . import __version__, instances, library_tags
+from .automation import register_automation
+from .scan_actions import ScanActions
 from .config import Config
 from .qui import QuiClient
 from .qui_manager import QuiManager
@@ -51,10 +53,19 @@ class ScanManager:
                 update['detail'] = f"{self.state['movie_title']}: {update['detail']}"
             self.state.update(update)
 
-    def start(self, deep=False, movie_id=None, library='radarr', series_scope=None):
+    def start(self, deep=False, movie_id=None, library='radarr', series_scope=None, *,
+              scheduled_instance=None, scheduled_config=None, followup=None):
         with self.lock:
             if self.state['running']:
                 return False
+            if scheduled_instance is not None or scheduled_config is not None or followup is not None:
+                if (not scheduled_instance or scheduled_config is None or movie_id is not None
+                        or series_scope is not None or library not in ('radarr', 'sonarr')):
+                    raise ValueError('Die Automatik benötigt eine vollständige Bibliothek und ihre Instanz.')
+                registry = self.store.instance_registry() or instances.initial(self.config)
+                targets = {**registry['active_instances'], library: scheduled_instance}
+                if instances.resolve(self.config, registry, targets) != scheduled_config:
+                    raise ValueError('Die geplante Instanz wurde geändert.')
             movie_title = None
             if series_scope is not None:
                 from .clients import ClientError
@@ -79,11 +90,20 @@ class ScanManager:
                               error=None, cancel_requested=False, bytes_done=0, bytes_total=0,
                               movie_id=movie_id, movie_title=movie_title, kind='scan', cancellable=True)
             self.state['library'] = library
+            if scheduled_instance is not None:
+                self.state['scheduled_instance'] = scheduled_instance
             if series_scope is not None:
                 self.state['series_scope'] = dict(series_scope)
-            self.thread = threading.Thread(target=self._run, args=(deep, movie_id, library, series_scope), daemon=True,
-                                           name='linkcheck-scan')
-            self.thread.start()
+            self.thread = threading.Thread(target=self._run, args=(deep, movie_id, library, series_scope),
+                                           kwargs=dict(scheduled_instance=scheduled_instance,
+                                                       scheduled_config=scheduled_config, followup=followup),
+                                           daemon=True, name='linkcheck-scan')
+            try:
+                self.thread.start()
+            except Exception:
+                self.thread = None
+                self.state.update(running=False, phase='error', error='Scan konnte nicht gestartet werden.')
+                raise
             return True
 
     @staticmethod
@@ -125,20 +145,24 @@ class ScanManager:
             merged['warnings'] = warnings
         return merged
 
-    def _run(self, deep, movie_id=None, library='radarr', series_scope=None):
+    def _run(self, deep, movie_id=None, library='radarr', series_scope=None, *,
+             scheduled_instance=None, scheduled_config=None, followup=None):
         from .clients import ClientError
         from .history import record_history
+        config = self.config if scheduled_config is None else scheduled_config
         started = time.monotonic()
         result = None
         try:
             options = {'deep': deep}
+            if followup is not None and followup.repair_evidence is not None:
+                options['repair_evidence'] = followup.repair_evidence
             if library == 'sonarr':
                 options['library'] = library
             if movie_id is not None:
                 options['movie_id'] = movie_id
             if series_scope is not None:
                 options['series_scope'] = dict(series_scope)
-            snapshot = self.scanner(self.config, self.store, self.progress, self.cancel, **options)
+            snapshot = self.scanner(config, self.store, self.progress, self.cancel, **options)
             result = snapshot
             # Serialize cancellation with committing the result.
             with self.lock:
@@ -151,7 +175,7 @@ class ScanManager:
                                                            series_scope, self.state['movie_title'])
                         elif snapshot.get('partial'):
                             raise ClientError('Unvollständiger Prüfumfang. Die letzte Auswertung bleibt erhalten.')
-                        self.store.set_snapshot(snapshot, library)
+                        self.store.set_snapshot(snapshot, library, instance_id=scheduled_instance)
                     self.progress(dict(phase='complete', detail='SHA-Prüfung abgeschlossen' if deep else 'Scan abgeschlossen'))
         except ClientError as error:
             with self.lock:
@@ -165,9 +189,10 @@ class ScanManager:
                 self.progress(dict(detail='Vorheriges Ergebnis bleibt erhalten.'))
         finally:
             with self.lock:
-                self.state['running'] = False
                 phase = self.state.get('phase')
                 status = 'success' if phase == 'complete' else 'cancelled' if phase == 'cancelled' else 'error'
+                run_actions = status == 'success' and followup is not None
+                self.state['running'] = run_actions
                 scope = 'series' if series_scope is not None else 'movie' if movie_id is not None else 'library'
                 details = dict(stage='scan', scope=scope,
                                deep=bool(deep), duration_seconds=round(time.monotonic() - started, 2))
@@ -180,12 +205,26 @@ class ScanManager:
                     for key in ('library_count', 'excluded_no_file', 'series_count', 'episode_count'):
                         if type(result.get(key)) is int:
                             details[key] = result[key]
+                title = 'SHA-Prüfung' if deep else 'Bibliotheksscan'
+                if scheduled_instance is not None:
+                    title = 'Automatik · ' + title
                 record_history(self.store, dict(kind='sha' if deep else 'scan', status=status, library=library,
-                    title='SHA-Prüfung' if deep else 'Bibliotheksscan', movie_id=movie_id,
+                    title=title, movie_id=movie_id, instance_id=scheduled_instance,
                     movie_title=self.state.get('movie_title') or '',
                     summary={'success': 'Prüfung abgeschlossen.', 'cancelled': 'Prüfung abgebrochen; vorheriges Ergebnis bleibt erhalten.',
                              'error': 'Prüfung fehlgeschlagen; vorheriges Ergebnis bleibt erhalten.'}[status],
-                    details=details), self.config)
+                    details=details), config)
+        if run_actions:
+            # Keep the same worker reserved, including its cancellation event.
+            # A failed follow-up cannot undo the already committed scan.
+            try:
+                report, partial = followup.run(result)
+            except Exception as error:
+                logger.error('Scheduled follow-up failed (%s)', type(error).__name__)
+                report, partial = 'Folgeaktion fehlgeschlagen. Bitte die History prüfen.', True
+            with self.lock:
+                self.state.update(running=False, phase='cancelled' if self.cancel.is_set() else 'complete',
+                                  detail=report, last_report=report, action_partial=partial, cancellable=False)
 
     def stop(self):
         with self.lock:
@@ -218,6 +257,9 @@ def create_app(config=None, store=None, scanner=None):
     vault = register_seedvault(app, manager, imports)
     releases = register_releases(app, manager, imports)
     tag_jobs = register_library_tags(app, manager, imports, vault)
+    register_automation(app, manager, vault, lambda: registry,
+                        lambda: mutations or any(t and t.is_alive() for t in (qui.thread, qui_search.thread)),
+                        ScanActions(manager, repairs, imports, qui_search, releases, vault))
     qui.resume()
     app.extensions.update(linkcheck_store=store, linkcheck_manager=manager, linkcheck_config=config,
                           linkcheck_repairs=repairs, linkcheck_imports=imports, linkcheck_qui=qui,
@@ -312,13 +354,15 @@ def create_app(config=None, store=None, scanner=None):
         if library not in (None, 'radarr', 'sonarr'):
             return jsonify(error='Unbekannte Bibliothek.'), 400
         with manager.lock:
+            public_config = config.public()
             with store.lock:
                 trackers = store.list_trackers()
                 preferences = store.preferences()
                 snapshot = store.snapshot() if library != 'sonarr' else None
                 series = store.snapshot('sonarr') if library != 'radarr' else None
                 summary = store.sonarr_summary()
-            public_config = config.public()
+                sonarr_open_count = (store.sonarr_open_count(trackers, preferences)
+                                     if public_config['sonarr_configured'] else None)
             libraries = instances.public(registry)
             scan_state, repair_state, import_state = manager.status(), repairs.public(), imports.public()
             nfo_state, nfo_repair_state = nfos.public(), nfo_repairs.public()
@@ -332,6 +376,7 @@ def create_app(config=None, store=None, scanner=None):
                     movie.get('media_info'), movie.get('media_info_sources'), movie.get('path'))
         return jsonify(version=__version__, config=public_config, trackers=trackers, **libraries,
                        sonarr_snapshot=project_snapshot(series, trackers), sonarr_summary=summary,
+                       sonarr_open_count=sonarr_open_count,
                        preferences=preferences, snapshot=snapshot, scan=scan_state, repair=repair_state,
                        torrent_import=import_state, qui=qui.public(), nfo=nfo_state, nfo_repair=nfo_repair_state,
                        release=release_state, seedvault_open_count=seedvault_open_count)
@@ -393,8 +438,11 @@ def create_app(config=None, store=None, scanner=None):
             qui_search.reconfigure(updated)
             app.extensions['linkcheck_config'] = updated
             if invalidate or invalidate_series or switching:
+                # Automation may still need the completed worker's terminal status.
+                manager.state = manager.state.copy()
                 manager.state.pop('series_scope', None)
                 manager.state.pop('library', None)
+                manager.state.pop('scheduled_instance', None)
                 manager.state.update(phase='idle', detail='' if switching else 'Einstellungen geändert. Ein neuer Scan ist erforderlich.',
                                      error=None, movie_id=None, movie_title=None, current=0, total=0,
                                      bytes_done=0, bytes_total=0, cancel_requested=False, kind='scan', cancellable=True)
@@ -1083,8 +1131,12 @@ def create_app(config=None, store=None, scanner=None):
             return jsonify(error='Tracker-Auswahl ungültig.'), 400
         if mode not in ('any', 'all'):
             return jsonify(error='Fehlend-Filter ungültig.'), 400
-        store.set_preferences(selected, mode)
-        return jsonify(store.preferences())
+        with store.lock:
+            store.set_preferences(selected, mode)
+            saved = store.preferences()
+            saved['sonarr_open_count'] = (store.sonarr_open_count(store.list_trackers(), saved)
+                                          if config.public()['sonarr_configured'] else None)
+        return jsonify(saved)
 
     @app.patch('/api/trackers/<path:tracker_id>')
     def tracker(tracker_id):

@@ -216,8 +216,8 @@ def record_history(store, event, config=None):
     try:
         secrets = [getattr(config, key, '') for key in _SECRETS] if config is not None else ()
         clean = sanitize_event(event, secrets)
-        if clean['kind'] == 'seedvault' and event.get('instance_id'):
-            # SeedVault can target another library than the one in the sidebar.
+        if clean['kind'] in ('seedvault', 'scan', 'sha') and event.get('instance_id'):
+            # SeedVault and scheduled scans can target a different instance than the sidebar.
             return store.append_history(clean, instance_id=event['instance_id'])
         return store.append_history(clean)
     except Exception as error:

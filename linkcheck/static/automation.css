@@ -1,0 +1,79 @@
+#automation-fields { padding: 0; }
+#automation-fields label { margin: 0; min-width: 0; }
+.automation-intro, .automation-row {
+  display: grid;
+  align-items: center;
+  padding: 18px var(--settings-gap);
+  gap: 12px 18px;
+}
+.automation-intro { grid-template-columns: minmax(0, 1fr) minmax(210px, 26%); }
+.automation-intro h2 { font-size: 16px; margin-bottom: 5px; }
+.automation-intro p { max-width: 72ch; }
+.automation-row {
+  grid-template-columns: minmax(0, 1.4fr) minmax(155px, 1fr) minmax(135px, .9fr) minmax(136px, .8fr);
+  border-top: 1px solid var(--line);
+}
+.automation-row .settings-checkbox { align-items: center; cursor: pointer; gap: 12px; }
+.automation-row strong { font-size: 15px; overflow-wrap: anywhere; }
+.automation-row select {
+  width: 100%; min-width: 0; min-height: 41px; padding: 8px 10px;
+  font: inherit; border: 1px solid var(--line); border-radius: 6px;
+}
+.automation-row select:disabled { opacity: .6; }
+.automation-row input[role="switch"] {
+  appearance: none; margin: 0; width: 36px; height: 21px; padding: 2px; cursor: pointer;
+  border: 1px solid var(--muted); border-radius: 20px; background: var(--theme-input);
+}
+.automation-row input[role="switch"]::after {
+  content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: var(--muted);
+}
+.automation-row input[role="switch"]:checked { background: var(--cyan); border-color: var(--cyan); }
+.automation-row input[role="switch"]:checked::after { transform: translateX(15px); background: var(--theme-on-accent); }
+.automation-status { display: flex; flex-wrap: wrap; gap: 4px 24px; grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
+.automation-row:has(:checked[role="switch"]) .automation-next, .automation-last[data-status="running"] { color: var(--cyan); }
+.automation-availability, .automation-hint, .automation-last:is([data-status="unavailable"],[data-status="interrupted"],[data-status="partial"]) { color: var(--amber); }
+.automation-last[data-status="error"] { color: var(--red); }
+.automation-followups {
+  display: grid; grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px;
+}
+.automation-followups label {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: start; gap: 3px 9px;
+  cursor: pointer; overflow-wrap: anywhere;
+}
+.automation-followups input { width: 16px; height: 16px; margin: 2px 0 0; cursor: inherit; accent-color: var(--cyan); }
+.automation-followups input + span { font-size: 13px; font-weight: 600; }
+.automation-followups input:disabled + span { color: var(--muted); }
+.automation-followups label:has(:disabled) { cursor: default; }
+.automation-followups .small { grid-column: 2; font-weight: 400; }
+.automation-row:not(:has(:checked[role="switch"])) .automation-followups .muted,
+.automation-hint:empty, .automation-report:empty { display: none; }
+.automation-report { flex-basis: 100%; white-space: pre-line; }
+.automation-note { padding: 0 var(--settings-gap) 18px; }
+#automation-feedback { flex: 1 1 200px; margin: 0; font-size: 13px; }
+#automation-form .button { min-height: 38px; padding: 7px 14px; font-size: 13px; }
+#automation-error { margin: 16px 0 0; }
+@media (min-width: 1021px) {
+  .automation-row { row-gap: 5px; }
+  .automation-row .settings-checkbox { grid-column: 1; align-self: end; }
+  .automation-row > label:not(.settings-checkbox) { grid-row: 1 / 3; }
+  .automation-status { grid-column: 1; grid-row: 2; align-self: start; display: grid; }
+  .automation-row:has(.automation-followups) .automation-status { grid-row: 2 / span 2; }
+  .automation-last:empty { display: none; }
+  .automation-followups { grid-column: 2 / -1; margin-top: 7px; }
+}
+@media (max-width: 1020px) {
+  .automation-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .automation-row .settings-checkbox { grid-column: 1 / -1; }
+}
+@media (max-width: 680px) {
+  #page-settings .settings-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .automation-intro, .automation-row, .automation-followups { grid-template-columns: minmax(0, 1fr); }
+  #automation-feedback { flex-basis: 100%; }
+  #automation-feedback:empty { display: none; }
+  #automation-form .button { flex: 1 1 auto; }
+}
+@media (forced-colors: active) {
+  .automation-row input[role="switch"] { appearance: auto; }
+  .automation-row input[role="switch"]::after { display: none; }
+}

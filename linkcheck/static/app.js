@@ -68,10 +68,17 @@
     selectionChanged: () => { renderSeries(); renderQuiSearch(); }
   });
   const seedVault = createSeedVault({ $, el, api, errorText, state, settingsView, formatBytes, formatDate, libraryName, returnFocus, refresh, coverSizes, validCoverSize });
+  const automation = createAutomationSettings({ $, api, errorText, state });
   const instanceTags = createInstanceTagEditors({ $, el, api, errorText, markSettingsChanged, updateSettingsControls });
   const libraryTags = createLibraryTagDialog({ $, el, api, state, currentLibrary, libraryName, errorText, returnFocus, refresh });
   function renderSeries() {
     if (state.page === 'sonarr') seriesView.render(state.data, selectedTrackers(), missingMode());
+    // Outside the series view the server sends only the count, not the episode list.
+    if (state.page !== 'sonarr' || !state.data?.sonarr_snapshot) {
+      const open = state.data?.sonarr_open_count;
+      $('nav-series-count').textContent = state.data?.config?.sonarr_configured && Number.isSafeInteger(open)
+        ? open.toLocaleString('de-DE') : '';
+    }
   }
   function defaultCoverSize() { return window.matchMedia('(max-width: 760px)').matches ? 1 : 2; }
   function validCoverSize(value) {
@@ -120,7 +127,7 @@
     let data;
     try { data = await response.json(); } catch { data = {}; }
     if (data?.instance_changed && revision === instanceRevision) {
-      if (!settingsView.dirty && !seedVault.hasUnsavedChanges?.() && !switchingInstance) window.location.reload();
+      if (!settingsView.dirty && !seedVault.hasUnsavedChanges?.() && !automation.hasUnsavedChanges() && !switchingInstance) window.location.reload();
       throw new Error(data.error);
     }
     if (data?.instance_revision && response.ok) {
@@ -147,7 +154,7 @@
       return;
     }
     if (switchingInstance || state.pending || settingsView.busy || state.data?.scan?.running) return;
-    if ((settingsView.dirty || seedVault.hasUnsavedChanges?.())
+    if ((settingsView.dirty || seedVault.hasUnsavedChanges?.() || automation.hasUnsavedChanges())
         && !window.confirm('Ungespeicherte Einstellungen verwerfen und die Instanz wechseln?')) return;
     switchingInstance = true;
     renderInstances();
@@ -400,7 +407,7 @@
       if (!value) return;
       dl.append(el('dt', '', name), el('dd', '', value));
     });
-    $('repair-setting').textContent = config.repair_enabled === true ? 'Schreibfunktionen aktiviert. Reparaturen und manuelle Importe bestätigst du einzeln; automatische Importe aktivierst du pro Suche.' : 'Hardlink-Reparatur deaktiviert. Aktiviere die Schreibfunktionen in Settings und binde /data im Container mit Schreibzugriff (RW) ein.';
+    $('repair-setting').textContent = config.repair_enabled === true ? 'Schreibfunktionen aktiviert. Automatische Reparaturen schaltest du je Zeitplan ein. Automatische Importe kannst du bei einer manuell gestarteten Suche freigeben.' : 'Hardlink-Reparatur deaktiviert. Aktiviere die Schreibfunktionen in Settings und binde /data im Container mit Schreibzugriff (RW) ein.';
   }
   function renderTrackers() {
     const selected = selectedIds();
@@ -2130,6 +2137,8 @@
     return requestTorrentImport('import_apply', { plan_id: plan.id }, plan.movie_id);
   }
   function phaseLabel(phase) {
+    if (phase === 'automation_search') return 'Cross-Seed-Suche mit Qui';
+    if (phase === 'automation_repair') return 'Hardlink-Reparatur';
     if (phase === 'tags') return 'qBittorrent-Tags abgleichen';
     if (phase === 'release_sources') return 'Torrent-Dateien prüfen';
     if (phase === 'release_preview') return 'Releases vergleichen';
@@ -2209,7 +2218,13 @@
     updateMovieScanActions();
     seriesView.updateActions();
     $('scan-panel').hidden = !running || (scan.kind === 'seedvault' && state.page === 'seedvault');
-    $('scan-phase').textContent = scan.cancel_requested ? 'Scan wird abgebrochen …' : (scan.library === 'sonarr' ? 'Sonarr · ' : '') + phaseLabel(scan.phase);
+    let prefix = scan.library === 'sonarr' ? 'Sonarr · ' : '';
+    if (scan.scheduled_instance) {
+      const rows = state.data.instances?.[scan.library] || [];
+      const target = rows.find(row => row.id === scan.scheduled_instance);
+      prefix = 'Automatik · ' + libraryName(scan.library) + ' · ' + (rows.length > 1 && target ? target.name + ' · ' : '');
+    }
+    $('scan-phase').textContent = prefix + (scan.cancel_requested ? 'Scan wird abgebrochen …' : phaseLabel(scan.phase));
     if (running && scan.library === 'sonarr' && scan.series_scope) $('scan-phase').textContent += ' · ' + (scan.movie_title || seriesScopeTitle(scan.series_scope));
     if (running && ['nfo_plan', 'nfo_apply'].includes(scan.kind)) {
       const nfo = state.data.nfo;
@@ -2249,7 +2264,7 @@
     if (!running && ['cancelled', 'canceled'].includes(scan.phase)) last += ' · Letzter Scan abgebrochen.';
     $('last-scan').textContent = last;
     let announcement = '';
-    if (running) announcement = phaseLabel(scan.phase);
+    if (running) announcement = $('scan-phase').textContent;
     else if (state.wasRunning) {
       if (['release_preview', 'release_apply'].includes(state.lastRunningKind)) announcement = 'Release-Vorgang beendet.';
       else if (['qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(state.lastRunningKind)) announcement = 'Qui-Vorgang beendet. Details stehen in History.';
@@ -2281,6 +2296,7 @@
     if (state.page === 'history') loadHistory();
     if (state.page === 'settings' && !settingsView.loaded && !settingsView.loading) loadSettings();
     seedVault.navigate();
+    automation.refresh();
   }
   function returnFocus(trigger) {
     if (trigger?.isConnected && !trigger.disabled && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
@@ -2463,11 +2479,12 @@
       button.tabIndex = button === tab ? 0 : -1;
       $(button.getAttribute('aria-controls')).hidden = button !== tab;
     }
-    // Connections and paths share one draft. SeedVault saves separately.
+    // Connections and paths share one draft. SeedVault and automation save separately.
     $('settings-form').hidden = $('settings-connections').hidden && $('settings-paths').hidden;
     document.querySelector('.system-panel').hidden = $('settings-form').hidden;
     $('sv-connection-hint').hidden = !settingsView.dirty;
     if (!$('settings-vault').hidden && state.page === 'settings') seedVault.navigate();
+    automation.refresh();
   }
   settingsTabs.forEach((tab, index) => {
     tab.addEventListener('click', () => showSettingsTab(tab));
@@ -2754,7 +2771,7 @@
         }
         $('settings-feedback').textContent = 'Verbindungstest abgeschlossen. Der Entwurf wurde nicht gespeichert.';
       } else {
-        if (data.sonarr_requires_rescan) { state.data.sonarr_snapshot = null; $('nav-series-count').textContent = ''; }
+        if (data.sonarr_requires_rescan) { state.data.sonarr_snapshot = null; state.data.sonarr_open_count = null; }
         fillSettings(data); seedVault.connectionChanged(); $('settings-test-results').replaceChildren(); $('settings-feedback').textContent = data.requires_rescan || data.sonarr_requires_rescan ? 'Gespeichert. Neuer Scan erforderlich für ' + [data.requires_rescan && 'Radarr', data.sonarr_requires_rescan && 'Sonarr'].filter(Boolean).join(' und ') + '.' : 'Settings gespeichert.'; await refresh();
       }
     } catch (error) { $('settings-error').textContent = errorText(error); $('settings-error').hidden = false; $('settings-feedback').textContent = ''; }
@@ -2771,6 +2788,7 @@
     if (state.loading) { state.refreshAgain = true; return; }
     state.loading = true;
     const generation = state.preferenceGeneration;
+    const savingPreferences = state.preferenceWrites > 0;
     const scanGeneration = state.scanGeneration;
     try {
       const library = currentLibrary();
@@ -2779,13 +2797,17 @@
       // Switching tabs must not replace the other library with the omitted snapshot.
       if (library === 'sonarr') data.snapshot = state.data?.snapshot;
       else if (data.config?.sonarr_configured && data.sonarr_summary) data.sonarr_snapshot = state.data?.sonarr_snapshot;
-      else $('nav-series-count').textContent = '';
-      if ((generation !== state.preferenceGeneration || state.preferenceWrites > 0) && state.data) data.preferences = state.data.preferences;
+      // A poll started during a save may finish after the new selection and its count arrive.
+      if ((generation !== state.preferenceGeneration || savingPreferences) && state.data) {
+        data.preferences = state.data.preferences;
+        if (data.sonarr_summary) data.sonarr_open_count = state.data.sonarr_open_count;
+      }
       // An older poll must not unlock scan actions after a successful launch.
       if (scanGeneration !== state.scanGeneration && state.data) { data.scan = state.data.scan; data.repair = state.data.repair; data.release = state.data.release; data.nfo = state.data.nfo; data.nfo_repair = state.data.nfo_repair; data.torrent_import = state.data.torrent_import; data.qui = state.data.qui; }
       const firstLoad = !state.data;
       state.data = data;
       if (firstLoad && data.instances) seedVault.navigate();
+      automation.refresh();
       $('connection-label').textContent = data.config?.configured === false ? 'Einrichtung erforderlich' : 'Dashboard verbunden';
       $('connection-dot').className = 'connection-dot online';
       if ($('notice').dataset.source === 'connection') { showNotice(''); delete $('notice').dataset.source; }
@@ -2805,14 +2827,21 @@
   }
   function savePreferences(changes) {
     if (!state.data) return;
-    state.preferenceGeneration += 1;
+    const generation = ++state.preferenceGeneration;
     state.data.preferences = { ...state.data.preferences, selected_trackers: selectedIds(), missing_mode: missingMode(), ...changes };
     const preferences = { selected_trackers: state.data.preferences.selected_trackers, missing_mode: state.data.preferences.missing_mode };
     state.preferenceWrites += 1;
-    renderTrackers(); renderMovies();
+    state.data.sonarr_open_count = null;
+    renderTrackers(); renderMovies(); renderSeries();
     state.preferenceQueue = state.preferenceQueue.then(async () => {
       let failed = false;
-      try { await api('/api/preferences', 'PUT', preferences); }
+      try {
+        const saved = await api('/api/preferences', 'PUT', preferences);
+        if (generation === state.preferenceGeneration) {
+          state.data.sonarr_open_count = saved.sonarr_open_count;
+          renderSeries();
+        }
+      }
       catch (error) { showNotice(`Auswahl konnte nicht gespeichert werden: ${errorText(error)}`); failed = true; }
       finally { state.preferenceWrites -= 1; }
       if (failed && state.preferenceWrites === 0) await refresh();

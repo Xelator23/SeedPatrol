@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/style.css">
   <link rel="stylesheet" href="/static/seedvault.css">
   <link rel="stylesheet" href="/static/settings.css">
+  <link rel="stylesheet" href="/static/automation.css">
   <link rel="stylesheet" href="/static/instances.css">
   <link rel="stylesheet" href="/static/release.css">
   <link rel="stylesheet" href="/static/orbit.css">
@@ -17,6 +18,7 @@
   <script src="/static/sonarr.js" defer></script>
   <script src="/static/library-tags.js" defer></script>
   <script src="/static/seedvault.js" defer></script>
+  <script src="/static/automation.js" defer></script>
   <script src="/static/release.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
@@ -217,6 +219,7 @@
           <button type="button" role="tab" id="settings-tab-connections" aria-controls="settings-connections" aria-selected="true"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v4m8-4v4M5 7h14v3a7 7 0 0 1-14 0zm7 10v4"/></svg>Verbindungen</button>
           <button type="button" role="tab" id="settings-tab-paths" aria-controls="settings-paths" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Ordner &amp; Rechte</button>
           <button type="button" role="tab" id="settings-tab-vault" aria-controls="settings-vault" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="11" cy="12" r="3.5"/><path d="M18 10v4m-7-8v2.5m0 7V18m-6-6h2.5m7 0H16"/></svg>SeedVault</button>
+          <button type="button" role="tab" id="settings-tab-automation" aria-controls="settings-automation" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Automatik</button>
         </div>
         <form id="settings-form" autocomplete="off" novalidate>
           <section id="settings-connections" role="tabpanel" aria-labelledby="settings-tab-connections">
@@ -392,6 +395,77 @@
             </fieldset>
             <div id="sv-settings-error" role="alert" class="notice" hidden></div>
           </form>
+        </section>
+        <section id="settings-automation" role="tabpanel" aria-labelledby="settings-tab-automation" hidden>
+          <form id="automation-form" autocomplete="off">
+            <fieldset id="automation-fields" class="settings-section" disabled>
+              <legend class="settings-sr">Automatische Scans</legend>
+              <div class="automation-intro">
+                <div>
+                  <h2>Automatische Scans</h2>
+                  <p class="small muted">SeedPatrol prüft die Quellen nacheinander, auch bei geschlossenem Browser. Die gewählten Aktionen laufen nur nach einem geplanten Scan der jeweiligen Instanz.</p>
+                </div>
+                <label>Zeitzone für alle Zeitpläne
+                  <input id="automation-timezone" list="automation-zones" required maxlength="100" placeholder="Europe/Berlin" spellcheck="false">
+                  <datalist id="automation-zones"></datalist>
+                </label>
+              </div>
+              <div id="automation-rows"></div>
+              <p class="automation-note small muted" id="automation-interval-note" hidden>Ein neues Intervall beginnt beim Speichern. Nach einer Pause holt SeedPatrol einen verpassten Scan einmal nach.</p>
+            </fieldset>
+            <div class="settings-actions">
+              <p id="automation-feedback" role="status" class="settings-feedback"></p>
+              <button type="button" id="automation-reload" class="button secondary">Neu laden</button>
+              <button type="submit" id="automation-save" class="button primary" disabled>Zeitpläne speichern</button>
+            </div>
+            <div id="automation-error" class="notice" role="alert" hidden></div>
+          </form>
+          <template id="automation-template">
+            <div class="automation-row" role="group">
+              <label class="settings-checkbox">
+                <input type="checkbox" role="switch" data-field="enabled">
+                <strong></strong>
+              </label>
+              <label>Prüfung
+                <select data-field="deep">
+                  <option value="false">Normaler Scan</option>
+                  <option value="true">SHA-Tiefenscan</option>
+                </select>
+              </label>
+              <label>Rhythmus
+                <select data-field="mode">
+                  <option value="daily">Täglich</option>
+                  <option value="interval">Intervall</option>
+                </select>
+              </label>
+              <label>Uhrzeit
+                <input type="time" data-field="time" required>
+              </label>
+              <label hidden>Stunden (1–168)
+                <input type="number" data-field="hours" min="1" max="168" step="1" required>
+              </label>
+              <div class="automation-status small muted">
+                <span class="automation-availability" hidden></span>
+                <span class="automation-next"></span>
+                <span class="automation-last"></span>
+                <p class="automation-report"></p>
+              </div>
+              <div class="automation-followups">
+                <label>
+                  <input type="checkbox" data-field="auto_search">
+                  <span>Cross-Seed-Suche</span>
+                  <span class="small muted">Qui sucht ohne automatischen Import. Treffer findest du in der History.</span>
+                  <span class="automation-hint small"></span>
+                </label>
+                <label>
+                  <input type="checkbox" data-field="auto_repair">
+                  <span>Hardlink-Reparatur</span>
+                  <span class="small muted">Ersetzt nur SHA-bestätigte Videokopien durch Hardlinks. NFOs und Untertitel bleiben unverändert. Schreibzugriff erforderlich.</span>
+                  <span class="automation-hint small"></span>
+                </label>
+              </div>
+            </div>
+          </template>
         </section>
       </section>
       <footer><span>SeedPatrol</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>

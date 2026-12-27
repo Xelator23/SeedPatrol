@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>seedpatrol</Name>
-  <Repository>seedpatrol:local</Repository>
-  <Registry />
+  <Repository>ghcr.io/xelator23/seedpatrol:latest</Repository>
+  <Registry>https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol</Registry>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
   <Support>https://github.com/Xelator23/SeedPatrol/issues</Support>
   <Project>https://github.com/Xelator23/SeedPatrol</Project>
-  <Overview>SeedPatrol prüft Hardlinks zwischen qBittorrent und einer oder mehreren Radarr- und Sonarr-Instanzen. Finde Cross-Seeds über Qui, vergleiche Releases in SeedVault und wähle für jede Übernahme die passende Bibliothek. Baue das Image seedpatrol:local vorab aus dem Quellcode. Richte Verbindungen und Ordner unter Settings ein. Der erste Scan benötigt nur Lesezugriff auf /data. Aktiviere für Reparaturen und Importe die Schreibfunktionen und binde /data schreibbar ein. /config muss für UID 99 und GID 100 beschreibbar sein. Verwende bei einem Update deinen bisherigen Appdata-Ordner.</Overview>
+  <Overview>SeedPatrol vergleicht Filme und Serien aus Radarr und Sonarr mit den Dateien in qBittorrent. Plane Scans je Bibliothek, prüfe Cross-Seeds über Qui und übernimm passende Releases über SeedVault. Die automatische Reparatur SHA-bestätigter Kopien ist optional. Richte Verbindungen und Zeitpläne unter Settings ein. Der erste Scan benötigt nur Lesezugriff auf /data. Für Reparaturen und Importe musst du die Schreibfunktionen aktivieren und /data schreibbar einbinden. /config muss für UID 99 und GID 100 beschreibbar sein. Behalte bei einem Update deinen bisherigen Appdata-Ordner bei.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8090]/</WebUI>
   <Icon>https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/docs/icon.png</Icon>

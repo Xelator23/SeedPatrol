@@ -1,10 +1,6 @@
 services:
   linkcheck:
-    image: seedpatrol:local
-    pull_policy: never
-    build:
-      context: .
-      target: runtime
+    image: ghcr.io/xelator23/seedpatrol:latest
     container_name: seedpatrol
     labels:
       net.unraid.docker.icon: "https://raw.githubusercontent.com/Xelator23/SeedPatrol/main/docs/icon.png"

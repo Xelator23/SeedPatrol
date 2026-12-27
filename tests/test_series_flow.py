@@ -109,15 +109,41 @@ class SeriesFlowTests(unittest.TestCase):
         state = self.client.get('/api/state?library=sonarr').json
         self.assertIsNone(state['snapshot'])
         self.assertEqual(state['sonarr_summary'], dict(series_count=1, episode_count=4, excluded_no_file=1))
+        self.assertEqual(state['sonarr_open_count'], 1)
         self.assertEqual(len(state['sonarr_snapshot']['movies']), 2)
         self.assertEqual(len(state['sonarr_snapshot']['movies'][1]['episodes']), 2)
-        self.assertIsNone(self.client.get('/api/state?library=radarr').json['sonarr_snapshot'])
+        radarr = self.client.get('/api/state?library=radarr').json
+        self.assertIsNone(radarr['sonarr_snapshot'])
+        self.assertEqual(radarr['sonarr_open_count'], 1)
         self.assertEqual(self.client.get('/api/sonarr/posters/88').data, b'example-image')
         self.assertEqual(self.client.get('/api/sonarr/posters/1').status_code, 404)
         self.assertEqual(self.client.get('/api/history?library=radarr').json['total'], 0)
         self.assertEqual(self.client.get('/api/history?library=sonarr&kind=sha').json['total'], 1)
         self.assertEqual(self.client.get('/api/history?library=unknown').status_code, 400)
         self.post('/api/scan', {'library': 'other'}, 400)
+
+    def test_sonarr_badge_follows_tracker_preferences_without_opening_series(self):
+        state_url = '/api/state?library=radarr'
+        self.assertIsNone(self.client.get(state_url).json['sonarr_open_count'])
+        first, second = 'tracker.example', 'second.example'
+        self.store.register_trackers([second])
+        files = [dict(file, statuses={first: dict(status='linked'), second: dict(status='unknown')})
+                 for file in self.files]
+        files.append(dict(id=3, series_id=99, season=1, episodes=[], statuses={}))
+        self.store.set_snapshot(dict(movies=files, no_file_episodes=[dict(series_id=100, season=1, number=1)]),
+                                'sonarr')
+        self.assertEqual(self.client.get(state_url).json['sonarr_open_count'], 0)
+        for selected, mode, expected in (([second], 'any', 1), ([first, second], 'any', 1),
+                                         ([first, second], 'all', 0), ([], 'any', None)):
+            with self.subTest(selected=selected, mode=mode):
+                result = self.client.put('/api/preferences', headers=self.headers,
+                                         json=dict(selected_trackers=selected, missing_mode=mode))
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json['sonarr_open_count'], expected)
+                state = self.client.get(state_url).json
+                self.assertIsNone(state['sonarr_snapshot'])
+                self.assertEqual(state['sonarr_open_count'], expected)
+        self.api.library.assert_not_called()
 
     def test_series_posters_are_scoped_and_invalidated(self):
         self.scan()

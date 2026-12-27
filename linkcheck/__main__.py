@@ -35,8 +35,14 @@ def main(argv=None):
         config = replace(config, port=args.port)
     if args.config_dir is not None:
         config = replace(config, config_dir=args.config_dir.expanduser().resolve())
-    serve(create_app(config), host=args.host, port=config.port, threads=6,
-          max_request_body_size=16 * 1024 * 1024 + 64 * 1024, clear_untrusted_proxy_headers=True)
+    app = create_app(config)
+    automation = app.extensions['linkcheck_automation']
+    automation.start()
+    try:
+        serve(app, host=args.host, port=config.port, threads=6,
+              max_request_body_size=16 * 1024 * 1024 + 64 * 1024, clear_untrusted_proxy_headers=True)
+    finally:
+        automation.stop()
 
 
 if __name__ == '__main__':

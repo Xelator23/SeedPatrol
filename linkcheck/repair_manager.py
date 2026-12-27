@@ -1,5 +1,6 @@
 """One reviewed repair plan at a time, sharing the scan worker's mutex."""
 
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 import hmac
@@ -12,7 +13,8 @@ from . import library_tags
 from .clients import ClientError
 from .history import record_history, worker_event
 from .repair_fs import execute_repair, recover_repairs
-from .repair_plan import prepare_repair, series_copies
+from .repair_plan import prepare_repair, prepare_scheduled_repair, series_copies
+from .scanner import _path_key
 from .series_scope import series_scope_title, validate_series_scope
 from .tracker_groups import project_snapshot
 
@@ -269,14 +271,17 @@ class RepairManager:
                                         already_linked_count=0, removed_count=0, verified=count == total)
                     self.scans.state.update(current=count, total=total)
 
-    def _update_movies(self, plans):
+    def _update_movies(self, plans, *, store=None, scanned_at=None):
         library = plans[0]['library']
-        with self.store.lock:
-            snapshot = self.store.snapshot(library)
+        store = self.store if store is None else store
+        with store.lock:
+            snapshot = store.snapshot(library)
+            if scanned_at is not None and snapshot.get('scanned_at') != scanned_at:
+                raise ClientError('Die Auswertung wurde inzwischen aktualisiert.')
             movies = {row['id']: row for row in snapshot['movies']}
             for plan in plans:
                 self._mark_linked(movies[plan['movie_id']], plan)
-            self.store.set_snapshot(snapshot, library)
+            store.set_snapshot(snapshot, library)
 
     @staticmethod
     def _mark_linked(movie, plan):
@@ -339,3 +344,112 @@ class RepairManager:
     def _cancelled(self):
         detail = self._result['message'] if self._result else 'Keine Reparatur übernommen.'
         self.scans.progress(dict(phase='cancelled', detail='Abgebrochen. ' + detail))
+
+
+class _AutomationStopped(ClientError):
+    pass
+
+
+def run_scheduled_repairs(repairs, config, store, library, candidates, enabled):
+    """Run on the reserved scan worker without using or replacing a manual plan."""
+    scans = repairs.scans
+    counts = dict(repaired=0, skipped=0, failed=0)
+    completed = []
+    total = len(candidates)
+    if not total:
+        return counts
+
+    def history(status, message, movie=None):
+        state = dict(library=library, movie_id=(movie or {}).get('id'), movie_title=(movie or {}).get('title'))
+        event = worker_event('repair', state, status, time.monotonic() - started,
+                             error=message if status == 'error' else None)
+        event.update(title='Automatik · Hardlink-Reparatur', summary=message)
+        event['details']['blocked'] = repairs._blocked
+        if status == 'success':
+            event['details'].update(linked_count=1, verified=True)
+        record_history(store, event, config)
+
+    def check_active():
+        if scans.cancel.is_set() or not enabled():
+            raise _AutomationStopped('Automatik deaktiviert oder abgebrochen.')
+        with scans.lock:
+            if repairs._blocked:
+                raise ClientError(repairs._error or 'Wiederherstellung erforderlich.')
+            if not (scans.state.get('running') and repairs.config.repair_enabled and config.repair_enabled):
+                raise ClientError('Keine Freigabe für die automatische Hardlink-Reparatur.')
+            if repairs._plan is not None and time.monotonic() < repairs._expires:
+                raise _AutomationStopped('Eine manuelle Reparatur ist noch zur Bestätigung offen.')
+
+    def progress(data):
+        # execute_repair rolls back staged links if permission was revoked during hashing.
+        if data.get('phase') == 'repair_commit':
+            check_active()
+        scans.progress(dict(data, phase='automation_repair', current=index, total=total,
+                            cancellable=data.get('cancellable', True)))
+
+    started = time.monotonic()
+    try:
+        check_active()
+        snapshot = store.snapshot(library) or {}
+        if (library not in ('radarr', 'sonarr') or snapshot.get('complete') is not True
+                or snapshot.get('cancelled') or snapshot.get('partial') or snapshot.get('requires_rescan')):
+            raise ClientError('Die automatische Reparatur benötigt einen vollständigen Scan.')
+        movies = {row['id']: row for row in snapshot['movies']}
+        paths = Counter(_path_key(row['path']) for row in snapshot['movies'] if row.get('path'))
+        if len(movies) != len(snapshot['movies']) or len({key for key, _ in candidates}) != total:
+            raise ClientError('Die Zuordnung der Videodateien ist nicht eindeutig.')
+        for index, (movie_id, tracker_id) in enumerate(candidates):
+            started = time.monotonic()
+            check_active()
+            movie = movies.get(movie_id)
+            progress(dict(detail='Automatik prüft die SHA-Kopie.', cancellable=True, bytes_done=0, bytes_total=0))
+            try:
+                if not movie or not movie.get('path') or paths[_path_key(movie['path'])] != 1:
+                    raise ClientError('Kein eindeutiger Dateipfad im aktuellen Scan.')
+                plan = prepare_scheduled_repair(config, store, movie, tracker_id, progress, scans.cancel, library)
+            except ClientError as error:
+                counts['skipped'] += 1
+                history('cancelled', f'Übersprungen. {error}', movie)
+                continue
+            check_active()
+            try:
+                result = execute_repair(config, plan, progress, scans.cancel)
+                if result.get('cancelled'):
+                    raise _AutomationStopped('Reparatur abgebrochen.')
+                if result.get('verified') is not True or result.get('linked_count') != 1:
+                    raise ClientError('Der Hardlink konnte nicht bestätigt werden.')
+            except _AutomationStopped:
+                raise
+            except ClientError as error:
+                if getattr(error, 'blocked', False):
+                    with scans.lock:
+                        repairs._blocked = True
+                        repairs._error = str(error)
+                        repairs._recovery_warnings = [repairs._error]
+                    raise
+                counts['failed'] += 1
+                history('error', str(error), movie)
+                continue
+            completed.append(plan)
+            counts['repaired'] += 1
+            history('success', 'Video als Hardlink verknüpft und geprüft.', movie)
+    except _AutomationStopped as error:
+        counts['skipped'] = total - counts['repaired'] - counts['failed']
+        history('cancelled', str(error))
+    except ClientError as error:
+        history('error', str(error))
+        raise
+    except Exception as error:
+        logger.error('Scheduled repair failed (%s)', type(error).__name__)
+        history('error', 'Automatische Reparatur fehlgeschlagen.')
+        raise ClientError('Automatische Reparatur fehlgeschlagen.') from None
+    finally:
+        if completed:
+            try:
+                repairs._update_movies(completed, store=store, scanned_at=snapshot.get('scanned_at'))
+            except Exception as error:
+                logger.error('Scheduled repair snapshot refresh failed (%s)', type(error).__name__)
+                history('error', 'Hardlinks erstellt. Für die Anzeige erneut scannen.')
+                if not repairs._blocked:
+                    raise ClientError('Hardlinks erstellt. Für die Anzeige erneut scannen.') from None
+    return counts

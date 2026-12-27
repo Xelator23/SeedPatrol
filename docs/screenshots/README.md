@@ -1,8 +1,8 @@
-# SeedPatrol 1.1.0 in Bildern
+# SeedPatrol in Bildern
 
-[Zur Projektübersicht](../../README.md) · [Bibliotheken](#bibliotheken) · [Instanzen](#instanzen) · [SeedVault](#seedvault) · [Reparaturen](#reparaturen) · [NFOs](#nfos) · [Cross-Seeding](#cross-seeding) · [Torrent-Import](#torrent-import) · [Tracker und Verlauf](#tracker-und-verlauf)
+[Zur Projektübersicht](../../README.md) · [Bibliotheken](#bibliotheken) · [Automatik](#automatik) · [Instanzen](#instanzen) · [SeedVault](#seedvault) · [Reparaturen](#reparaturen) · [NFOs](#nfos) · [Cross-Seeding](#cross-seeding) · [Torrent-Import](#torrent-import) · [Tracker und Verlauf](#tracker-und-verlauf)
 
-Alle 25 Aufnahmen zeigen SeedPatrol mit fiktiven Bibliotheken, Beispieladressen und eigens gestalteten Covern. Klicke auf eine Aufnahme, um sie in voller Größe zu öffnen.
+Die 27 Aufnahmen zeigen fiktive Bibliotheken, Beispieladressen und eigens gestaltete Cover. Die Übersichten, Einstellungen und der Verlauf zeigen Version 1.2.7. Einzelne Dialoge stammen aus Version 1.1.0. Klicke auf ein Bild, um es in voller Größe zu öffnen.
 
 ## Bibliotheken
 
@@ -12,11 +12,23 @@ Sechs offene Filme in der 1080p-Bibliothek. Auf jedem Cover siehst du den Status
 
 [![Radarr](dashboard.png)](dashboard.png)
 
+### Prüfdetails eines Films
+
+Bei „Echo im Eis“ ist die Verbindung mit Tracker 2 bestätigt. Für Tracker 1 stimmen bisher nur die Dateigrößen überein. Unter **Radarr-Datei** kannst du prüfen, welche Datei SeedPatrol für den Vergleich verwendet.
+
+[![Prüfdetails für Echo im Eis mit zwei Trackern und dem Dateipfad](movie-details.png)](movie-details.png)
+
 ### Sonarr
 
 Wähle die Serie und dann die Staffel. Bei „Nordlicht“ ist Staffel 2 geöffnet. Die Aktionszeilen trennen die ganze Serie, die Staffel und die einzelne Folge.
 
 [![Sonarr](sonarr.png)](sonarr.png)
+
+## Automatik
+
+In diesem Beispiel sucht Sonarr alle acht Stunden nach Cross-Seeds. In Radarr darf SeedPatrol nach dem nächtlichen SHA-Tiefenscan zusätzlich eindeutige Videokopien durch Hardlinks ersetzen. Beide Aktionen sind pro Instanz separat wählbar. Im [Handbuch](../handbuch.md#automatische-scans) findest du die Voraussetzungen und die einzelnen Schritte.
+
+[![Automatik mit täglicher Uhrzeit, Stundenintervall und letztem Ergebnis](automation.png)](automation.png)
 
 ## Instanzen
 
@@ -166,8 +178,8 @@ Prüfe die Zuordnung zwischen Trackern und Such-Indexern für die Cross-Seed-Suc
 
 ### Vorgänge nachvollziehen
 
-Öffne in der History einen Scan, eine Reparatur oder einen Import, um das Ergebnis zu prüfen.
+Öffne in der History einen Scan, eine Reparatur oder einen Import, um das Ergebnis zu prüfen. Am Zusatz **Automatik** erkennst du hier den geplanten Sonarr-Scan.
 
 [![Vorgänge nachvollziehen](history.png)](history.png)
 
-[Zurück zur Übersicht](#seedpatrol-110-in-bildern) · [Projekt öffnen](../../README.md)
+[Zurück zur Übersicht](#seedpatrol-in-bildern) · [Projekt öffnen](../../README.md)

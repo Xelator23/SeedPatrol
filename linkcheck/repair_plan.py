@@ -200,9 +200,16 @@ def _live_target(planner, old, rows, series):
     return movie, episode_claim, target
 
 
-def _sources(qbit, hosts, cancel, failures, names=None):
+def _sources(qbit, hosts, cancel, failures, names=None, *, only_hash=None):
     """Read each matching torrent once, even for an entire series."""
-    for torrent in sorted(qbit.torrents(), key=lambda item: (str(item.get('hash', '')), str(item.get('name', '')))):
+    if only_hash is None:
+        torrents = sorted(qbit.torrents(), key=lambda item: (str(item.get('hash', '')), str(item.get('name', ''))))
+    else:
+        torrent = qbit.torrent_by_hash(only_hash)
+        if not torrent or str(torrent.get('hash', '')).lower() != only_hash:
+            raise ClientError('Die Torrent-Zuordnung hat sich seit dem Scan geändert.')
+        torrents = [torrent]
+    for torrent in torrents:
         _check_cancel(cancel)
         torrent_hash = torrent.get('hash')
         if not torrent_hash:
@@ -229,6 +236,77 @@ def _sources(qbit, hosts, cancel, failures, names=None):
                     yield torrent, domains, named, videos, item, name
         except ClientError as error:
             failures.append(str(error))
+
+
+def prepare_scheduled_repair(config, store, old, tracker_id, progress, cancel, library):
+    """Revalidate the exact SHA pair captured during this scan. Never plan sidecars."""
+    movie_id = old['id']
+    if type(movie_id) is not int or movie_id <= 0 or Path(old['path']).suffix.casefold() not in _VIDEO:
+        raise ClientError('Keine eindeutige Videodatei.')
+    groups = [g for g in store.list_trackers() if g['id'] == tracker_id and not g.get('ignored')]
+    if len(groups) != 1:
+        raise ClientError('Tracker nicht mehr verfügbar.')
+    hosts = set(groups[0].get('hosts', [tracker_id]))
+    statuses = old.get('statuses') or {}
+    copies = {host for host, row in statuses.items() if row.get('status') == 'copy'}
+    evidence = getattr(store, 'repair_evidence', None) or {}
+    claims = {evidence.get((movie_id, host)) for host in copies}
+    names = {name for host in copies for name in statuses[host].get('torrent_names', [])}
+    if (not copies.intersection(hosts) or len(claims) != 1 or None in claims or len(names) != 1
+            or any(row.get('status') not in ('copy', 'missing') for row in statuses.values())):
+        raise ClientError('Keine eindeutige, SHA-bestätigte Kopie aus dem aktuellen Scan.')
+    target_sig, source_path, source_sig, torrent_hash, digest = claims.pop()
+    if not torrent_hash or not digest:
+        raise ClientError('Der Nachweis aus dem aktuellen Scan ist unvollständig.')
+
+    planner = _Planner(config, store, progress, cancel, library)
+    series = library == 'sonarr'
+    arr = qbit = None
+    try:
+        _check_cancel(cancel)
+        arr = SonarrClient(config) if series else RadarrClient(config)
+        if series:
+            rows = arr.series_files(old['series_id'])
+        else:
+            # Fetch just the affected movie, even for a large automatic batch.
+            try:
+                row = arr._request('GET', f'api/v3/movie/{movie_id}').json()
+            except ValueError:
+                raise ClientError('Ungültige Filmantwort von Radarr.') from None
+            rows = [row] if isinstance(row, dict) else []
+        _, episode_claim, target = _live_target(planner, old, rows, series)
+        if target.signature != target_sig or str(target.path) != old['path']:
+            raise ClientError('Die Bibliotheksdatei hat sich seit dem Scan geändert.')
+        _check_cancel(cancel)
+        qbit = QbitClient(config)
+        qbit.login()
+        failures = []
+        sources = [entry for entry in _sources(qbit, hosts, cancel, failures, names, only_hash=torrent_hash)
+                   if _number(entry[-2].get('size'), -1) == target.st.st_size]
+        if failures or len(sources) != 1:
+            raise ClientError(failures[0] if failures else 'Die Torrent-Datei ist nicht mehr eindeutig.')
+        torrent, domains, _, _, item, _ = sources[0]
+        if (torrent.get('name') not in names or set(domains).intersection(statuses) != copies
+                or not _complete(torrent, item)):
+            raise ClientError('Tracker-Zuordnung oder Downloadstatus hat sich geändert.')
+        source = planner.inspect(_torrent_path(torrent.get('save_path', ''), item.get('name', '')), True)
+        if str(source.path) != source_path or source.signature != source_sig or source.identity == target.identity:
+            raise ClientError('Die Torrent-Datei hat sich seit dem Scan geändert.')
+        video = planner.pair(source, target.path, 'video', digest)
+        if video['target_signature'] != target_sig or video['already_linked']:
+            raise ClientError('Die Bibliotheksdatei wurde während der Prüfung verändert.')
+        planner.validate([video])
+        return dict(movie_id=movie_id, tracker_id=tracker_id, library=library, episode_claim=episode_claim,
+                    torrent_hash=torrent_hash, torrent_name=torrent['name'], source_domains=domains,
+                    files=[video], remove_files=[])
+    except _Cancelled:
+        raise ClientError('Vorbereitung abgebrochen.') from None
+    except (_FileError, OSError):
+        raise ClientError('Videodateien nicht sicher erreichbar.') from None
+    finally:
+        for client in (arr, qbit):
+            if client is not None:
+                client.close()
 
 
 def _plan_video(planner, old, rows, tracker_id, library, sources, failures):

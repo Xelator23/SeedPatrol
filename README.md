@@ -4,34 +4,31 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**Neu in 1.2.6** · In Radarr, Sonarr und SeedVault zeigt der [Filter für Release-Gruppen](docs/handbuch.md#nach-release-gruppe-filtern) die Trefferzahl hinter jeder Gruppe. Die Zahlen passen sich deiner Suche und den übrigen Filtern an. Gruppen ohne Treffer werden ausgeblendet.
+**Neu in 1.2.7** · Plane [automatische Scans](#automatik) für einzelne Bibliotheken und den SeedVault-Abgleich. Pro Radarr- und Sonarr-Instanz kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche einschalten. Alle Zeitpläne und Aktionen sind anfangs aus.
 
 Mit [qBittorrent-Tags pro Instanz](docs/handbuch.md#qbittorrent-tags-pro-instanz) kannst du bestehende Hardlinks per Vorschau abgleichen und Regeln für neue Importe festlegen. SeedVault unterstützt Kategorien und Tags als Quellen sowie optionale Tag-Änderungen nach der Übernahme.
 
 Du kannst mehrere Radarr- und Sonarr-Instanzen verbinden und bei jeder SeedVault-Übernahme die Zielbibliothek auswählen. Wenn du mit je einer Instanz arbeitest, bleibt die Navigation wie bisher.
 
-[Installation](#installation) · [Erster Scan](#erster-scan) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [25 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
+[Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
 ## Installation
 
-Der Checker braucht Zugriff auf dieselben Dateien unter denselben Pfaden wie deine Mediendienste. Wenn Radarr einen Film unter `/data/media/movies` meldet, muss der Checker ihn dort ebenfalls finden. Für Hardlinks müssen Quelle und Ziel auf demselben Dateisystem liegen.
+Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol) kannst du direkt über die GitHub Container Registry laden. Für Unraid und Docker Compose gilt dieselbe Adresse.
+
+```bash
+docker pull ghcr.io/xelator23/seedpatrol:latest
+```
+
+SeedPatrol braucht Zugriff auf dieselben Dateien unter denselben Pfaden wie deine Mediendienste. Wenn Radarr einen Film unter `/data/media/movies` meldet, muss SeedPatrol ihn dort ebenfalls finden. Für Hardlinks müssen Quelle und Ziel auf demselben Dateisystem liegen.
 
 | Umgebung | So startest du |
 | --- | --- |
-| [Docker Compose](docs/handbuch.md#auf-unraid-starten) | Konfiguriere die gemeinsamen Ordner und baue das Image `seedpatrol:local` aus diesem Repository. |
-| [Unraid Template](docs/handbuch.md#unraid-docker-template) | Baue das lokale Image und füge den Container mit der [XML-Vorlage](docs/unraid.xml) hinzu. |
+| [Docker Compose](docs/handbuch.md#docker-compose) | Lade [compose.yaml](compose.yaml) und [.env.example](.env.example), richte die Ordner ein und starte mit `docker compose up -d`. |
+| [Unraid Template](docs/handbuch.md#unraid-docker-template) | Füge den Container mit der [XML-Vorlage](docs/unraid.xml) hinzu. Das Feld **Repository** enthält bereits `ghcr.io/xelator23/seedpatrol:latest`. |
 | [Python und uv](docs/handbuch.md#ohne-docker-mit-pythonuv-starten) | Starte den Checker direkt auf dem Rechner, der auf die Medien zugreifen kann. |
 
-Für einen lokalen Test mit [uv](https://docs.astral.sh/uv/getting-started/installation/) genügen diese Befehle.
-
-```bash
-git clone https://github.com/Xelator23/SeedPatrol.git
-cd SeedPatrol
-uv sync --locked
-uv run --locked seedpatrol --host localhost --port 8090
-```
-
-Öffne anschließend [localhost:8090](http://localhost:8090). Unter Unraid verwendest du die Adresse deines Servers.
+**Update** · Behalte die Pfade für `/config` und `/data` bei. In Unraid aktualisierst du den Container über den Docker-Tab. Bei [Docker Compose](docs/handbuch.md#docker-compose-aktualisieren) verwendest du `docker compose pull && docker compose up -d`. Öffne anschließend die Adresse deines Servers auf Port `8090`.
 
 ## Erster Scan
 
@@ -48,7 +45,21 @@ Der erste Scan lässt deine Medien unverändert. Auch bei unterschiedlichen Date
 | **SHA-Kopie** | Zwei getrennte Dateien haben denselben Inhalt. Prüfe in der [Reparaturvorschau](docs/screenshots/hardlink-repair.png), welche Kopie ein Hardlink ersetzen würde. |
 | **Unklar** | Öffne die Prüfdetails. Dort siehst du zum Beispiel, ob ein Pfad für den Checker unerreichbar ist. |
 
-**Schreibzugriff ist standardmäßig deaktiviert.** [Reparaturen und Importe](docs/handbuch.md#hardlink-reparatur-und-torrent-import-aktivieren) erfordern zusätzlich Schreibrechte im Dateisystem. Prüfe bei manuellen Vorgängen die Vorschau. Die automatische Übernahme bestätigter Treffer aktivierst du für die jeweilige Suche.
+**Schreibzugriff ist standardmäßig deaktiviert.** [Reparaturen und Importe](docs/handbuch.md#hardlink-reparatur-und-torrent-import-aktivieren) erfordern zusätzlich Schreibrechte im Dateisystem. Prüfe bei manuellen Vorgängen die Vorschau.
+
+## Automatik
+
+Unter **Settings → Automatik** wählst du pro Instanz eine feste Uhrzeit oder ein Intervall von 1 bis 168 Stunden. Die Zeitpläne laufen auch bei geschlossenem Browser. Ein Beispiel für getrennte Bibliotheken siehst du hier.
+
+[![Zeitpläne für Radarr, Sonarr und SeedVault mit den Ergebnissen des letzten Laufs](docs/screenshots/automation.png)](docs/screenshots/automation.png)
+
+- **Radarr · 1080p** prüft täglich um 03:30 Uhr gleich große Dateien per SHA-256. Die freigegebene Reparatur ersetzt eindeutige Videokopien durch Hardlinks. Danach sucht Qui für die noch offenen Dateien nach Cross-Seeds. Die 4K-Bibliothek bleibt auf manuellen Betrieb eingestellt.
+- **Sonarr · Serien** prüft alle acht Stunden die Verknüpfungen und sucht nach Cross-Seeds. Die Reparatur ist für diese Instanz aus.
+- **SeedVault** gleicht um 06:00 Uhr die gewählten Quellen ab. Du entscheidest weiterhin selbst, welche Titel du übernimmst.
+
+Die **automatische Hardlink-Reparatur** arbeitet nach deiner Freigabe ohne weitere Einzelbestätigung. Sie lässt NFOs und Untertitel unverändert. Die **geplante Cross-Seed-Suche** zeigt die geprüften Treffer in der [History](docs/screenshots/history.png) und importiert keine Torrents.
+
+[Zeitpläne einrichten](docs/handbuch.md#automatische-scans) · [Voraussetzungen und Sicherheitsprüfungen](docs/handbuch.md#optionale-aktionen-nach-dem-scan)
 
 ## Instanzen
 
@@ -68,7 +79,7 @@ Unter **Offene Filme** siehst du auf jedem Cover, für welchen Tracker ein Hardl
 
 Im Beispiel hat Radarr neun Filme gelistet. Zwei haben noch keine Filmdatei. Von den sieben geprüften Filmen ist einer bereits verlinkt. Die übrigen sechs erscheinen unter **Offene Filme**.
 
-- Bei **„Echo im Eis“** ist eine Torrent-Datei gleich groß. Mit **SHA-Scan starten** prüfst du nur diesen Film auf identischen Inhalt.
+- Bei **„Echo im Eis“** ist eine Torrent-Datei gleich groß. Die [Prüfdetails](docs/screenshots/movie-details.png) zeigen, dass der Hardlink bei Tracker 2 schon besteht. Für Tracker 1 kannst du mit **SHA-Scan starten** gezielt den Inhalt prüfen.
 - Bei **„Der letzte Hafen“** hat der Scan eine identische Kopie bestätigt. Über **Hardlink herstellen** prüfst du die [Vorschau für Film, NFO und Untertitel](docs/screenshots/hardlink-repair.png). Nach deiner Bestätigung ersetzt der Checker die Filmkopie durch einen Hardlink. Pfad und Dateiname in Radarr bleiben erhalten.
 - Bei **„Fernlicht“** fehlt der Link. Du kannst über Qui gezielt nach einem passenden Release suchen oder eine vorhandene `.torrent` importieren. Für mehrere Filme grenzt du die Auswahl über Status und Titelsuche ein und startest die Cross-Seed-Suche oben rechts.
 
@@ -76,7 +87,7 @@ Im Beispiel hat Radarr neun Filme gelistet. Zwei haben noch keine Filmdatei. Von
 
 ## Sonarr
 
-In der Serienübersicht siehst du, welche Folgen noch offen sind. Bei „Nordlicht“ ist Staffel 2 ausgewählt. Starte die SHA-Prüfung für die Serie oder nur für diese Staffel. Bestätigte Kopien kannst du anschließend [gemeinsam verlinken](docs/screenshots/sonarr-repair.png).
+Die Seitenleiste zeigt schon beim Laden die Zahl der Serien mit offenen Folgen aus dem letzten Scan. Im Beispiel verteilen sich fünf offene Folgen auf vier Serien. Bei „Nordlicht“ sind zwei Folgen der zweiten Staffel offen. Du kannst diese Staffel oder die ganze Serie per SHA prüfen und bestätigte Kopien anschließend [gemeinsam verlinken](docs/screenshots/sonarr-repair.png).
 
 [![Sonarr mit vier Serien und geöffneter zweiter Staffel von Nordlicht](docs/screenshots/sonarr.png)](docs/screenshots/sonarr.png)
 
@@ -89,6 +100,8 @@ Bei einer Cross-Seed-Suche für eine Serie oder Staffel prüft der Checker pro T
 Welche Torrents fehlen noch in Radarr oder Sonarr? Aktiviere **SeedVault** in den Settings, wähle [Kategorien oder Tags](docs/handbuch.md#kategorien-und-tags) aus und klicke auf **Abgleichen**. Über die Zahlen am oberen Rand wechselst du zwischen Torrents, Filmen, Serien, Staffeln, Episoden und Discs.
 
 [![SeedVault mit zwei Kategorien, 14 Torrents und zwei Fassungen von Dämmerung](docs/screenshots/seedvault.png)](docs/screenshots/seedvault.png)
+
+**Warum stehen links 7 und oben 14?** Die Seitenleiste zählt fünf offene Filme und zwei Serien. Der Bestand zählt alle 14 Torrents. Dazu gehören die zweite Fassung von „Dämmerung“ und sechs Discs, die du separat über **Disc-Bestand** erreichst.
 
 ### Fassungen vergleichen
 
@@ -112,6 +125,7 @@ Pro Vorgang wählst du je eine Zielinstanz für Filme und Serien. Übernimm 1080
 
 | Ich möchte … | Anleitung |
 | --- | --- |
+| nur Releases einer bestimmten Gruppe anzeigen | [Release-Gruppen und Trefferzahlen](docs/handbuch.md#nach-release-gruppe-filtern) |
 | eine vorhandene Datei mit einer `.torrent` verknüpfen | [Torrent importieren](docs/handbuch.md#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen) |
 | einen Treffer anhand der Torrent-Prüfsummen bestätigen | [Cross-Seeding mit Qui](docs/handbuch.md#cross-seeding-mit-qui) |
 | eine andere Fassung in die Bibliothek übernehmen | [Release ersetzen und Nachscan prüfen](docs/handbuch.md#release-in-sonarr-oder-radarr-ersetzen) |
@@ -119,4 +133,4 @@ Pro Vorgang wählst du je eine Zielinstanz für Filme und Serien. Übernimm 1080
 | die Oberfläche anpassen | [Orbit und Covergröße](docs/screenshots/README.md#bibliotheken) |
 | den Code testen | [Lokale Tests und Paketbau](docs/handbuch.md#entwicklung-und-tests) |
 
-Alle Aufnahmen zeigen die Oberfläche von Version 1.1.0 mit fiktiven Beispieldaten und eigens gestalteten Covern. [Zur vollständigen Galerie](docs/screenshots/README.md).
+Die [Galerie](docs/screenshots/README.md) zeigt fiktive Bibliotheken und eigens gestaltete Cover.

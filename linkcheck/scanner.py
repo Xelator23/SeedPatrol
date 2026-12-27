@@ -418,7 +418,7 @@ def _series_selection(known, live, scope):
 
 
 def scan(config, store, progress, cancel, deep=False, movie_id=None, library='radarr', series_scope=None,
-         *, release=None):
+         *, release=None, repair_evidence=None):
     """Return a snapshot; never replace the caller's prior result on global failure.
 
     Missing means no corresponding file was found in the checked local torrents.
@@ -662,7 +662,7 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     warn("Mindestens eine Torrent-Datei ist nicht sicher prüfbar; passende Filmgrößen bleiben unklar.")
                     continue
                 entry = {"file": file, "domains": domains, "name": str(torrent.get("name") or "Torrent")}
-                if release is not None:
+                if release is not None or repair_evidence is not None:
                     entry["hash"] = torrent_hash
                 by_identity[file.identity].append(entry)
                 by_size[file.st.st_size].append(entry)
@@ -815,6 +815,13 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     result["complete"] = False
                 elif matched:
                     movie["statuses"][domain] = _status("copy", "Identischer Dateiinhalt durch SHA-256 bestätigt; separate Datei, kein Hardlink.", matched)
+                    # The scan stops at the first matching digest. Only one candidate
+                    # can prove an unambiguous source. Keep this proof in memory only.
+                    if repair_evidence is not None and len(candidates) == 1:
+                        source = matched[0]["file"]
+                        repair_evidence[(movie["id"], domain)] = (
+                            file.signature, str(source.path), source.signature, matched[0]["hash"],
+                            movie_digest if deep else cached_movie)
                 elif pending:
                     movie["statuses"][domain] = _status("candidate", "Gleiche Dateigröße; Dateiinhalt noch nicht mit SHA-256 geprüft.", candidates)
                 else:

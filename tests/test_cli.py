@@ -12,6 +12,9 @@ class CommandLineTests(unittest.TestCase):
                 patch('linkcheck.__main__.create_app') as create, \
                 patch('linkcheck.__main__.serve') as serve:
             main(['--host', 'localhost', '--port', '8097', '--config-dir', folder])
+            scheduler = create.return_value.extensions['linkcheck_automation']
+            scheduler.start.assert_called_once_with()
+            scheduler.stop.assert_called_once_with()
             config = create.call_args.args[0]
             self.assertEqual(config.config_dir, Path(folder).resolve())
             self.assertEqual(config.port, 8097)

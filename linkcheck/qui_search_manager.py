@@ -43,6 +43,8 @@ def _digest(value):
 class QuiSearchManager:
     PREVIEW_SECONDS = 300
     DOWNLOAD_SECONDS = 24 * 60 * 60
+    _history_title = 'Cross-Seed-Suche'
+    _history_failure = 'Das Suchergebnis bleibt gespeichert. Die History konnte nicht geschrieben werden. Die Suche wurde angehalten.'
 
     def __init__(self, config, store, worker, imports=None):
         self.config, self.store, self.worker = config, store, worker
@@ -272,8 +274,10 @@ class QuiSearchManager:
         return dict(raw=deepcopy(raw), saved=deepcopy(saved), evidence=evidence,
                     title=self._safe(raw.get('title') or saved.get('title') or f"Film {raw['id']}"))
 
-    def _proof(self, selection, client):
+    def _proof(self, selection, client, *, cancel=None):
         catalog = self._catalog(client)
+        if cancel is not None:
+            _check_cancel(cancel)
         ids = list(dict.fromkeys(identity for group in selection['tracker_ids'] for identity in selection['mappings'][group]))
         if any(identity not in catalog or not catalog[identity]['enabled'] for identity in ids):
             raise ClientError('Ein zugeordneter Qui-Indexer fehlt oder wurde deaktiviert.')
@@ -284,7 +288,11 @@ class QuiSearchManager:
             if series:
                 # Fetch each selected series once. No unrelated Sonarr directories are searched.
                 shows = dict.fromkeys(row['series_id'] for row in selection['saved'].values())
-                library = [row for show in shows for row in source.series_files(show)]
+                library = []
+                for show in shows:
+                    if cancel is not None:
+                        _check_cancel(cancel)
+                    library.extend(source.series_files(show))
             else:
                 library = source.movies()
         finally:
@@ -295,6 +303,8 @@ class QuiSearchManager:
                 live[row['id']].append(row)
         movies = []
         for identity in selection['movie_ids']:
+            if cancel is not None:
+                _check_cancel(cancel)
             if len(live[identity]) != 1:
                 raise ClientError('Eine ausgewählte Datei ist nicht mehr eindeutig in der Bibliothek vorhanden.')
             movies.append(self._movie(live[identity][0], selection['saved'][identity]))
@@ -371,6 +381,17 @@ class QuiSearchManager:
             movie_id=current['movie_id'] if current else None, movie_title=current['title'] if current else None,
             bytes_done=progress.get('bytes_done', 0), bytes_total=progress.get('bytes_total', 0))
 
+    def _new_job(self, proof):
+        selection = proof['selection']
+        job = dict(job_id=secrets.token_urlsafe(24), mode='search', running=True, status='running',
+            library=selection['library'], current=0, total=len(proof['movies']), error=None,
+            verification_progress=None, created_at=_now(), updated_at=_now(), _binding=self._binding(),
+            movies=[dict(movie_id=row['raw']['id'], title=row['title'], status='pending', complete=False,
+                         message='Noch nicht durchsucht.', candidates=[]) for row in proof['movies']])
+        if selection['library'] == 'sonarr':
+            job.update(episode_only=selection['episode_only'], series_scope=selection['series_scope'])
+        return job
+
     def start(self, preview_id):
         with self.worker.lock:
             if self._job and self._job.get('_preview_id') == preview_id:
@@ -392,15 +413,8 @@ class QuiSearchManager:
                 raise ClientError('Dateien, Zuordnungen oder Qui-Indexer wurden geändert. Eine neue Vorschau bestätigen.')
             with self.worker.lock:
                 previous = self._job
-                self._job = dict(job_id=secrets.token_urlsafe(24), mode='search', running=True, status='running',
-                    library=public['library'],
-                    current=0, total=public['total'], trackers=public['trackers'], indexers=public['indexers'], error=None,
-                    verification_progress=None,
-                    created_at=_now(), updated_at=_now(), _preview_id=preview_id, _binding=self._binding(),
-                    movies=[dict(movie_id=row['id'], title=row['title'], status='pending', complete=False,
-                                 message='Noch nicht durchsucht.', candidates=[]) for row in public['movies']])
-                if public['library'] == 'sonarr':
-                    self._job.update(episode_only=selection['episode_only'], series_scope=selection['series_scope'])
+                self._job = self._new_job(proof)
+                self._job.update(_preview_id=preview_id, trackers=public['trackers'], indexers=public['indexers'])
                 try:
                     self._save()  # A durable receipt always precedes the first search.
                 except Exception:
@@ -1023,7 +1037,7 @@ class QuiSearchManager:
         if movie.get('pack_title'):
             report['pack_title'] = movie['pack_title']
         return record_history(self.store, dict(kind='qui', status='cancelled' if cancelled else 'success' if movie['complete'] else 'error',
-            library=self._job.get('library'), title='Cross-Seed-Suche',
+            library=self._job.get('library'), title=self._history_title,
             movie_id=movie['movie_id'], movie_title=movie.get('pack_title') or movie['title'], summary=movie['message'],
             details=dict(stage='scan', scope='movie', matches_found=len(movie['candidates']), qui_search_result=report)), self.config)
 
@@ -1137,7 +1151,7 @@ class QuiSearchManager:
                     self._save()
                     history_id = self._history(movie)
                     if type(history_id) is not int or history_id <= 0:
-                        raise ClientError('Das Suchergebnis bleibt gespeichert. Die History konnte nicht geschrieben werden. Die Suche wurde angehalten.')
+                        raise ClientError(self._history_failure)
                     movie['history_id'] = history_id
                     self._save()
                     self._worker_state()
@@ -1243,3 +1257,89 @@ class QuiSearchManager:
         yield groups
         with self.worker.lock:
             validate()
+
+
+class _ScheduledSearch(QuiSearchManager):
+    """Run on the scan worker. Only History survives, never a resumable import."""
+
+    _history_title = 'Automatik · Cross-Seed-Suche'
+    _history_failure = 'Die automatische Cross-Seed-Suche wurde angehalten. Die History konnte nicht gespeichert werden.'
+
+    def _load(self):
+        # A manual receipt may still have valid download permissions.
+        self._job = None
+        self._stop = self.worker.cancel
+
+    def _save(self):
+        # _run writes each final result through _history, including partial ones.
+        pass
+
+    def _worker_state(self):
+        job = self._job or {}
+        progress = job.get('verification_progress') or {}
+        detail = job.get('series_phase') or 'Automatische Cross-Seed-Suche'
+        if progress:
+            detail += f" · Kandidat {progress['current']} von {progress['total']}"
+        self.worker.progress(dict(phase='automation_search', detail=detail, cancellable=True,
+            current=self.offset + job.get('current', 0), total=self.total,
+            bytes_done=progress.get('bytes_done', 0), bytes_total=progress.get('bytes_total', 0)))
+
+    def _history(self, movie):
+        if movie['complete'] and any(c['verification']['status'] == 'unverifiable' for c in movie['candidates']):
+            movie.update(complete=False, status='partial')
+        return super()._history(movie)
+
+    @staticmethod
+    def _batches(proof):
+        # Bound retained candidates and private URLs. Keep a series together so
+        # a verified multi-season pack can suppress redundant episode requests.
+        movies = proof['movies']
+        if proof['selection']['library'] == 'sonarr':
+            shows = defaultdict(list)
+            for row in movies:
+                shows[row['raw']['series_id']].append(row)
+            yield from shows.values()
+        else:
+            size = max(1, MAX_JOB_CANDIDATES // MAX_CANDIDATES)
+            for start in range(0, len(movies), size):
+                yield movies[start:start + size]
+
+    def execute(self, library, movie_ids, tracker_ids, offset, total):
+        _check_cancel(self._stop)
+        self._configured()
+        if library not in ('radarr', 'sonarr'):
+            raise ClientError('Die automatische Cross-Seed-Suche benötigt Radarr oder Sonarr.')
+        if library == 'radarr' and not (self.config.radarr_url and self.config.radarr_api_key):
+            raise ClientError('Zuerst Radarr-Adresse und API-Schlüssel konfigurieren.')
+        selection = self._selection(movie_ids, tracker_ids, library, episode_only=False)
+        self.offset, self.total = offset, total
+        self._worker_state()
+        _check_cancel(self._stop)
+        client = QuiSearchClient(self.config)
+        try:
+            proof = self._proof(selection, client, cancel=self._stop)
+        finally:
+            client.close()
+        matches = failed = 0
+        for rows in self._batches(proof):
+            _check_cancel(self._stop)
+            batch = dict(proof, movies=rows)
+            self._job = self._new_job(batch)
+            self._run(batch)
+            self._refs.clear()
+            _check_cancel(self._stop)
+            if self._job['status'] == 'failed':
+                raise ClientError(self._job['error'] or 'Automatische Cross-Seed-Suche fehlgeschlagen.')
+            for movie in self._job['movies']:
+                if not movie['complete']:
+                    failed += 1
+                matches += sum(c['verification']['status'] == 'matched' and c['verification']['film_complete']
+                               for c in movie['candidates'])
+            self.offset += self._job['current']
+        return dict(searched=self.offset - offset, matches=matches, failed=failed)
+
+
+def run_scheduled_search(config, store, scans, library, movie_ids, tracker_ids, *, offset=0, total=None):
+    """The caller owns the worker reservation, cancellation and scoped store."""
+    return _ScheduledSearch(config, store, scans).execute(library, movie_ids, tracker_ids,
+                                                         offset, total or len(movie_ids))

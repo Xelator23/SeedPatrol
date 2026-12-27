@@ -1,0 +1,84 @@
+name: Test and publish SeedPatrol
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seedpatrol-public-docker
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/xelator23/seedpatrol
+
+jobs:
+  publish:
+    if: github.repository == 'Xelator23/SeedPatrol' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check JavaScript and deployment files
+        run: |
+          set -euo pipefail
+          for file in linkcheck/static/*.js; do node --check "$file"; done
+          node --test tests/*.test.cjs
+          cp .env.example .env
+          test "$(docker compose config --images)" = "$IMAGE:latest"
+          python3 - <<'PY'
+          import os
+          from xml.etree import ElementTree
+          assert ElementTree.parse("docs/unraid.xml").findtext("Repository") == os.environ["IMAGE"] + ":latest"
+          PY
+      - name: Run Python tests inside the Linux image
+        run: docker build --target test --progress plain --tag seedpatrol:test .
+      - name: Build and verify the runtime image
+        run: |
+          set -euo pipefail
+          tag="$IMAGE:sha-$GITHUB_SHA"
+          docker build --target runtime --build-arg VCS_REF="$GITHUB_SHA" --tag "$tag" .
+          test "$(docker image inspect --format '{{.Config.User}}' "$tag")" = '99:100'
+          docker run -d --name seedpatrol-check --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m --tmpfs /config:rw,nosuid,uid=99,gid=100,mode=0770 \
+            -p 127.0.0.1::8090 "$tag"
+          trap 'docker logs seedpatrol-check; docker rm -f seedpatrol-check >/dev/null' EXIT
+          base="http://$(docker port seedpatrol-check 8090/tcp)"
+          version=$(python3 -c 'from linkcheck import __version__; print(__version__)')
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 --max-time 10 "$base/healthz" \
+            | jq -e --arg v "$version" '.status == "ok" and .version == $v'
+          curl -fsS "$base/api/automation" | jq -e '.schedules | length > 0 and all(.enabled == false and .auto_search == false and .auto_repair == false)'
+          for asset in automation.js automation.css icon.png; do
+            curl -fsS "$base/static/$asset" | cmp - "linkcheck/static/$asset"
+          done
+      - name: Publish the tested image and verify both tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # A rerun of an older commit must not replace the current release.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          tag="$IMAGE:sha-$GITHUB_SHA"
+          docker push "$tag"
+          docker tag "$tag" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          digest() { docker buildx imagetools inspect "$1" | awk '/^Digest:/ { print $2 }'; }
+          sha=$(digest "$tag")
+          [[ "$sha" =~ ^sha256:[a-f0-9]{64}$ ]]
+          test "$(digest "$IMAGE:latest")" = "$sha"
+          echo "Verified $IMAGE:latest and sha-$GITHUB_SHA at $sha"
+          printf 'Verified `%s:latest` and `sha-%s` at `%s`\n' "$IMAGE" "$GITHUB_SHA" "$sha" >> "$GITHUB_STEP_SUMMARY"

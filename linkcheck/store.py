@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .history import sanitize_event
+from .tracker_groups import count_open_series, selected_host_groups, sonarr_link_patterns
 from .tracker_sources import QuiTrackerStore
 
 
@@ -18,6 +19,7 @@ class Store(QuiTrackerStore):
         self.path = None if str(path) == ':memory:' else Path(path)
         self.lock = threading.RLock()
         self._poster_ids = {}
+        self._sonarr_count = None
         self._secure_database_files(create=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -250,19 +252,32 @@ class Store(QuiTrackerStore):
         key = 'sonarr_snapshot' if library == 'sonarr' else 'snapshot'
         return self._instance_key(key, self.active_instance(library) if instance is None else instance)
 
-    def snapshot(self, library='radarr'):
+    def snapshot(self, library='radarr', *, instance_id=None):
         with self.lock:
-            return self._get(self._snapshot_key(library))
+            return self._get(self._snapshot_key(library, instance_id))
 
-    def set_snapshot(self, snapshot, library='radarr'):
+    def _write_instance(self, library, instance_id, *, allow_inactive=True):
+        active = self.active_instance(library)
+        if instance_id is None or instance_id == active:
+            return active
+        registry = self.instance_registry() or {}
+        rows = registry.get('instances', {}).get(library, [])
+        if not allow_inactive or not any(row['id'] == instance_id for row in rows):
+            raise ValueError('Invalid target instance')
+        return instance_id
+
+    def set_snapshot(self, snapshot, library='radarr', *, instance_id=None):
         with self.lock, self.db:
-            instance = self.active_instance(library)
+            instance = self._write_instance(library, instance_id)
             self._poster_ids.pop(library, None)
             self._put(self._snapshot_key(library, instance), snapshot)
             if library == 'sonarr':
                 counts = ('series_count', 'episode_count', 'excluded_no_file')
                 self._put(self._instance_key('sonarr_summary', instance),
                           {k: snapshot.get(k, 0) for k in counts} if snapshot else None)
+                self._put(self._instance_key('sonarr_links', instance),
+                          sonarr_link_patterns(snapshot) if snapshot else None)
+                self._sonarr_count = None
 
     def has_poster(self, library, identity):
         # A series library can have tens of thousands of episodes. Decode its
@@ -277,6 +292,29 @@ class Store(QuiTrackerStore):
     def sonarr_summary(self):
         with self.lock:
             return self._get(self._instance_key('sonarr_summary', self.active_instance('sonarr')))
+
+    def sonarr_open_count(self, trackers, preferences):
+        with self.lock:
+            groups = selected_host_groups(trackers, preferences)
+            if not groups:
+                return None
+            instance = self.active_instance('sonarr')
+            mode = preferences.get('missing_mode', 'any')
+            signature = (instance, groups, mode)
+            if self._sonarr_count and self._sonarr_count[0] == signature:
+                return self._sonarr_count[1]
+            key = self._instance_key('sonarr_links', instance)
+            patterns = self._get(key)
+            if patterns is None and self.sonarr_summary() is not None:
+                # Upgrade an existing scan once, without contacting Sonarr.
+                snapshot = self.snapshot('sonarr')
+                if snapshot:
+                    patterns = sonarr_link_patterns(snapshot)
+                    with self.db:
+                        self._put(key, patterns)
+            count = count_open_series(patterns, groups, mode) if patterns is not None else None
+            self._sonarr_count = (signature, count)
+            return count
 
     def qui_job(self):
         """Return the durable Qui receipt, separate from history and scan results."""
@@ -351,8 +389,10 @@ class Store(QuiTrackerStore):
                     self._poster_ids.pop(library, None)
                     self.db.execute('DELETE FROM settings WHERE key=?', (self._snapshot_key(library, instance),))
                     if library == 'sonarr':
-                        self.db.execute('DELETE FROM settings WHERE key=?',
-                                        (self._instance_key('sonarr_summary', instance),))
+                        self._sonarr_count = None
+                        self.db.execute('DELETE FROM settings WHERE key IN (?,?)',
+                                        (self._instance_key('sonarr_summary', instance),
+                                         self._instance_key('sonarr_links', instance)))
                 self._secure_database_files()
 
     def instance_secrets(self):
@@ -360,20 +400,16 @@ class Store(QuiTrackerStore):
         return [row.get(library + '_api_key', '') for library, rows in registry.get('instances', {}).items()
                 for row in rows]
 
-    def append_history(self, event, *, instance_id=None):
+    def append_history(self, event, *, instance_id=None, scheduled=False):
         with self.lock, self.db:
             settings = self.settings()
             secrets = [settings.get(key, '') for key in
                        ('radarr_api_key', 'sonarr_api_key', 'qui_api_key', 'qbit_password', 'qbit_username', 'app_password')]
             secrets.extend(self.instance_secrets())
             clean = sanitize_event(event, secrets)
-            instance = self.active_instance(clean['library'])
-            if instance_id is not None and instance_id != instance:
-                registry = self.instance_registry() or {}
-                rows = registry.get('instances', {}).get(clean['library'], [])
-                if clean['kind'] != 'seedvault' or not any(row['id'] == instance_id for row in rows):
-                    raise ValueError('Invalid target instance')
-                instance = instance_id
+            scoped = (clean['kind'] in ('seedvault', 'scan', 'sha')
+                      or scheduled and clean['kind'] in ('repair', 'qui'))
+            instance = self._write_instance(clean['library'], instance_id, allow_inactive=scoped)
             created_at = datetime.now(timezone.utc).isoformat()
             cursor = self.db.execute('INSERT INTO history(created_at,event,arr_instance) VALUES (?,?,?)',
                                      (created_at, json.dumps(clean, ensure_ascii=False, allow_nan=False), instance))

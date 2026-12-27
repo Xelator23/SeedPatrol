@@ -329,7 +329,7 @@ class SeedVault:
                         plan=self.plan['public'] if self.plan and not self.job['running'] else None,
                         results=list(self.job['results']))
 
-    def start(self, action, data):
+    def start(self, action, data, *, scheduled=False):
         if not _validate_job(action, data):
             raise ClientError('Ungültige SeedVault-Anfrage.')
         with self.scans.lock:
@@ -378,12 +378,19 @@ class SeedVault:
             self.scans.cancel.clear()
             self.job = dict(running=True, action=action, phase=action, current=0, total=0,
                             detail='', results=[], error=None)
+            if scheduled:
+                self.job['scheduled'] = True
             self.scans.state = dict(running=True, kind='seedvault', phase='seedvault', current=0, total=0,
                                     detail='SeedVault', movie_id=None, movie_title=None, error=None,
                                     cancellable=action in ('scan', 'preview'), cancel_requested=False)
             self.scans.thread = threading.Thread(target=self._run, args=(action, settings, data),
                                                 name='seedvault-' + action, daemon=True)
-            self.scans.thread.start()
+            try:
+                self.scans.thread.start()
+            except Exception:
+                self.job.update(running=False, phase='error')
+                self.scans.state.update(running=False, phase='error')
+                raise
             return self.status()
 
     def _progress(self, data):
@@ -436,7 +443,8 @@ class SeedVault:
 
     def _history(self, summary, *, error=False, cancelled=False, title='', library='radarr', retry_id=None):
         action = self.job['action']
-        record_history(self.store, dict(kind='seedvault', title='SeedVault · ' + {
+        prefix = 'Automatik · SeedVault · ' if self.job.get('scheduled') else 'SeedVault · '
+        record_history(self.store, dict(kind='seedvault', title=prefix + {
             'scan': 'Abgleich', 'preview': 'Vorschau', 'apply': 'Übernahme', 'retry': 'Übernahme fortsetzen'
         }[action], library=library, instance_id=self.transfer.targets[library], movie_title=title, summary=summary,
             status='cancelled' if cancelled else 'error' if error else 'success',

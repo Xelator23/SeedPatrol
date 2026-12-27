@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from linkcheck.history import record_history
 from linkcheck.store import Store
@@ -27,6 +28,54 @@ class InstanceStoreTests(unittest.TestCase):
         self.path = Path(tmp.name) / 'settings.sqlite3'
         self.store = Store(self.path)
         self.addCleanup(lambda: self.store.close())
+
+    def open_series(self):
+        return self.store.sonarr_open_count(self.store.list_trackers(), self.store.preferences())
+
+    def test_sonarr_badge_uses_each_file_before_counting_distinct_series(self):
+        self.store.register_trackers(['a', 'b'])
+        files = [dict(id=i, series_id=series, season=1, episodes=[{}], statuses={host: dict(status='shared')})
+                 for i, (series, host) in enumerate([(1, 'a'), (1, 'b'), (2, 'b'), (3, 'b')], 1)]
+        self.store.set_snapshot(dict(movies=files), 'sonarr')
+        with patch.object(self.store, 'snapshot', side_effect=AssertionError('unexpected full snapshot read')):
+            self.store.set_preferences(['a', 'b'], 'all')
+            self.assertEqual(self.open_series(), 0)
+            self.store.set_preferences(['a', 'b'], 'any')
+            self.assertEqual(self.open_series(), 3)
+            self.store.set_preferences(['a'], 'any')
+            self.assertEqual(self.open_series(), 3)
+            self.store.merge_trackers('a', ['b'])
+            self.assertEqual(self.open_series(), 0)
+            self.store.split_tracker('a')
+            self.assertEqual(self.open_series(), 3)
+            self.store.update_tracker('a', ignored=True)
+            self.assertIsNone(self.open_series())
+
+    def test_sonarr_badge_upgrades_old_scan_once_and_tracks_instance_and_rescan(self):
+        self.store.register_trackers(['a'])
+        file = dict(id=1, series_id=7, season=1, episodes=[{}], statuses={})
+        self.store.set_snapshot(dict(movies=[file]), 'sonarr')
+        with self.store.db:
+            self.store.db.execute("DELETE FROM settings WHERE key='sonarr_links'")
+        with patch.object(self.store, 'snapshot', wraps=self.store.snapshot) as read:
+            self.assertEqual(self.open_series(), 1)
+            self.assertEqual(self.open_series(), 1)
+            read.assert_called_once_with('sonarr')
+        self.store.close()
+        self.store = Store(self.path)
+        with patch.object(self.store, 'snapshot', side_effect=AssertionError('unexpected full snapshot read')):
+            self.assertEqual(self.open_series(), 1)
+            self.store.set_settings({}, instance_registry=registry(sonarr='extra'))
+            self.assertIsNone(self.open_series())
+            self.store.set_snapshot(dict(movies=[]), 'sonarr')
+            self.assertEqual(self.open_series(), 0)
+            self.store.set_settings({}, instance_registry=registry())
+            self.assertEqual(self.open_series(), 1)
+            file['statuses'] = {'a': dict(status='linked')}
+            self.store.set_snapshot(dict(movies=[file]), 'sonarr')
+            self.assertEqual(self.open_series(), 0)
+            self.store.set_settings({}, invalidate_sonarr=True)
+            self.assertIsNone(self.open_series())
 
     def test_scans_summaries_and_poster_allowlists_follow_each_selection_independently(self):
         self.assertIsNone(self.store.instance_registry())
