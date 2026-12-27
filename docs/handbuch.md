@@ -25,7 +25,7 @@ Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [U
 ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Mit `latest` erhältst du die letzte Freigabe. Für einen festen Stand kannst du in der Compose-Datei oder im Feld **Repository** der Vorlage `latest` durch `sha-<vollständige öffentliche Commit-ID>` ersetzen. Die verfügbaren Tags findest du auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol). So kannst du [das Image prüfen](#image-prüfen).
+In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.7` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
 
 Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
@@ -749,16 +749,17 @@ docker compose logs --tail=100 linkcheck
 
 Auf unserem eigenen Build-Rechner laufen die Python- und JavaScript-Tests vor der Freigabe. Das öffentliche Repository hat keinen eigenen Workflow und wiederholt diese Tests daher nicht.
 
-Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der öffentliche Commit-Tag denselben Digest wie das getestete Image hat, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
+Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der Commit-Tag und der Versions-Tag denselben Digest wie das getestete Image haben, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
 
-Mit Docker Buildx kannst du die beiden Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der zweiten Zeile durch die vollständige öffentliche Commit-ID der gewünschten Freigabe.
+Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.7.
 
 ```bash
 docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:latest
+docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.7
 docker buildx imagetools inspect "ghcr.io/xelator23/seedpatrol:sha-<Commit-ID>"
 ```
 
-Vergleiche in beiden Ausgaben den Wert bei **Digest**. Stimmen die Werte überein, zeigen beide Tags auf exakt dasselbe Image. Bei einer älteren Freigabe kann der Wert abweichen, weil `latest` bereits auf eine neuere Version zeigt.
+Vergleiche die Werte bei **Digest**. Version und zugehöriger Commit müssen auf dasselbe Image zeigen. Sobald eine neuere Version erscheint, kann der Digest von `latest` abweichen.
 
 ## Entwicklung und Tests
 

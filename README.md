@@ -4,7 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**Neu in 1.2.7** · Plane [automatische Scans](#automatik) für einzelne Bibliotheken und den SeedVault-Abgleich. Pro Radarr- und Sonarr-Instanz kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche einschalten. Alle Zeitpläne und Aktionen sind anfangs aus.
+**[Neu in 1.2.7](https://github.com/Xelator23/SeedPatrol/releases)** · Plane [automatische Scans](#automatik) für einzelne Bibliotheken und den SeedVault-Abgleich. Pro Radarr- und Sonarr-Instanz kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche einschalten. Alle Zeitpläne und Aktionen sind anfangs aus.
 
 [Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
@@ -43,6 +43,8 @@ Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs
 ```bash
 docker pull ghcr.io/xelator23/seedpatrol:latest
 ```
+
+Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.7` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
 
 Die Python- und JavaScript-Tests laufen beim Build auf unserem eigenen Rechner. Für die öffentliche Freigabe übernehmen wir das getestete Image unverändert. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
 
