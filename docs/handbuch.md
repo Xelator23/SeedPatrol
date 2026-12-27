@@ -25,7 +25,7 @@ Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [U
 ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Nach erfolgreicher Veröffentlichung zeigt `latest` auf das geprüfte Image. Für einen festen Stand kannst du in der Compose-Datei oder im Feld **Repository** der Vorlage `latest` durch `sha-<vollständige Commit-ID>` ersetzen. Mit einem festen Tag entscheidest du selbst, wann du auf einen neuen Commit wechselst. Ist das Image noch nicht abrufbar, prüfe den [Veröffentlichungslauf auf GitHub](https://github.com/Xelator23/SeedPatrol/actions) und warte auf dessen erfolgreichen Abschluss.
+Mit `latest` erhältst du die letzte Freigabe. Für einen festen Stand kannst du in der Compose-Datei oder im Feld **Repository** der Vorlage `latest` durch `sha-<vollständige öffentliche Commit-ID>` ersetzen. Die verfügbaren Tags findest du auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol). So kannst du [das Image prüfen](#image-prüfen).
 
 Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
@@ -739,11 +739,24 @@ Die Oberfläche verwendet durchgehend das Design **Orbit**. In [Radarr](screensh
 - **Hardlink lässt sich nicht anlegen:** Schreibrechte und das tatsächliche Dateisystem von Quelle und Ziel prüfen. Auch unter einem gemeinsamen `/mnt/user/data`-Pfad kann eine Dateisystemgrenze die Verbindung verhindern. Die Link-Vorbereitung muss auf der laufenden Linux-/Unraid-Installation erfolgreich sein.
 - **Reparaturkonflikt oder offene Sicherung.** Prüfe die Meldung im Reparaturdialog. Abweichende Begleitdateien und Hauptfilmdateien mit anderen Hardlinks bleiben erhalten. Bewahre die Journale unter `/config/repairs` und die zugehörigen Sicherungen bis zur Klärung auf.
 - **Keine Daten in einer neuen Instanz.** Öffne links die gewünschte Bibliothek und starte dort einen Scan.
-- **Download des Images schlägt fehl.** Prüfe, ob in Compose oder im Unraid-Feld **Repository** genau `ghcr.io/xelator23/seedpatrol:latest` steht. Kontrolliere bei einem festen Tag die vollständige Commit-ID. Ist die Veröffentlichung unter [GitHub Actions](https://github.com/Xelator23/SeedPatrol/actions) noch offen, warte auf den erfolgreichen Abschluss und wiederhole den Download. Das öffentliche Image benötigt keine Anmeldung und ist für `linux/amd64` vorgesehen.
+- **Download des Images schlägt fehl.** Prüfe, ob in Compose oder im Unraid-Feld **Repository** genau `ghcr.io/xelator23/seedpatrol:latest` steht. Bei einem festen Tag kontrolliere, ob die [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol) den Tag bereits auflistet. Das öffentliche Image benötigt keine Anmeldung und ist für `linux/amd64` vorgesehen.
 
 ```bash
 docker compose logs --tail=100 linkcheck
 ```
+
+## Image prüfen
+
+Der [öffentliche Workflow](https://github.com/Xelator23/SeedPatrol/actions/workflows/docker.yml) prüft Python, JavaScript und die Installationsvorlagen. Die Freigabe erfolgt gesondert. Sie übernimmt das bereits getestete Image unverändert, wenn der Programmcode, die Abhängigkeiten und die Build-Dateien zum öffentlichen Commit passen. Bei Abweichungen bleibt `latest` unverändert.
+
+Mit Docker Buildx kannst du die beiden Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der zweiten Zeile durch die vollständige öffentliche Commit-ID der gewünschten Freigabe.
+
+```bash
+docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:latest
+docker buildx imagetools inspect "ghcr.io/xelator23/seedpatrol:sha-<Commit-ID>"
+```
+
+Vergleiche in beiden Ausgaben den Wert bei **Digest**. Stimmen die Werte überein, zeigen beide Tags auf exakt dasselbe Image. Bei einer älteren Freigabe kann der Wert abweichen, weil `latest` bereits auf eine neuere Version zeigt.
 
 ## Entwicklung und Tests
 

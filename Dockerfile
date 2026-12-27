@@ -22,11 +22,10 @@ COPY tests ./tests
 RUN python -m unittest discover -s tests -v
 
 FROM base AS runtime
-ARG VCS_REF=unknown
+ARG RUNTIME_INPUTS=unknown
 LABEL org.opencontainers.image.title="SeedPatrol" \
     org.opencontainers.image.description="Check Radarr and Sonarr hardlinks against qBittorrent, verify cross-seeds with Qui and compare torrent categories in SeedVault." \
-    org.opencontainers.image.source="https://github.com/Xelator23/SeedPatrol" \
-    org.opencontainers.image.revision="${VCS_REF}"
+    io.seedpatrol.runtime-inputs.sha256="${RUNTIME_INPUTS}"
 
 USER 99:100
 EXPOSE 8090
