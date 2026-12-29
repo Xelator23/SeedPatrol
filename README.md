@@ -4,7 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**[Neu in 1.2.13](docs/releases/1.2.13.md)** · Bleibt ein Torrent bei 99,7 % stehen? Die [Cross-Seed-Reparatur](docs/handbuch.md#cross-seed-reparatur) ergänzt fehlende NFOs und Untertitel aus deiner Mediathek. Bei einer abweichenden Film-NFO kannst du in Radarr den [Originaleintrag aus srrDB prüfen und übernehmen](docs/handbuch.md#film-nfo-aus-srrdb-ersetzen).
+**[Neu in 1.2.14](docs/releases/1.2.14.md)** · Der [Orbit-Ring](docs/handbuch.md#orbit-und-covergröße) zeigt beim Scrollen deine Position auf der Seite. Ein Klick bringt dich zurück nach oben. Unten links findest du den GitHub-Link, die Version und den Verbindungsstatus des Dashboards.
 
 [Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
@@ -47,7 +47,7 @@ Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs
 docker pull ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.13` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
+Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.14` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
 
 Die Python- und JavaScript-Tests laufen beim Build auf unserem eigenen Rechner. Für die öffentliche Freigabe übernehmen wir das getestete Image unverändert. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
 

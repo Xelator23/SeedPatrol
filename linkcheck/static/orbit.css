@@ -75,7 +75,6 @@
   .instance-nav button { padding: 9px 2px; text-align: center; font-size: 11px; }
 }
 :is(.app-nav a,.classic-main > footer,footer,.sidebar-note,.history-meta,.history-description,.history-row-actions time,.media-source,.qui-injection-message,.qui-status) { color: var(--muted); }
-.nav-bottom { color: var(--muted); }
 .nav-count { color: var(--cyan); }
 .library-summary { color: var(--muted); }
 .library-summary strong { color: var(--text); }
@@ -269,7 +268,74 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
   box-shadow: inset 3px 0 var(--cyan);
 }
 .app-nav-panel .app-nav a:not([aria-current]) .nav-count { color: var(--muted); }
+.app-nav { margin-bottom: 20px; }
+.nav-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding: 12px 3px 0;
+  color: var(--muted);
+}
+.nav-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  border-radius: 6px;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.nav-github svg { color: #d9e7f6; }
+.nav-github:is(:hover, :focus-visible), .nav-github:is(:hover, :focus-visible) svg { color: var(--cyan); }
+.nav-bottom .connection-label { align-items: center; gap: 5px; font-size: inherit; }
+.nav-bottom .connection-dot { margin: 0; width: 6px; height: 6px; }
 .connection-dot.online { box-shadow: 0 0 8px #6ce6a266; }
+@media (pointer: coarse) {
+  .nav-github { min-height: 44px; }
+}
+@media (max-width: 760px) {
+  .nav-bottom { flex-direction: column; padding: 10px 0 0; gap: 8px; }
+  .nav-github { flex-direction: column; justify-content: center; gap: 4px; min-width: 44px; }
+  .nav-bottom .connection-label { gap: 3px; flex-wrap: wrap; }
+  .nav-bottom .connection-label > span:last-child { display: inline; overflow-wrap: anywhere; }
+}
+
+/* Keep the footer hint clear of the floating scroll indicator. */
+.classic-main > footer { padding-right: calc(60px + env(safe-area-inset-right)); }
+#back-to-top {
+  position: fixed;
+  z-index: 5;
+  right: calc(24px + env(safe-area-inset-right));
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #4df6df;
+  background: radial-gradient(ellipse at 50% 0%, #185162, #0b2b40 47%, #091d33 95%);
+  box-shadow: 0 6px 16px #0209119c, 0 0 17px #28e6d21f, inset 0 0 0 1px #254356;
+  transition: box-shadow .22s ease, filter .22s ease;
+}
+#back-to-top svg { display: block; width: 100%; height: 100%; }
+#scroll-progress { filter: drop-shadow(0 0 2px #39e6cb57); }
+.up-arrows { transition: transform .18s ease; filter: drop-shadow(0 1px 5px #55ffe247); }
+#back-to-top:is(:hover, :focus-visible) {
+  filter: brightness(1.13);
+  box-shadow: 0 4px 16px #01081799, 0 0 18px #25e3d135, inset 0 0 16px #35f5f114;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #back-to-top:is(:hover, :focus-visible):not(:active) .up-arrows { transform: translateY(-2px); }
+}
+@media (max-width: 760px) {
+  #back-to-top {
+    right: calc(17px + env(safe-area-inset-right));
+    bottom: calc(13px + env(safe-area-inset-bottom));
+  }
+}
 
 /* Keep the sky behind the shared heading, independent of the selected library. */
 .classic-heading {

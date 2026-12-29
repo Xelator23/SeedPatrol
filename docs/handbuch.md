@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.13 · Handbuch
+# SeedPatrol 1.2.14 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -26,7 +26,7 @@ Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [U
 ghcr.io/xelator23/seedpatrol:latest
 ```
 
-In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.13` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
+In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.14` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
 
 Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
@@ -775,6 +775,10 @@ Nach einer erfolgreichen Übernahme aktualisiert ein normaler Bibliotheksscan di
 
 Die Oberfläche verwendet durchgehend das Design **Orbit**. In [Radarr](screenshots/dashboard.png), [Sonarr](screenshots/sonarr.png) und [SeedVault](screenshots/seedvault.png) findest du den Stand des letzten Scans oder Abgleichs oben im Kopfbereich. Darunter kannst du die Ergebnisse filtern und die Covergröße in fünf Stufen anpassen. Der Browser merkt sich die Auswahl. In SeedVault kannst du außerdem zwischen **Cover** und **Liste** wechseln.
 
+Beim Scrollen zeigt der **Orbit-Ring** unten rechts, wie weit du auf der Seite bist. Ein Klick bringt dich zurück zum Seitenanfang. Du kannst den Ring auch mit der Tabulatortaste auswählen und mit der Eingabetaste aktivieren. Wenn du auf deinem Gerät reduzierte Bewegung eingestellt hast, springt die Seite sofort nach oben.
+
+Unten links öffnet das GitHub-Logo neben der Versionsnummer das [öffentliche SeedPatrol-Repository](https://github.com/Xelator23/SeedPatrol) in einem neuen Tab. **Verbunden** bedeutet, dass dein Browser das SeedPatrol-Dashboard erreicht. Den Verbindungsstatus von Radarr, Sonarr und qBittorrent prüfst du unter **Settings → Verbindungen**.
+
 ## Fehler eingrenzen
 
 - **Scan scheitert an der Anmeldung:** Radarr-API-Key und die gewählte Torrent-Verbindung unter **Settings** prüfen, testen und speichern. Im Qui-Modus URL, API-Key, ausgewählte Instanz und deren API-Berechtigungen prüfen.
@@ -798,11 +802,11 @@ Auf unserem eigenen Build-Rechner laufen die Python- und JavaScript-Tests vor de
 
 Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der Commit-Tag und der Versions-Tag denselben Digest wie das getestete Image haben, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
 
-Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.13.
+Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.14.
 
 ```bash
 docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:latest
-docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.13
+docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.14
 docker buildx imagetools inspect "ghcr.io/xelator23/seedpatrol:sha-<Commit-ID>"
 ```
 

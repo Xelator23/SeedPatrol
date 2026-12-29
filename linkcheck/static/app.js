@@ -2574,6 +2574,29 @@
   }
   const pageNames = { movies: 'Radarr', sonarr: 'Sonarr', seedvault: 'SeedVault', trackers: 'Tracker', history: 'History', settings: 'Settings' };
   const pageDescriptions = { movies: 'Filme mit fehlenden oder ungeprüften Hardlinks.', sonarr: 'Serien mit fehlenden oder ungeprüften Hardlinks.', seedvault: 'Torrents aus deinen Kategorien und Tags mit Radarr und Sonarr abgleichen.', trackers: 'Auswahl, Namen und Adressen an einem Ort.', history: 'Gespeicherte Scans, SHA-Prüfungen, Reparaturen und Importe.', settings: 'Verbindungen und Ordner direkt im Checker verwalten.' };
+  function setupBackToTop() {
+    const button = $('back-to-top');
+    const ring = $('scroll-progress');
+    const root = document.documentElement;
+    function update() {
+      const distance = root.scrollHeight - root.clientHeight;
+      const offset = window.scrollY;
+      button.hidden = distance <= 0 || offset < Math.min(56, distance / 3);
+      if (!button.hidden) {
+        ring.setAttribute('stroke-dashoffset', String(100 * (1 - Math.min(1, offset / distance))));
+      }
+    }
+    button.addEventListener('click', () => {
+      $('page-heading').focus({ preventScroll: true });
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
+    });
+    window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    // Filtering and loading more covers also change the scroll range.
+    if ('ResizeObserver' in window) new ResizeObserver(update).observe(document.body);
+    update();
+  }
   function navigatePage(page, focus = false) {
     const previousLibrary = currentLibrary();
     state.page = Object.prototype.hasOwnProperty.call(pageNames, page) ? page : 'movies';
@@ -3079,7 +3102,7 @@
   function render() {
     if (!state.data) return;
     renderInstances();
-    $('app-version').textContent = state.data.version ? `· ${state.data.version}` : '';
+    $('app-version').textContent = state.data.version ? `v${state.data.version}` : '';
     seedVault.updateControls();
     renderConnections(); renderTrackers(); renderSeries(); renderScan(); renderMovies(); renderTrackerManager(); renderRepair(); renderTorrentImport(); renderQui(); renderQuiBatch(); renderQuiSearch(); updateSettingsControls(); refreshOpenImportHistory();
   }
@@ -3107,14 +3130,14 @@
       state.data = data;
       if (firstLoad && data.instances) seedVault.navigate();
       automation.refresh();
-      $('connection-label').textContent = data.config?.configured === false ? 'Einrichtung erforderlich' : 'Dashboard verbunden';
+      $('connection-label').textContent = data.config?.configured === false ? 'Einrichtung erforderlich' : 'Verbunden';
       $('connection-dot').className = 'connection-dot online';
       if ($('notice').dataset.source === 'connection') { showNotice(''); delete $('notice').dataset.source; }
       render();
       if (quiConfigured() && (!quiSearchView.loaded || quiSearchView.data?.job_id || ['qui_search', 'qui_search_prepare'].includes(data.scan?.kind))) await loadQuiSearchState();
       if (state.page === 'history' && !historyView.loading && !historyView.pending) loadHistory();
     } catch (error) {
-      $('connection-label').textContent = 'Dashboard nicht erreichbar'; $('connection-dot').className = 'connection-dot offline';
+      $('connection-label').textContent = 'Getrennt'; $('connection-dot').className = 'connection-dot offline';
       showNotice(`Verbindung zum Dashboard fehlgeschlagen: ${errorText(error)}${state.data?.snapshot ? ' Die letzte geladene Auswertung bleibt sichtbar.' : ''}`);
       $('notice').dataset.source = 'connection';
       if (!state.data) empty('Dashboard nicht erreichbar', 'Prüfe, ob der Container läuft. Die Verbindung wird automatisch erneut versucht.');
@@ -3377,6 +3400,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   $('scan-fast').disabled = true; $('scan-deep').disabled = true;
   restoreCoverSize();
+  setupBackToTop();
   navigatePage(window.location.hash.slice(1));
   refresh();
 })();

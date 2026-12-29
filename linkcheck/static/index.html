@@ -41,7 +41,16 @@
         <a href="#history" data-page-link="history" aria-controls="page-history"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4V10H9M3 10A9 9 0 1 1 5 18M12 7V12L16 14"/></svg><span>History</span></a>
         <a href="#settings" data-page-link="settings" aria-controls="page-settings"><svg class="nav-symbol" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4L10 2H14L15 4 17 5 19 5 21 8 20 11V13L21 16 19 19 16 19 15 20 14 22H10L9 20 8 19 5 19 3 16 4 13V11L3 8 5 5 7 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12 3.5 3.5 0 1 1 15.5 12Z"/></svg><span>Settings</span></a>
       </nav>
-      <div class="nav-bottom"><span class="connection-label"><span id="connection-dot" class="connection-dot"></span><span id="connection-label">Verbinde …</span></span><span id="app-version"></span></div>
+      <div class="nav-bottom">
+        <a class="nav-github" href="https://github.com/Xelator23/SeedPatrol" target="_blank" rel="noopener noreferrer" title="SeedPatrol auf GitHub öffnen">
+          <svg aria-hidden="true" fill="currentColor" xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 16 16"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/></svg>
+          <span class="sr-only">SeedPatrol auf GitHub öffnen (neuer Tab)</span>
+          <span id="app-version"></span>
+        </a>
+        <span class="connection-label" title="Verbindung zum SeedPatrol-Dashboard">
+          <span id="connection-dot" class="connection-dot"></span><span id="connection-label">Verbinde …</span>
+        </span>
+      </div>
     </aside>
     <main class="classic-main">
       <div id="notice" class="notice" role="alert" hidden></div>
@@ -521,6 +530,16 @@
       <footer><span>SeedPatrol</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>
     </main>
   </div>
+  <button id="back-to-top" type="button" aria-label="Zum Seitenanfang" title="Nach oben" hidden>
+    <svg aria-hidden="true" viewBox="0 0 48 48" fill="none">
+      <circle cx="24" cy="24" r="22.2" stroke="#284461" stroke-width="1.5"/>
+      <circle id="scroll-progress" cx="24" cy="24" r="22.2" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" transform="rotate(-90 24 24)"/>
+      <g class="up-arrows" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m17 24 7-7 7 7" stroke="#c3fff4"/>
+        <path d="m17 31 7-7 7 7" opacity=".74"/>
+      </g>
+    </svg>
+  </button>
   <dialog id="tracker-manager" class="tracker-manager" aria-labelledby="tracker-manager-heading" aria-describedby="tracker-manager-description">
     <div class="manager-header"><div><p class="eyebrow">TRACKER</p><h2 id="tracker-manager-heading">Tracker verwalten</h2></div><button id="tracker-manager-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="tracker-manager-description" class="manager-intro">Vergib eigene Namen und fasse mehrere Adressen desselben Trackers zusammen, etwa für IPv4 und IPv6.</p>
