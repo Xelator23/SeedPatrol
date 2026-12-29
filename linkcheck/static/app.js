@@ -68,7 +68,10 @@
     selectionChanged: () => { renderSeries(); renderQuiSearch(); }
   });
   const seedVault = createSeedVault({ $, el, api, errorText, state, settingsView, formatBytes, formatDate, libraryName, returnFocus, refresh, coverSizes, validCoverSize });
-  const automation = createAutomationSettings({ $, api, errorText, state });
+  const automation = createAutomationSettings({
+    $, el, api, errorText, state, currentLibrary, refreshApp: refresh, formatDate, returnFocus, addDetail,
+    isBusy: trackerChangesBlocked, expired: repairPlanExpired
+  });
   const instanceTags = createInstanceTagEditors({ $, el, api, errorText, markSettingsChanged, updateSettingsControls });
   const libraryTags = createLibraryTagDialog({ $, el, api, state, currentLibrary, libraryName, errorText, returnFocus, refresh });
   function renderSeries() {
@@ -1456,24 +1459,282 @@
     catch (error) { view.error = `Suche konnte nicht gestoppt werden: ${errorText(error)}`; }
     finally { view.pending = false; state.pending = false; render(); }
   }
-  function searchCandidateCard(candidate, movie = null, job = null, historyItem = null) {
+  function confirmedShare(bytes, total) {
+    const percent = bytes / total * 100;
+    if (bytes < total && percent > 99.99) return 'über 99,99 %';
+    if (bytes > 0 && percent < 0.01) return 'unter 0,01 %';
+    return percent.toLocaleString('de-DE', { maximumFractionDigits: 2 }) + ' %';
+  }
+  function candidateFileCheck(report, library, status) {
+    if (!report || !Array.isArray(report.files) || !report.files.length) return null;
+    const { total_bytes: total, checked_bytes: checked, files, truncated } = report;
+    if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(checked) || checked < 0 || checked > total) return null;
+    const series = library === 'sonarr';
+    const kinds = { video: series ? 'Episodendatei' : 'Hauptfilm', nfo: 'NFO', subtitle: 'Untertitel', sample: 'Sample', other: 'Zusatzdatei' };
+    const sources = { library: 'Mediathek', renamed: 'Mediathek · anderer Dateiname', torrent: 'qBittorrent', none: '' };
+    const states = { verified: 'Bestätigt', partial: 'Teilweise bestätigt', missing: 'Fehlt', ambiguous: 'Nicht eindeutig',
+      size_mismatch: 'Größe weicht ab', mismatch: 'Prüfblock weicht ab', unchecked: 'Ungeprüft' };
+    const details = el('details', 'qui-file-check');
+    const videos = files.filter(row => row?.kind === 'video');
+    const confirmed = videos.filter(row => row.status === 'verified').length;
+    let summary = 'Dateiprüfung · ' + confirmedShare(checked, total) + ' bestätigt';
+    if (!truncated && videos.length) {
+      if (series && videos.length > 1) summary += ' · ' + confirmed + ' von ' + videos.length + ' Episodendateien bestätigt';
+      else if (confirmed === videos.length && files.length > videos.length) summary += ' · ' + kinds.video + ' bestätigt';
+    }
+    const list = el('ul');
+    for (const row of files) {
+      if (!row || !Object.hasOwn(kinds, row.kind) || !Object.hasOwn(sources, row.source) || !Object.hasOwn(states, row.status)
+          || ![row.length, row.verified_bytes, row.candidates].every(n => Number.isSafeInteger(n) && n >= 0)
+          || row.verified_bytes > row.length || (row.status === 'verified' && row.verified_bytes !== row.length)) return null;
+      const item = el('li');
+      const multiple = truncated || files.some(other => other !== row && other?.kind === row.kind);
+      const number = multiple && Number.isSafeInteger(row.ordinal) ? ' ' + row.ordinal : '';
+      const tone = row.status === 'verified' ? 'good' : row.status === 'mismatch' ? 'bad' : 'warn';
+      const share = row.verified_bytes && row.verified_bytes < row.length ? ' · ' + confirmedShare(row.verified_bytes, row.length) : '';
+      const candidates = row.candidates.toLocaleString('de-DE') + (row.candidates === 1 ? ' Kandidat' : ' Kandidaten');
+      const size = row.length.toLocaleString('de-DE') + ' Byte';
+      item.append(el('strong', '', kinds[row.kind] + number), el('span', tone, states[row.status] + share),
+        el('span', 'muted', row.length >= 1024 ? formatBytes(row.length) + ' (' + size + ')' : size),
+        el('span', 'muted', [sources[row.source], candidates].filter(Boolean).join(' · ')));
+      list.append(item);
+    }
+    details.append(el('summary', '', summary), list);
+    if (truncated) details.append(el('p', 'muted', 'Auszug mit ' + files.length + ' Dateien. Der Anteil bezieht sich auf den gesamten Torrent.'));
+    if (files.filter(row => row.status === 'mismatch').length > 1) {
+      details.append(el('p', 'muted', 'Ein Prüfblock kann mehrere Dateien umfassen. Welche davon abweicht, bleibt dann offen.'));
+    }
+    if (status === 'unverifiable') details.append(el('p', 'muted', 'Bestätigte Teile allein reichen für den Import nicht aus.'));
+    return details;
+  }
+  function nfoConflict(candidate) {
+    const check = candidate?.verification;
+    return ['mismatch', 'unverifiable'].includes(check?.status) && ['confirmed', 'probable'].includes(check.nfo_conflict)
+      ? check.nfo_conflict : null;
+  }
+  function nfoLabel(conflict) {
+    return conflict === 'confirmed' ? 'NFO-Konflikt bestätigt' : 'NFO-Konflikt wahrscheinlich';
+  }
+  function searchResultGroups(groups, filter = 'all') {
+    // Keep the search job and its import order untouched. Count matches per
+    // candidate like the overview, and NFO conflicts per affected group.
+    const confirmed = [], remaining = [], conflicts = [];
+    let verifiedCount = 0;
+    for (const { movie, candidates } of groups) {
+      const matches = candidates.filter(candidate => candidateVerification(candidate).status === 'matched');
+      const issues = candidates.filter(nfoConflict);
+      if (issues.length) conflicts.push({ movie, candidates: issues });
+      if (matches.length) {
+        verifiedCount += matches.length;
+        confirmed.push({ movie, candidates: filter === 'verified' ? matches : candidates, matches });
+      } else {
+        remaining.push({ movie, candidates });
+      }
+    }
+    if ((filter === 'verified' && !verifiedCount) || (filter === 'nfo' && !conflicts.length)) filter = 'all';
+    const visibleMovies = filter === 'verified' ? confirmed : filter === 'nfo' ? conflicts : confirmed.concat(remaining);
+    return { visibleMovies, verifiedCount, conflictCount: conflicts.length, filter };
+  }
+  function confirmedGroupLabel(movie, candidates, matches) {
+    const parts = ['Inhalt bestätigt'];
+    if (candidates.length > 1) parts.push(matches.length + ' von ' + candidates.length);
+    if (movie.pack_title) {
+      const packs = new Set(matches.map(candidate => candidateVerification(candidate).packLabel).filter(Boolean));
+      parts.push(...packs);
+    }
+    return parts.join(' · ');
+  }
+  async function startNfoReplacement(ref, movieId, release, file) {
+    const view = quiSearchView, job = view.data;
+    const movie = job?.movies?.find(item => item.movie_id === movieId);
+    const candidate = movie?.candidates?.find(item => item.id === ref.candidate_id);
+    if (!view.reviewing || view.pending || job?.job_id !== ref.job_id || job.library !== 'radarr' || job.running
+        || candidate?.srrdb_available !== true || !nfoConflict(candidate) || !torrentImportAvailable(movieId, 'radarr')) return;
+    view.pending = true; state.pending = true; view.error = ''; render();
+    try {
+      await api('/api/qui/search/srrdb/replace', 'POST', { ...ref, release, filename: file.name, size: file.size, crc: file.crc });
+    } catch (error) {
+      view.error = 'Der Start der NFO-Prüfung konnte nicht bestätigt werden. ' + errorText(error);
+    } finally {
+      view.generation += 1; state.scanGeneration += 1;
+      await loadQuiSearchState(true); await refresh();
+      view.pending = false; state.pending = false; render();
+      if (view.error && $('qui-search-dialog').open) $('qui-search-error').scrollIntoView({ block: 'center' });
+    }
+  }
+  function nfoActionText(action, movies) {
+    if (!action) return '';
+    const movie = movies.find(item => Array.isArray(item.candidates) && item.candidates.some(candidate => candidate?.id === action.candidate_id));
+    const parts = [movie?.title || 'NFO-Prüfung', action.message];
+    if (action.status === 'running' && action.bytes_total > 0) {
+      parts.push(formatBytes(action.bytes_done) + ' / ' + formatBytes(action.bytes_total));
+    }
+    return parts.filter(Boolean).join(' · ');
+  }
+  function showNfoListing(output, listing, diagnostics, replace = null) {
+    output.replaceChildren();
+    if (!listing.files.length) {
+      output.append(el('span', '', 'Keine NFO für ' + listing.release + ' bei srrDB gefunden. Du kannst den Release-Namen für eine andere Quelle kopieren.'));
+      return;
+    }
+    const sizes = (diagnostics?.files || []).filter(row => row.kind === 'nfo' && ['mismatch', 'size_mismatch'].includes(row.status))
+      .map(row => row.length).filter(size => Number.isSafeInteger(size) && size > 0);
+    output.append(el('strong', '', listing.release));
+    const replaceable = file => replace && sizes.includes(file.size) && file.size <= 1024 * 1024;
+    const canReplace = listing.files.some(replaceable);
+    if (canReplace) output.append(el('span', 'qui-nfo-guard',
+      'SeedPatrol ersetzt die bisherige NFO automatisch, wenn der gesamte Torrent zu 100 % bestätigt ist und die NFO keine weiteren Hardlinks hat. ' +
+      'Im Filmordner erhält die neue NFO den angezeigten srrDB-Dateinamen. Er darf dem bisherigen Namen entsprechen. Andere Dateien bleiben unverändert. ' +
+      'Beim späteren Import erhält der Hardlink den Namen aus dem Torrent.'));
+    for (const file of listing.files) {
+      const link = el('a', '', file.name);
+      const expected = 'https://www.srrdb.com/download/file/' + encodeURIComponent(listing.release) + '/' + encodeURIComponent(file.name);
+      if (file.url !== expected) throw new Error('Ungültiger NFO-Link von srrDB.');
+      link.href = expected; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.referrerPolicy = 'no-referrer';
+      const row = el('div', 'qui-nfo-file');
+      row.append(link, el('span', '', file.size.toLocaleString('de-DE') + ' Byte · CRC32 ' + file.crc));
+      if (sizes.includes(file.size)) row.append(el('span', 'size-match', 'Größe passt'));
+      else if (sizes.length && !diagnostics.truncated) row.append(el('span', 'size-diff', 'Größe weicht ab'));
+      if (replaceable(file)) {
+        const button = el('button', 'button primary compact', 'NFO laden und prüfen');
+        button.type = 'button';
+        button.addEventListener('click', () => replace(listing.release, file));
+        row.append(button);
+      }
+      output.append(row);
+    }
+    if (!canReplace) output.append(el('span', '', 'Inhalt ungeprüft. Erst die Torrent-Prüfung bestätigt die Datei.'));
+  }
+  // Keep edits and responses in this tab across progress updates, without repeating a request.
+  const nfoLookups = new Map();
+  function rememberNfoFocus(container) {
+    const active = document.activeElement;
+    if (!container.contains(active) || !active.dataset.nfoKey) return null;
+    const { selectionStart, selectionEnd } = active;
+    return () => {
+      const field = [...container.querySelectorAll('[data-nfo-key]')].find(item => item.dataset.nfoKey === active.dataset.nfoKey);
+      if (!field) return;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(selectionStart, selectionEnd);
+    };
+  }
+  function nfoTools(candidate, ref, replace) {
+    const box = el('div', 'qui-nfo-tools'), actions = el('div', 'qui-nfo-actions');
+    const original = candidate.verification.srrdb_release || candidate.title;
+    const key = JSON.stringify([ref, original]);
+    const field = el('textarea');
+    field.value = nfoLookups.get(key)?.name ?? original;
+    field.dataset.nfoKey = key;
+    field.rows = 2; field.spellcheck = false; field.autocomplete = 'off';
+    const label = el('label', 'qui-nfo-name');
+    label.append(el('span', '', 'Release-Name für srrDB'), field);
+    const output = el('div', 'qui-nfo-output small muted');
+    output.setAttribute('role', 'status');
+    box.append(label);
+    const copy = el('button', 'button secondary compact', 'Release-Namen kopieren');
+    copy.type = 'button';
+    const feedback = el('span', 'small muted');
+    feedback.setAttribute('role', 'status');
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(field.value.trim());
+        feedback.textContent = 'Kopiert';
+      } catch {
+        field.focus(); field.select();
+        feedback.textContent = 'Name markiert. Mit Strg+C oder über das Kontextmenü kopieren.';
+      }
+    });
+    function remember(request = null) {
+      nfoLookups.delete(key);
+      nfoLookups.set(key, { name: field.value, request });
+      if (nfoLookups.size > 40) nfoLookups.delete(nfoLookups.keys().next().value);
+    }
+    field.addEventListener('input', () => {
+      remember();
+      feedback.textContent = '';
+      output.replaceChildren();
+    });
+    if (ref) {
+      const search = el('button', 'button secondary compact', 'Auf srrDB suchen');
+      search.type = 'button';
+      async function display(request) {
+        search.disabled = true;
+        field.readOnly = true;
+        output.replaceChildren(el('span', '', 'srrDB wird abgefragt …'));
+        try {
+          showNfoListing(output, await request, candidate.verification.diagnostics, replace);
+        } catch (error) {
+          if (nfoLookups.get(key)?.request === request) remember();
+          output.replaceChildren(el('span', '', errorText(error)));
+        } finally {
+          search.disabled = false;
+          field.readOnly = false;
+        }
+      }
+      search.addEventListener('click', () => {
+        const name = field.value.trim();
+        if (!name || name.length > 255) {
+          output.replaceChildren(el('span', '', 'Bitte einen Release-Namen mit bis zu 255 Zeichen eintragen.'));
+          return;
+        }
+        const request = api('/api/qui/search/srrdb', 'POST', name === original ? ref : { ...ref, release: name });
+        remember(request);
+        return display(request);
+      });
+      const pending = nfoLookups.get(key)?.request;
+      if (pending) display(pending);
+      actions.append(search);
+      box.append(el('span', 'small muted', 'Bei Bedarf den Originalnamen einfügen. Die Suche sendet den Namen an srrDB und ändert keine Dateien.'));
+    }
+    actions.append(copy, feedback);
+    box.append(actions, output);
+    return box;
+  }
+  function searchCandidateCard(candidate, movie = null, job = null, historyItem = null, position = -1) {
     const card = el('article', 'qui-search-candidate');
     const verification = candidateVerification(candidate);
+    const conflict = nfoConflict(candidate);
     card.dataset.verificationStatus = verification.status;
     const badges = el('div', 'qui-candidate-badges');
-    badges.append(el('span', 'qui-takeover-status verification-' + verification.status, verification.label));
+    badges.append(el('span', 'qui-takeover-status verification-' + (conflict || verification.status), conflict ? nfoLabel(conflict) : verification.label));
     if (verification.packLabel) badges.append(el('span', 'qui-takeover-status season-pack', verification.packLabel));
-    card.append(badges, el('h4', '', typeof candidate?.title === 'string' ? candidate.title : 'Treffer ohne Titel'));
+    const heading = el('h4', '', typeof candidate?.title === 'string' ? candidate.title : 'Treffer ohne Titel');
+    card.append(badges, heading);
+    if (conflict) card.append(el('p', 'qui-verification-reason', conflict === 'confirmed'
+      ? 'Nur NFO-Dateien weichen ab. Alle anderen Dateien sind bestätigt.'
+      : 'Video und NFO teilen sich einen ungeklärten Prüfblock. Die Abweichung kann auch im Video liegen.'));
     const details = el('dl', 'qui-details'); addDetail(details, 'Such-Indexer', typeof candidate?.indexer_name === 'string' ? candidate.indexer_name : 'Nicht gemeldet');
     addDetail(details, 'Torrent-Größe', formatBytes(candidate?.size)); addDetail(details, 'Seeder', Number.isFinite(candidate?.seeders) && candidate.seeders >= 0 ? candidate.seeders.toLocaleString('de-DE') : 'Nicht gemeldet');
-    if (candidate?.verification?.status === 'unverifiable') {
+    const check = candidateFileCheck(candidate?.verification?.diagnostics, job?.library || historyItem?.library, verification.status);
+    if (!check && candidate?.verification?.status === 'unverifiable') {
       const { missing_nfo_count: nfos, missing_subtitle_count: subtitles } = candidate.verification;
       if (Number.isSafeInteger(nfos) && nfos > 0) addDetail(details, 'Fehlende NFOs', nfos.toLocaleString('de-DE'));
       if (Number.isSafeInteger(subtitles) && subtitles > 0) addDetail(details, 'Fehlende Untertitel', subtitles.toLocaleString('de-DE'));
     }
     card.append(details);
-    if (verification.reason) card.append(el('p', 'qui-verification-reason', verification.reason));
+    if (verification.reason && !conflict) card.append(el('p', 'qui-verification-reason', verification.reason));
+    if (check) {
+      if (job?.job_id && candidate.id) {
+        const key = (historyItem ? 'history-' : 'search-') + candidate.id;
+        const open = quiSearchView.openChecks;
+        check.open = open.has(key);
+        check.addEventListener('toggle', () => {
+          if (!check.isConnected) return;
+          if (check.open) open.add(key);
+          else open.delete(key);
+        });
+      }
+      card.append(check);
+    }
     if (verification.checkedAt) card.append(el('p', 'small muted', `Inhaltsprüfung: ${formatDate(verification.checkedAt)}`));
+    if (conflict && typeof candidate.title === 'string' && candidate.title) {
+      const ref = job?.job_id && candidate.id ? { job_id: job.job_id, candidate_id: candidate.id }
+        : historyItem?.id && position >= 0 ? { history_id: historyItem.id, position } : null;
+      const replace = !historyItem && ref?.job_id && job.library === 'radarr' && !job.running && movie
+        && candidate.srrdb_available === true && torrentImportAvailable(movie.movie_id, 'radarr')
+        ? (release, file) => startNfoReplacement(ref, movie.movie_id, release, file) : null;
+      card.append(nfoTools(candidate, ref, replace));
+    }
     const takeover = candidate?.auto_import;
     if (takeover && typeof takeover === 'object') {
       card.append(el('p', `qui-auto-result${takeover.status === 'needs_review' ? ' needs-review' : ''}`, `Automatischer Import: ${autoImportCandidateLabels[takeover.status] || 'Status unklar'}`));
@@ -1559,11 +1820,18 @@
       }); container.append(manage);
     }
     if (!candidates.length) container.append(el('p', 'small muted', result?.complete === true ? 'Für diese abgeschlossene Suche wurden keine Kandidaten gespeichert.' : 'Keine Kandidaten gespeichert. Wegen der unvollständigen Suche ist dies kein Nachweis, dass es keine Treffer gibt.'));
-    orderedSearchCandidates(candidates).forEach(candidate => container.append(searchCandidateCard(candidate, context?.movie, context?.job, historyItem)));
+    orderedSearchCandidates(candidates).forEach(candidate => container.append(searchCandidateCard(candidate, context?.movie, context?.job, historyItem, rawCandidates.indexOf(candidate))));
     if (Number.isFinite(result?.candidate_count) && result.candidate_count > candidates.length) container.append(el('p', 'small muted', `Gespeicherter Auszug: ${candidates.length} von ${result.candidate_count.toLocaleString('de-DE')} Kandidaten.`));
+    else if (!context && result?.details_truncated) container.append(el('p', 'small muted', 'Die gespeicherten Prüfdetails wurden gekürzt.'));
   }
   function renderQuiSearch() {
     const view = quiSearchView, job = view.data, preview = view.preview, shownJob = view.reviewing ? job : null;
+    if (!view.openChecks || view.checkJob !== job?.job_id) {
+      view.checkJob = job?.job_id;
+      view.openChecks = new Set();
+      view.resultFilter = 'all';
+      view.filmsOpen.clear();
+    }
     const series = state.page === 'sonarr';
     const count = series ? seriesView.selection().count : movieList().searchable.length;
     const library = shownJob?.library || preview?.library || view.library || 'radarr';
@@ -1583,8 +1851,14 @@
     const movies = Array.isArray(job?.movies) ? job.movies.filter(movie => movie && typeof movie === 'object') : [];
     const resultMovies = movies.map(movie => ({ movie, candidates: Array.isArray(movie.candidates) ? movie.candidates.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [] })).filter(entry => entry.candidates.length > 0);
     const candidateCount = resultMovies.reduce((count, entry) => count + entry.candidates.length, 0);
-    const verifiedCount = resultMovies.reduce((count, entry) => count + entry.candidates.filter(candidate => candidateVerification(candidate).status === 'matched').length, 0);
-    const jobSummary = job?.auto_import?.status === 'running' ? 'Automatischer Import läuft' : quiSearchStatuses[job?.status] || (job?.running ? 'Suche läuft' : 'Suchergebnis');
+    const nfoAction = shownJob?.srrdb_action, nfoRunning = nfoAction?.status === 'running';
+    const nfoResult = $('qui-srrdb-result');
+    nfoResult.hidden = !nfoAction;
+    nfoResult.dataset.status = nfoAction?.status || '';
+    const message = nfoActionText(nfoAction, movies);
+    if (nfoResult.textContent !== message) nfoResult.textContent = message;
+    const jobSummary = job?.srrdb_action?.status === 'running' ? 'NFO-Prüfung läuft'
+      : job?.auto_import?.status === 'running' ? 'Automatischer Import läuft' : quiSearchStatuses[job?.status] || (job?.running ? 'Suche läuft' : 'Suchergebnis');
     $('qui-search-summary-text').textContent = job?.job_id ? jobSummary + ' · ' + batchNumber(job.current) + ' / ' + searchScopeCount(job) + ' · ' + candidateCount.toLocaleString('de-DE') + (candidateCount === 1 ? ' Kandidat' : ' Kandidaten') : '';
     $('qui-search-title').textContent = seriesScopeTitle(scope) || (episodeOnly ? shownJob?.movies?.[0]?.title : '') ||
       (preview?.movies?.length === 1 && preview.movies[0].title) || (library === 'sonarr' ? 'Cross-Seed-Prüfung' : 'Cross-seed Prüfung');
@@ -1593,8 +1867,9 @@
     $('qui-search-status').textContent = view.pending ? 'Anfrage wird verarbeitet …' : view.loading ? 'Die aktuelle Auswahl und gespeicherten Such-Tracker werden geprüft …' : shownJob ? quiSearchStatuses[shownJob.status] || (shownJob.running ? 'Suche läuft' : 'Suchergebnisse') : preview ? 'Suche wird gestartet. Es werden keine Torrents automatisch hinzugefügt.' : view.selectionLocked && !view.setupNeeded && !view.error ? 'Zuordnung gespeichert. „Jetzt suchen“ verwendet deine ursprüngliche Auswahl.' : '';
     if (shownJob?.running && shownJob.series_phase && !shownJob.stop_requested) $('qui-search-status').textContent = shownJob.series_phase;
     if (shownJob?.auto_import?.status === 'running') $('qui-search-status').textContent = 'Suche abgeschlossen · bestätigte Treffer werden importiert';
+    if (nfoRunning) $('qui-search-status').textContent = shownJob.stop_requested ? 'NFO-Prüfung wird gestoppt' : 'NFO-Prüfung läuft';
     $('qui-search-preview').hidden = !preview || view.reviewing; $('qui-search-job').hidden = !shownJob;
-    const signature = JSON.stringify([preview, shownJob, state.pending, torrentImportAvailable(null, library), state.data?.torrent_import?.pending_imports, state.data?.snapshot?.scanned_at, state.data?.sonarr_snapshot?.scanned_at]);
+    const signature = JSON.stringify([preview, shownJob, view.resultFilter, state.pending, torrentImportAvailable(null, library), state.data?.torrent_import?.pending_imports, state.data?.snapshot?.scanned_at, state.data?.sonarr_snapshot?.scanned_at]);
     if (signature !== view.signature) {
       view.signature = signature;
       const details = $('qui-search-preview-details'), list = $('qui-search-movies-list'), warnings = $('qui-search-warnings'); details.replaceChildren(); list.replaceChildren(); warnings.replaceChildren(); warnings.hidden = true;
@@ -1603,8 +1878,19 @@
         $('qui-search-movies-heading').textContent = `Ausgewählte ${title} (${preview.movies.length})`; preview.movies.forEach(movie => list.append(el('li', '', typeof movie.title === 'string' ? movie.title : `Datei ${movie.id}`)));
         const messages = Array.isArray(preview.warnings) ? preview.warnings.filter(value => typeof value === 'string' && value) : []; warnings.hidden = !messages.length; messages.forEach(message => warnings.append(el('li', '', message)));
       }
-      const jobDetails = $('qui-search-job-details'), results = $('qui-search-results'); jobDetails.replaceChildren(); results.replaceChildren();
+      const jobDetails = $('qui-search-job-details'), results = $('qui-search-results');
+      const restoreNfoFocus = rememberNfoFocus(results);
+      jobDetails.replaceChildren(); results.replaceChildren();
       if (shownJob) {
+        const { visibleMovies, verifiedCount, conflictCount, filter } = searchResultGroups(resultMovies, view.resultFilter);
+        view.resultFilter = filter;
+        $('qui-result-filters').hidden = !verifiedCount && !conflictCount;
+        $('qui-verified-filter').hidden = !verifiedCount;
+        $('qui-verified-only').checked = filter === 'verified';
+        $('qui-verified-label').textContent = 'Nur bestätigte Treffer (' + verifiedCount.toLocaleString('de-DE') + ')';
+        $('qui-nfo-filter').hidden = !conflictCount;
+        $('qui-nfo-only').checked = filter === 'nfo';
+        $('qui-nfo-label').textContent = 'Nur NFO-Konflikte (' + conflictCount.toLocaleString('de-DE') + ')';
         addDetail(jobDetails, 'Gesuchte Tracker', searchNames(shownJob.trackers)); addDetail(jobDetails, 'Verwendete Qui-Indexer', searchNames(shownJob.indexers));
         addDetail(jobDetails, library === 'sonarr' ? 'Treffergruppen' : title + ' mit Treffern', `${resultMovies.length.toLocaleString('de-DE')} · ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
         addDetail(jobDetails, 'Inhalt bestätigt', `${verifiedCount.toLocaleString('de-DE')} / ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
@@ -1618,13 +1904,13 @@
           results.append(note);
         }
         if (!resultMovies.length) results.append(el('p', 'small muted', shownJob.running ? 'Bisher keine Treffer. Die Suche läuft weiter …' : shownJob.status === 'completed' && movies.length && movies.every(movie => movie.complete === true) ? 'Keine Treffer gefunden.' : 'Keine Treffer angezeigt. Die Suche ist unvollständig.'));
-        resultMovies.forEach(({ movie, candidates }) => {
+        visibleMovies.forEach(({ movie, candidates, matches }) => {
           const film = el('details', 'qui-search-film'), summary = el('summary');
           const label = movie.pack_title || movie.title || 'Datei ' + movie.movie_id;
           summary.append(el('span', '', label));
-          if (movie.pack_title) {
-            const packs = new Set(candidates.map(candidate => candidateVerification(candidate).packLabel).filter(Boolean));
-            for (const pack of packs) summary.append(el('span', 'group-pack', pack + ' bestätigt'));
+          if (matches) summary.append(el('span', 'qui-takeover-status group-verified', confirmedGroupLabel(movie, candidates, matches)));
+          for (const conflict of new Set(candidates.map(nfoConflict).filter(Boolean))) {
+            summary.append(el('span', 'group-pack group-nfo', nfoLabel(conflict)));
           }
           summary.append(el('small', '', `${quiSearchStatuses[movie.status] || (movie.complete ? 'Suche abgeschlossen' : 'Noch nicht vollständig')} · ${candidates.length} ${candidates.length === 1 ? 'Kandidat' : 'Kandidaten'}${movie.complete === false && !['pending', 'running', 'searching'].includes(movie.status) ? ' · Teilergebnis' : ''}`)); film.append(summary);
           const content = el('div'); film.append(content); let built = false;
@@ -1635,18 +1921,24 @@
             if (typeof movie.message === 'string' && movie.message) content.append(el('p', 'qui-search-film-message', movie.message));
             orderedSearchCandidates(candidates).forEach(candidate => content.append(searchCandidateCard(candidate, movie, shownJob)));
           };
-          film.open = view.filmsOpen.has(movie.movie_id) || resultMovies.length === 1; if (film.open) populate();
-          film.addEventListener('toggle', () => { if (film.open) { view.filmsOpen.add(movie.movie_id); populate(); } else view.filmsOpen.delete(movie.movie_id); }); results.append(film);
+          film.open = view.filmsOpen.has(movie.movie_id) || visibleMovies.length === 1; if (film.open) populate();
+          film.addEventListener('toggle', () => { if (!film.isConnected) return; if (film.open) { view.filmsOpen.add(movie.movie_id); populate(); } else view.filmsOpen.delete(movie.movie_id); }); results.append(film);
         });
       }
+      restoreNfoFocus?.();
     }
     const total = batchNumber(shownJob?.total), current = batchNumber(shownJob?.current);
     $('qui-search-progress').max = total || 1; $('qui-search-progress').value = Math.min(current, total);
     $('qui-search-progress-detail').textContent = shownJob ? current.toLocaleString('de-DE') + ' / ' + searchScopeCount(shownJob) + ' bearbeitet' : '';
+    if (nfoRunning) {
+      $('qui-search-progress').max = nfoAction.bytes_total || 1;
+      $('qui-search-progress').value = nfoAction.bytes_done || 0;
+      $('qui-search-progress-detail').textContent = nfoAction.message;
+    }
     const verifying = shownJob?.verification_progress;
     if (verifying && typeof verifying === 'object') $('qui-search-progress-detail').textContent += ` · Kandidat ${batchNumber(verifying.current)} / ${batchNumber(verifying.total)}: ${verifying.phase === 'content' ? 'Inhalt prüfen' : 'Torrent-Metadaten laden'}${verifying.bytes_total > 0 ? ` · ${formatBytes(verifying.bytes_done)} / ${formatBytes(verifying.bytes_total)}` : ''}`;
     $('qui-search-stop').hidden = !shownJob?.running; $('qui-search-stop').disabled = state.pending || view.pending || !shownJob?.job_id || shownJob?.status === 'stopping' || shownJob?.stop_requested === true;
-    $('qui-search-stop').textContent = shownJob?.status === 'stopping' || shownJob?.stop_requested ? 'Stopp ist vorgemerkt' : shownJob?.auto_import?.status === 'running' ? 'Weitere Imports stoppen' : 'Suche stoppen';
+    $('qui-search-stop').textContent = shownJob?.status === 'stopping' || shownJob?.stop_requested ? 'Stopp ist vorgemerkt' : nfoRunning ? 'NFO-Prüfung stoppen' : shownJob?.auto_import?.status === 'running' ? 'Weitere Imports stoppen' : 'Suche stoppen';
     renderSearchAutoImport(shownJob);
     $('qui-search-refresh').hidden = !view.reviewing && !view.uncertainStart; $('qui-search-refresh').disabled = view.pending || view.polling;
     const hasSelection = !!view.selection?.movieIds.length && !!view.selection?.trackerIds.length && sameIds(view.selection.trackerIds, selectedIds());
@@ -1674,7 +1966,7 @@
   function searchAutoAllowed(job) {
     const scan = state.data?.scan;
     return !!job?.job_id && libraryReady(job.library) && state.data?.config?.repair_enabled === true && !torrentImportIsBlocked() && manualImportSupported()
-      && !job.auto_import?.enabled && !job.stop_requested && ['running', 'completed'].includes(job.status)
+      && !job.auto_import?.enabled && job.srrdb_action?.status !== 'running' && !job.stop_requested && ['running', 'completed'].includes(job.status)
       && (!scan?.running || scan.kind === 'qui_search') && (job.running || (job.movies?.every(movie => movie.complete === true)
         && job.movies.some(movie => movie.candidates?.some(candidate => candidate.import_available === true && candidateVerification(candidate).status === 'matched'))));
   }
@@ -1705,6 +1997,7 @@
     } else if (view.loading) summary.push('Kategorien und Tags werden geladen …');
     else if (!allowed) {
       if (state.data?.config?.repair_enabled !== true) summary.push('Aktiviere die Schreibfunktionen in Settings und binde den Datenordner schreibbar ein.');
+      else if (job.srrdb_action?.status === 'running') summary.push('Warte, bis die NFO-Prüfung abgeschlossen ist.');
       else if (job.stop_requested || !['running', 'completed'].includes(job.status) || job.movies?.some(movie => !job.running && movie.complete !== true)) summary.push('Diese Suche ist unvollständig. Es werden keine Treffer automatisch übernommen.');
       else if (torrentImportIsBlocked()) summary.push('Der Import ist gesperrt. Prüfe das Wiederherstellungsjournal.');
       else if (!manualImportSupported() || !libraryReady(job.library)) summary.push('Prüfe die Bibliothek und die Torrent-Verbindung in Settings.');
@@ -2139,6 +2432,8 @@
   function phaseLabel(phase) {
     if (phase === 'automation_search') return 'Cross-Seed-Suche mit Qui';
     if (phase === 'automation_repair') return 'Hardlink-Reparatur';
+    if (phase === 'cross_repair_plan') return 'Cross-Seeds auf fehlende Dateien prüfen';
+    if (phase === 'cross_repair_apply') return 'Cross-Seeds reparieren und neu prüfen';
     if (phase === 'tags') return 'qBittorrent-Tags abgleichen';
     if (phase === 'release_sources') return 'Torrent-Dateien prüfen';
     if (phase === 'release_preview') return 'Releases vergleichen';
@@ -2215,6 +2510,7 @@
     const enabled = libraryReady(currentLibrary()) && !state.pending && !running && quiSearchView.data?.running !== true;
     $('scan-fast').disabled = !enabled; $('scan-deep').disabled = !enabled;
     libraryTags.controls(enabled);
+    $('cross-repair-open').disabled = !libraryReady(currentLibrary());
     updateMovieScanActions();
     seriesView.updateActions();
     $('scan-panel').hidden = !running || (scan.kind === 'seedvault' && state.page === 'seedvault');
@@ -2267,6 +2563,7 @@
     if (running) announcement = $('scan-phase').textContent;
     else if (state.wasRunning) {
       if (['release_preview', 'release_apply'].includes(state.lastRunningKind)) announcement = 'Release-Vorgang beendet.';
+      else if (['cross_repair_plan', 'cross_repair_apply'].includes(state.lastRunningKind)) announcement = 'Cross-Seed-Prüfung beendet.';
       else if (['qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(state.lastRunningKind)) announcement = 'Qui-Vorgang beendet. Details stehen in History.';
       else if (scan.error) announcement = 'Scan fehlgeschlagen. Die letzte Auswertung bleibt sichtbar.';
       else announcement = ['cancelled', 'canceled'].includes(scan.phase) ? 'Scan abgebrochen.' : 'Scan beendet. Ergebnisse aktualisiert.';
@@ -2448,7 +2745,9 @@
     if (historyView.detailResultsSignature === signature) return;
     historyView.detailResultsSignature = signature;
     const results = $('history-detail-results'), focusedId = results.contains(document.activeElement) ? document.activeElement.dataset.searchCandidate : null;
+    const restoreNfoFocus = rememberNfoFocus(results);
     results.replaceChildren(); appendSearchHistoryResults(results, item.details.qui_search_result, item);
+    restoreNfoFocus?.();
     if (focusedId) {
       const button = [...results.querySelectorAll('[data-search-candidate]')].find(row => row.dataset.searchCandidate === focusedId);
       if (button && !button.disabled) button.focus(); else $('history-detail-close').focus();
@@ -2966,6 +3265,12 @@
   $('qui-search-preview-retry').addEventListener('click', loadQuiSearchPreview);
   $('qui-search-stop').addEventListener('click', stopQuiSearch);
   $('qui-search-refresh').addEventListener('click', () => loadQuiSearchState(true));
+  for (const filter of ['verified', 'nfo']) {
+    $('qui-' + filter + '-only').addEventListener('change', event => {
+      quiSearchView.resultFilter = event.target.checked ? filter : 'all';
+      renderQuiSearch();
+    });
+  }
   $('qui-search-auto-options').addEventListener('click', loadSearchAutoOptions);
   $('qui-search-auto-enable').addEventListener('click', enableSearchAutoImport);
   $('qui-search-auto-category').addEventListener('change', () => renderSearchAutoImport(quiSearchView.data));

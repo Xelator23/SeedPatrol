@@ -346,7 +346,7 @@ class ImportPlanTests(unittest.TestCase):
         self.configure_missing_nfo(video_size=10000)
         for name in ('Sample/sample.mkv', 'readme.txt'):
             self.meta = metainfo([('Other.Release.mkv', self.content), (name, b'X')], piece_length=100)
-            with self.subTest(name=name), self.assertRaisesRegex(ClientError, 'fehlt.*eindeutig'):
+            with self.subTest(name=name), self.assertRaisesRegex(ClientError, '(Sample|Zusatzdatei) fehlt.*1 Byte'):
                 self.prepare()
         self.assertFalse(self.save_path.exists())
 
@@ -403,21 +403,24 @@ class ImportPlanTests(unittest.TestCase):
         self.meta = metainfo([('Other.Release.mkv', self.content), (relative, b'S' * 100)], piece_length=100)
         for name in (relative, self.source.stem + '.de.forced.srt'):
             present = self.add_source(name, b'valuable different subtitle')
-            with self.subTest(name=name), self.assertRaisesRegex(ClientError, 'fehlt.*eindeutig'):
+            with self.subTest(name=name), self.assertRaisesRegex(ClientError, 'Untertitel.*abweichende Größe'):
                 self.prepare()
             self.assertEqual(present.read_bytes(), b'valuable different subtitle')
             present.unlink()
         self.assertFalse(self.save_path.exists())
 
-    def test_ambiguous_subtitle_is_not_treated_as_missing(self):
+    def test_two_subtitles_require_one_unique_piece_match(self):
         self.configure_missing_nfo()
         self.meta = metainfo([('Other.Release.mkv', self.content), ('release.srt', b'S' * 100)], piece_length=100)
         first = self.add_source('one/release.srt', b'S' * 100)
         second = self.add_source('two/release.srt', b'X' * 100)
-        with self.assertRaisesRegex(ClientError, 'eindeutig'):
-            self.prepare()
-        self.assertEqual(first.read_bytes(), b'S' * 100)
+        plan = self.prepare()
+        self.assertEqual(plan['files'][1]['source'], str(first))
+        self.assertEqual(plan['missing_files'], [])
         self.assertEqual(second.read_bytes(), b'X' * 100)
+        second.write_bytes(first.read_bytes())
+        with self.assertRaisesRegex(ClientError, 'Untertitel nicht eindeutig'):
+            self.prepare()
 
     def test_wrong_same_size_subtitle_fails_piece_proof_instead_of_being_downloaded(self):
         self.configure_missing_nfo()
@@ -437,6 +440,14 @@ class ImportPlanTests(unittest.TestCase):
         self.assertEqual(len(plan['files']), 1)
         self.assertEqual(english.read_bytes(), b'English only')
         self.assertFalse(self.save_path.exists())
+
+    def test_unrelated_same_size_subtitle_cannot_block_isolated_missing_sub(self):
+        self.configure_missing_nfo()
+        self.meta = metainfo([('Other.Release.mkv', self.content), ('Other.Release.de.srt', b'S' * 100)], piece_length=100)
+        self.add_source(self.source.stem + '.en.srt', b'E' * 100)
+        plan = self.prepare()
+        self.assertEqual(plan['missing_files'][0]['kind'], 'subtitle')
+        self.assertEqual(len(plan['files']), 1)
 
     def test_existing_or_later_subtitle_download_target_is_never_overwritten(self):
         self.configure_missing_nfo()
@@ -543,7 +554,7 @@ class ImportPlanTests(unittest.TestCase):
         self.meta = metainfo([('Other.Release.mkv', self.content), ('Release.NFO', b'nfo')])
         wrong_size = self.add_source(self.source.stem + '.nfo', b'too long')
         wrong_extension = self.add_source(self.source.stem + '.txt', b'nfo')
-        with self.assertRaisesRegex(ClientError, 'fehlt.*eindeutig'):
+        with self.assertRaisesRegex(ClientError, 'NFO.*abweichende Größe'):
             self.prepare()
         self.assertEqual(wrong_size.read_bytes(), b'too long')
         self.assertEqual(wrong_extension.read_bytes(), b'nfo')
@@ -555,24 +566,51 @@ class ImportPlanTests(unittest.TestCase):
         self.add_source(self.source.stem + '.nfo', b'evil')
         self.assertEqual(self.prepare()['files'][1]['source'], str(original))
 
-    def test_exact_nfo_with_wrong_contents_is_not_replaced_by_a_different_candidate(self):
+    def test_wrong_exact_name_does_not_hide_verified_alternative_or_overwrite_original(self):
         self.meta = metainfo([('Other.Release.mkv', self.content), ('Release.NFO', b'good')])
         original = self.add_source('Release.NFO', b'evil')
         renamed = self.add_source(self.source.stem + '.nfo', b'good')
-        with self.assertRaisesRegex(ClientError, 'Torrent-Piece'):
-            self.prepare()
+        plan = self.prepare()
+        self.assertEqual(plan['files'][1]['source'], str(renamed))
+        self.assertTrue(torrent_import_plan.verify_import_plan(self.config, plan, None, self.cancel))
         self.assertEqual(original.read_bytes(), b'evil')
         self.assertEqual(renamed.read_bytes(), b'good')
         self.assertFalse(self.save_path.exists())
 
-    def test_multiple_same_size_renamed_nfos_are_ambiguous_even_if_one_has_correct_contents(self):
+    def test_multiple_same_size_renamed_nfos_require_one_unique_piece_match(self):
         self.meta = metainfo([('Other.Release.mkv', self.content), ('Release.NFO', b'good')])
         first = self.add_source(self.source.stem + '.nfo', b'good')
         second = self.add_source('Extras/Other.NFO', b'evil')
-        with self.assertRaisesRegex(ClientError, 'fehlt.*eindeutig'):
-            self.prepare()
+        plan = self.prepare()
+        self.assertEqual(plan['files'][1]['source'], str(first))
+        self.assertTrue(torrent_import_plan.verify_import_plan(self.config, plan, None, self.cancel))
         self.assertEqual(first.read_bytes(), b'good')
         self.assertEqual(second.read_bytes(), b'evil')
+        self.assertFalse(self.save_path.exists())
+
+    def test_linked_torrent_companion_needs_stable_video_hardlink_for_preview_and_recheck(self):
+        from linkcheck import linked_inventory
+
+        release = self.torrents / 'Original'
+        release.mkdir()
+        anchor = release / 'Original.mkv'
+        self.hardlink(self.source, anchor)
+        nfo = release / 'old.nfo'
+        nfo.write_bytes(b'good')
+        file = linked_inventory._file(nfo, self.data, self.torrents)
+        self.meta = metainfo([('Other.Release.mkv', self.content), ('Release.NFO', b'good')])
+        with patch.object(linked_inventory, 'lookup', return_value=[(file, str(anchor))]):
+            self.assertEqual(self.prepare()['files'][1]['source'], str(nfo))
+            regenerated = self.add_source('Release.NFO', b'kodi')
+            plan = self.prepare()
+            self.assertEqual(regenerated.read_bytes(), b'kodi')
+        self.assertEqual(plan['files'][1]['source'], str(nfo))
+        self.assertEqual(plan['files'][1]['torrent_anchor'], str(anchor))
+        self.assertTrue(torrent_import_plan.verify_import_plan(self.config, plan, None, self.cancel))
+        anchor.unlink()
+        anchor.write_bytes(self.content)
+        with self.assertRaises(ClientError):
+            torrent_import_plan.verify_import_plan(self.config, plan, None, self.cancel)
         self.assertFalse(self.save_path.exists())
 
     def test_exact_subtitle_basename_has_priority_over_radarr_suffix(self):

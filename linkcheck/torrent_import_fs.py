@@ -14,10 +14,11 @@ import re
 import threading
 import time
 
+from . import linked_inventory
 from .clients import ClientError, create_torrent_client as QbitClient
 from .repair_fs import (_Directory, _Cancelled, _cancel, _content_stamp, _emit,
                         _guard, _hash, _identity, _path, _save, _signature, hash_stable_file)
-from .repair_plan import _SUBTITLE
+from .repair_plan import _SUBTITLE, _VIDEO
 from .torrent_import_plan import require_writable_destination, verify_import_plan
 from .scanner import _domain
 from .import_journal import (JournalError, infrastructure_error, new_import_journal,
@@ -108,11 +109,14 @@ def _journal_directory(config, plan=None, recovery_id=None):
 def guard_verified_import_files(evidence):
     """Revalidate the whole verified set, including files hashed earlier."""
     for item in evidence:
-        for key in ('source', 'target'):
+        for key in ('source', 'target', 'torrent_anchor'):
+            if key == 'torrent_anchor' and key not in item:
+                continue
             path = _path(item[key])
             with _Directory(path.parent) as directory:
                 current = directory.stat(path.name)
-                if current is None or _signature(current) != item['signature']:
+                expected = item['anchor_signature'] if key == 'torrent_anchor' else item['signature']
+                if current is None or _signature(current) != expected:
                     raise ImportError('Eine bereits SHA-geprüfte Importdatei wurde anschließend verändert oder ausgetauscht.')
 
 
@@ -138,9 +142,20 @@ def verify_import_files(files, cancel=None, progress=None, *, cancellable=True):
                 raise ImportError('Eine Importdatei fehlt oder ihre Größe stimmt nicht mehr überein.')
             checked = hash_stable_file(directory, target.name, item['identity'], item['sha256'], cancel, hash_progress)
         evidence.append(dict(source=item['source'], target=item['target'], signature=_signature(checked)))
+        if 'torrent_anchor' in item:
+            anchor = _path(item['torrent_anchor'])
+            with _Directory(anchor.parent) as directory:
+                linked = directory.stat(anchor.name)
+            if linked is None or linked.st_nlink < 2:
+                raise ImportError('Der Hardlink zum Quelltorrent ist nicht mehr nachweisbar.')
+            evidence[-1].update(torrent_anchor=str(anchor), anchor_signature=_signature(linked))
         guard_verified_import_files(evidence[-1:])
         _emit(progress, 'import_verify_final', index + 1, len(files), detail,
               cancellable=cancellable, bytes_done=item['length'], bytes_total=item['length'])
+    videos = {row['signature'] for row in evidence
+              if 'torrent_anchor' not in row and Path(row['source']).suffix.casefold() in _VIDEO}
+    if any('torrent_anchor' in row and row['anchor_signature'] not in videos for row in evidence):
+        raise ImportError('Der Hardlink zum Quelltorrent stimmt mit keinem geprüften Video überein.')
     guard_verified_import_files(evidence)
     return evidence
 
@@ -173,7 +188,7 @@ def _plan_paths(config, plan):
     for item in files:
         if not isinstance(item, dict):
             raise ImportError('Ungültige Torrentdatei im Importplan.')
-        source = _path(item.get('source'), movie_root)
+        source = _path(item.get('source'), torrent_root if 'torrent_anchor' in item else movie_root)
         target = _path(item.get('target'), torrent_root)
         relative = item.get('relative_path')
         if (not isinstance(relative, str) or not relative or '\\' in relative or ':' in relative
@@ -185,6 +200,7 @@ def _plan_paths(config, plan):
             raise ImportError('Unsichere oder widersprüchliche Originalpfade im Torrent-Importplan.')
         seen.add(os.path.normcase(str(target)))
         entries.append(dict(item, source_path=source, target_path=target, created=False))
+    linked_inventory.validate_rows(config, entries, movie_root, save_path)
     missing = plan.get('missing_files', [])
     if not isinstance(missing, list) or len(missing) > 256:
         raise ImportError('Ungültige Liste fehlender Begleitdateien.')
@@ -514,6 +530,9 @@ def execute_import(config, plan, progress, cancel):
                     journal['files'].append(dict(source=str(source), target=str(entry['target_path']),
                                                 identity=entry['identity'], sha256=entry['sha256'],
                                                 length=entry['length'], existed=entry['existed']))
+                    if 'torrent_anchor' in entry:
+                        journal['files'][-1].update(torrent_anchor=entry['torrent_anchor'], kind=entry['kind'])
+                linked_inventory.validate_rows(config, entries, movie_root, save_path, client=client, cancel=cancel)
                 _cancel(cancel)
                 journal['phase'] = 'import_link'
                 persist(directory)
@@ -549,6 +568,9 @@ def execute_import(config, plan, progress, cancel):
                 persist(directory)
                 _emit(progress, 'import_add', detail='Torrent wird gestoppt an qBittorrent übergeben.', cancellable=False)
                 _cancel(cancel)  # honor a cancellation accepted before the locked callback
+                # Creating links changes ctime. Recheck the journal's inode
+                # evidence after linking and before the first client mutation.
+                linked_inventory.validate_rows(config, journal['files'], movie_root, save_path)
                 add_attempted = True
                 client.add_torrent_stopped(plan['torrent_bytes'], str(save_path), plan['category'], plan['tags'])
                 _wait_added(client, plan, progress)

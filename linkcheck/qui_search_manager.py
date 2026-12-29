@@ -7,25 +7,28 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 from pathlib import Path, PurePosixPath
 import secrets
 import threading
 import time
 
-from . import library_tags
+from . import library_tags, srrdb
 from .clients import ClientError, RadarrClient
-from .history import _text, record_history, sanitize_candidate_verification, update_search_history
+from .history import _SECRETS, _text, record_history, sanitize_candidate_verification, update_search_history
 from .qui_batch import validate_batch_movie_ids
 from .qui_search_client import QuiSearchClient
-from .repair_plan import _VIDEO
+from .candidate_files import kind_of
 from .series_scope import in_scope, validate_series_scope
 from .series_search import SeriesSearch
 from .sonarr import SonarrClient
+from .srrdb_repair import verified_replacement
 from .scanner import _Cancelled, _check_cancel, _has_movie_file, _path_key, _radarr_file
 from .torrent_meta import parse_torrent
 from .torrent_verify import verify_candidate
 
 
+logger = logging.getLogger(__name__)
 MAX_CANDIDATES = 100
 MAX_JOB_CANDIDATES = 1000
 MAX_JOB_BYTES = 4 * 1024 * 1024
@@ -76,8 +79,7 @@ class QuiSearchManager:
         return 'qui_search_' + suffix + ':' + self._scope(library_specific=suffix != 'mappings')
 
     def _safe(self, value, maximum=240):
-        return _text(value, maximum, [getattr(self.config, key, '') for key in
-            ('qui_api_key', 'radarr_api_key', 'sonarr_api_key', 'qbit_username', 'qbit_password', 'app_password')])
+        return _text(value, maximum, [getattr(self.config, key, '') for key in _SECRETS])
 
     def _load(self):
         with self.store.lock:
@@ -351,11 +353,15 @@ class QuiSearchManager:
                 return dict(job_id=None, mode='search', running=False, status='idle', current=0, total=0,
                             movies=[], trackers=[], indexers=[], error=None)
             result = {key: deepcopy(value) for key, value in self._job.items() if not key.startswith('_')}
+            if result.get('srrdb_action', {}).get('status') == 'running':
+                result.update(running=True, stop_requested=self._stop.is_set())
             for movie in result['movies']:
                 for candidate in movie['candidates']:
                     ref = self._refs.get(candidate['id'])
                     candidate['import_available'] = bool(ref and (
                         result.get('library') != 'sonarr' or ref.get('verified_hash')))
+                    if ref and ref.get('nfo_signature') and candidate.get('verification', {}).get('nfo_conflict'):
+                        candidate['srrdb_available'] = True
             return result
 
     def _worker_state(self):
@@ -664,8 +670,8 @@ class QuiSearchManager:
                         raise ClientError('Der freigegebene Zielpfad oder seine Tracker-Regel wurde geändert. Automatische Übernahme angehalten.')
                 guard()
                 try:
-                    data = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
-                    identity = parse_torrent(data)['infohash']
+                    data, metadata = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
+                    identity = metadata['infohash']
                     if series and identity != ref['verified_hash']:
                         raise ClientError('Der Sonarr-Torrent wurde seit der Inhaltsprüfung geändert. Bitte erneut suchen.')
                 except _Cancelled:
@@ -803,7 +809,10 @@ class QuiSearchManager:
         with self.worker.lock:
             if not self._job or not isinstance(job_id, str) or self._job['job_id'] != job_id:
                 raise ClientError('Suchauftrag nicht gefunden.')
-            if self._job['running']:
+            if self._job.get('srrdb_action', {}).get('status') == 'running':
+                self._stop.set()
+                self.worker.state['cancel_requested'] = True
+            elif self._job['running']:
                 self._stop.set()
                 self._job['status'] = 'stopping'
                 self._save()
@@ -867,17 +876,20 @@ class QuiSearchManager:
         elif not result:
             message = 'Keine Suchkandidaten bei den ausgewählten Indexern gefunden.'
         else:
-            message = f'{len(result)} ungeprüfte Suchkandidaten gefunden.'
+            message = 'Ein Suchkandidat gefunden.' if len(result) == 1 else f'{len(result)} Suchkandidaten gefunden.'
         return result, complete, message
 
     def _verification(self, status, reason='', **fields):
-        value = dict(status=status, reason=self._safe(reason, 600), checked_at=None,
+        value = dict(status=status, reason=reason, checked_at=None,
                      verified_bytes=0, missing_nfo_count=0, missing_subtitle_count=0,
                      film_complete=False, complete=False)
         value.update(fields)
         if status not in {'pending', 'checking'}:
             value['checked_at'] = _now()
-        return sanitize_candidate_verification(value)
+        secrets = [getattr(self.config, key, '') for key in _SECRETS]
+        if value.get('nfo_conflict'):
+            secrets.extend(self.store.instance_secrets())
+        return sanitize_candidate_verification(value, secrets)
 
     def _cancel_candidates(self, movie, reason='Dateiprüfung abgebrochen; keine Übereinstimmung bestätigt.'):
         for candidate in movie.get('candidates', []):
@@ -924,7 +936,7 @@ class QuiSearchManager:
         if not hosts or not hosts.issubset(set(ref['hosts'])):
             raise ClientError('Der Torrent enthält Tracker außerhalb der bestätigten Zuordnung oder keine prüfbaren Tracker.')
         self._assert_reference(job_id, candidate_id, ref)
-        return data
+        return data, metadata
 
     def _verify_candidates(self, movie, planned, proof, client, *, batch=None, search=None, pack=None):
         """Sequential source-only checks, inside the existing search reservation."""
@@ -963,11 +975,10 @@ class QuiSearchManager:
                 _check_cancel(self._stop)
                 if self._movie(raw, planned['saved'])['evidence'] != planned['evidence']:
                     raise ClientError('Die Videodatei wurde während der Suche geändert. Erneut scannen und suchen.')
-                data = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
+                data, metadata = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
                 options = {}
                 if search:
-                    metadata = parse_torrent(data)
-                    videos = sum(PurePosixPath(item['relative_path']).suffix.casefold() in _VIDEO
+                    videos = sum(kind_of(PurePosixPath(item['relative_path'])) == 'video'
                                  for item in metadata['files'])
                     # Indexers can return both kinds for either request. Never read
                     # a whole pack on a click that requested just one local file.
@@ -1005,6 +1016,9 @@ class QuiSearchManager:
                             or pack and not pack['selected'].intersection(ids)):
                         raise ClientError('Die Episodendateien sind dem Suchtreffer nicht eindeutig zugeordnet.')
                 verification = self._verification(verdict['status'], verdict.get('reason', ''),
+                    diagnostics=verdict.get('diagnostics'),
+                    nfo_conflict=verdict.get('nfo_conflict'),
+                    srrdb_release=metadata['name'],
                     video_count=verdict.get('video_count') if series else None,
                     season_count=verdict.get('season_count') if series else None,
                     **{key: verdict[key] for key in ('verified_bytes', 'missing_nfo_count', 'missing_subtitle_count',
@@ -1016,6 +1030,12 @@ class QuiSearchManager:
                 verification = self._verification('unverifiable', reason)
             with self.worker.lock:
                 candidate['verification'] = verification
+                if (ref and proof['selection']['library'] == 'radarr'
+                        and (verification.get('nfo_conflict') or verification['status'] == 'matched')
+                        and verdict.get('_nfo_signature')):
+                    ref['nfo_signature'] = verdict['_nfo_signature']
+                    if verification.get('nfo_conflict'):
+                        ref['conflict_hash'] = metadata['infohash']
                 if proof['selection']['library'] == 'sonarr':
                     if verification['status'] != 'matched':
                         self._refs.pop(candidate['id'], None)
@@ -1130,10 +1150,7 @@ class QuiSearchManager:
                     with self.worker.lock:
                         movie['status'] = 'completed' if movie['complete'] else 'partial'
                         if movie['candidates']:
-                            counts = {status: sum(row['verification']['status'] == status for row in movie['candidates'])
-                                      for status in ('matched', 'mismatch', 'unverifiable')}
-                            movie['message'] += (f" Dateiprüfung: {counts['matched']} passend, {counts['mismatch']} abweichend, "
-                                                 f"{counts['unverifiable']} nicht prüfbar.")
+                            self._update_verification_counts(movie)
                 except _Cancelled:
                     with self.worker.lock:
                         self._cancel_candidates(movie)
@@ -1191,6 +1208,14 @@ class QuiSearchManager:
             if run_auto:
                 self._run_auto_only(proof)  # Keep the existing worker slot reserved through import cleanup.
 
+    @staticmethod
+    def _update_verification_counts(movie):
+        counts = {status: sum(row['verification']['status'] == status for row in movie['candidates'])
+                  for status in ('matched', 'mismatch', 'unverifiable')}
+        prefix = movie['message'].partition(' Dateiprüfung:')[0]
+        movie['message'] = (f"{prefix} Dateiprüfung: {counts['matched']} passend, {counts['mismatch']} abweichend, "
+                            f"{counts['unverifiable']} nicht prüfbar.")
+
     def _assert_reference(self, job_id, candidate_id, ref):
         with self.worker.lock:
             if (not isinstance(job_id, str) or not isinstance(candidate_id, str) or not self._job
@@ -1198,6 +1223,119 @@ class QuiSearchManager:
                     or ref['job_id'] != job_id or ref['binding'] != self._binding()
                     or time.monotonic() >= ref['expires']):
                 raise ClientError('Trefferfreigabe abgelaufen oder nicht mehr für diesen Suchauftrag gültig. Erneut suchen.')
+
+    def replace_nfo(self, job_id, candidate_id, release, filename, size, crc):
+        """One explicit action on a current Radarr conflict, never on a history record."""
+        with self.worker.lock:
+            if self.worker.state.get('running') or self.thread and self.thread.is_alive():
+                raise ClientError('Es läuft bereits ein Vorgang. Bitte dessen Abschluss abwarten.')
+            if self.imports is None or not self.config.repair_enabled:
+                raise PermissionError('Für den NFO-Austausch müssen die Schreibfunktionen aktiviert sein.')
+            self._prune_refs()
+            ref = self._refs.get(candidate_id)
+            self._assert_reference(job_id, candidate_id, ref)
+            job = self._job
+            if (job['running'] or job['library'] != 'radarr' or ref['proof'] is not self._active_proof
+                    or not ref.get('nfo_signature') or not ref.get('conflict_hash')):
+                raise ClientError('Für diesen Treffer ist kein aktueller Radarr-NFO-Konflikt verfügbar.')
+            matches = [(movie, candidate) for movie in job['movies'] for candidate in movie['candidates']
+                       if movie['movie_id'] == ref['movie_id'] and candidate['id'] == candidate_id]
+            if len(matches) != 1:
+                raise KeyError
+            movie, candidate = matches[0]
+            check = candidate['verification']
+            nfos = [row for row in check.get('diagnostics', {}).get('files', []) if row['kind'] == 'nfo']
+            if (not check.get('nfo_conflict') or len(nfos) != 1 or nfos[0]['length'] != size
+                    or not srrdb.valid_download(filename, size, crc)):
+                raise ClientError('Die Auswahl passt nicht zur erwarteten NFO dieses Torrents.')
+            name = srrdb.corrected_release(check.get('srrdb_release') or candidate['title'], release)
+            selection = dict(release=name, filename=filename, size=size, crc=crc)
+            self._check_nfo_write(ref)
+            self._stop.clear()
+            # Keep the in-flight flag transient. A restart must never replay a write.
+            job['srrdb_action'] = dict(candidate_id=candidate_id, status='running', bytes_done=0, bytes_total=0,
+                                       message='Torrent und NFO werden abgerufen.')
+            self.worker.state = dict(running=True, library='radarr', kind='qui_search', phase='qui_verify',
+                current=0, total=1, detail=job['srrdb_action']['message'], movie_id=ref['movie_id'],
+                movie_title=movie['title'], cancellable=True, cancel_requested=False, error=None)
+            self.thread = threading.Thread(target=self._run_nfo, args=(ref, movie, candidate, selection),
+                                           daemon=True, name='linkcheck-srrdb-nfo')
+            self.worker.thread = self.thread
+            try:
+                self.thread.start()
+            except Exception:
+                self.thread = self.worker.thread = None
+                job.pop('srrdb_action')
+                self._worker_state()
+                raise ClientError('Die NFO-Prüfung konnte nicht gestartet werden.') from None
+            return self.status()
+
+    def _check_nfo_write(self, ref):
+        self.imports._check_enabled(plan=dict(library='radarr', movie_id=ref['movie_id'],
+                                              infohash=ref['conflict_hash']))
+
+    def _run_nfo(self, ref, movie, candidate, selection):
+        job_id, candidate_id = ref['job_id'], candidate['id']
+        action = self._job['srrdb_action']
+
+        def progress(update):
+            _check_cancel(self._stop)
+            with self.worker.lock:
+                counts = dict(bytes_done=update['bytes_done'], bytes_total=update['bytes_total'])
+                action.update(message='Alle Torrent-Dateien werden mit der neuen NFO geprüft.', **counts)
+                self.worker.state.update(detail=action['message'], **counts)
+
+        status, message = 'failed', 'Die NFO konnte nicht sicher geprüft werden. Bitte erneut suchen.'
+        try:
+            planned = next(row for row in ref['proof']['movies'] if row['raw']['id'] == ref['movie_id'])
+            client = QuiSearchClient(self.config)
+            try:
+                self._unchanged_indexers(ref['proof'], client)
+                raw, library = self._verification_library(planned)
+                data, metadata = self._download_reference(client, job_id, candidate_id, ref, cancel=self._stop)
+            finally:
+                client.close()
+            if metadata['infohash'] != ref['conflict_hash']:
+                raise ClientError('Der Torrent hat sich seit der Suche geändert. Bitte erneut suchen.')
+            with verified_replacement(self.config, data, metadata, raw, library, planned['saved']['path'],
+                                      ref['nfo_signature'], selection, progress, self._stop) as (diagnostics, commit):
+                self._verification_library(planned)
+                with self.worker.lock:
+                    self._assert_reference(job_id, candidate_id, ref)
+                    self._check_nfo_write(ref)
+                    verified = self._verification('matched', 'Alle Torrent-Dateien einschließlich der neuen NFO sind bestätigt.',
+                        verified_bytes=metadata['total_length'], film_complete=True, complete=True, diagnostics=diagnostics)
+                    cleanup_warning = commit()
+                    candidate['verification'] = verified
+                    old_signature = ref.pop('nfo_signature')
+                    for other in movie['candidates']:
+                        sibling = self._refs.get(other['id'])
+                        if sibling and sibling.get('nfo_signature') == old_signature:
+                            sibling.pop('nfo_signature')
+                            other['verification'] = self._verification('unverifiable',
+                                'Die zugehörige NFO wurde ausgetauscht. Bitte den Treffer erneut prüfen.')
+                    self._update_verification_counts(movie)
+                    status = 'success'
+                    message = f"Torrent vollständig bestätigt. {selection['filename']} neben dem Film abgelegt."
+                    if cleanup_warning:
+                        status = 'warning'
+                        message += ' ' + cleanup_warning
+        except _Cancelled:
+            status, message = 'cancelled', 'Prüfung abgebrochen. Die bisherige NFO bleibt erhalten.'
+        except ClientError as error:
+            message = self._safe(str(error), 500)
+        except Exception as error:
+            logger.warning('NFO replacement failed (%s)', type(error).__name__)
+        finally:
+            with self.worker.lock:
+                action.update(status=status, message=message)
+                try:
+                    self._save()
+                    if status in ('success', 'warning'):
+                        update_search_history(self.store, movie, self.config)
+                except Exception:
+                    action['message'] += ' Der Status konnte nicht vollständig gespeichert werden.'
+                self._worker_state()
 
     def candidate_torrent(self, job_id, candidate_id):
         with self.worker.lock:
@@ -1215,9 +1353,9 @@ class QuiSearchManager:
                 selection = self._selection(ref.get('episode_files') or [ref['movie_id']], scope['tracker_ids'],
                                             scope['library'], ref.get('series_scope'))
                 self._proof(selection, client)
-                data = self._download_reference(client, job_id, candidate_id, ref)
+                data, metadata = self._download_reference(client, job_id, candidate_id, ref)
                 if scope['library'] == 'sonarr':
-                    if ref['verified_hash'] != parse_torrent(data)['infohash']:
+                    if ref['verified_hash'] != metadata['infohash']:
                         raise ClientError('Nur der vollständig geprüfte Sonarr-Treffer kann übernommen werden.')
                     if ref.get('series_scope'):
                         return None, data, 'sonarr', dict(ref['series_scope'])

@@ -425,6 +425,7 @@ def create_app(config=None, store=None, scanner=None):
             config, registry = updated, next_registry
             store.configure_torrent_backend(updated)
             manager.config = updated
+            app.extensions['linkcheck_cross_repair'].reset()
             vault.reset()
             releases.reset()
             tag_jobs.reset()
@@ -701,6 +702,66 @@ def create_app(config=None, store=None, scanner=None):
         if not isinstance(data, dict) or set(data) != {'job_id'} or not qui_token(data['job_id']):
             return jsonify(error='Den laufenden Suchauftrag auswählen.'), 400
         return search_response(lambda: qui_search.stop(data['job_id']))
+
+    @app.post('/api/qui/search/srrdb')
+    def qui_search_srrdb():
+        from .clients import ClientError
+        from .history import sanitize_candidate_verification
+        from .srrdb import corrected_release, lookup_nfos
+
+        data = request.get_json(silent=True)
+        keys = set(data) - {'release'} if isinstance(data, dict) else set()
+        current = (keys == {'job_id', 'candidate_id'} and qui_token(data['job_id'])
+                   and qui_token(data['candidate_id']))
+        archived = (keys == {'history_id', 'position'} and type(data['history_id']) is int
+                    and 1 <= data['history_id'] < 1 << 63 and type(data['position']) is int
+                    and 0 <= data['position'] < 100)
+        if (request.args or not (current or archived)
+                or 'release' in data and (not isinstance(data['release'], str) or not 1 <= len(data['release']) <= 255)):
+            return jsonify(error='Genau einen Suchtreffer für die srrDB-Abfrage auswählen.'), 400
+
+        def lookup():
+            # Only an existing conflict can be queried. A manual correction
+            # is used for this request only and never changes the search job.
+            if current:
+                job = qui_search.status()
+                if job.get('job_id') != data['job_id']:
+                    raise KeyError
+                matches = [row for movie in job.get('movies', []) for row in movie.get('candidates', [])
+                           if row.get('id') == data['candidate_id']]
+                if len(matches) != 1:
+                    raise KeyError
+                candidate = matches[0]
+            else:
+                event = store.get_history(data['history_id'])
+                if not event or event.get('kind') != 'qui':
+                    raise KeyError
+                rows = event.get('details', {}).get('qui_search_result', {}).get('candidates', [])
+                if not isinstance(rows, list) or data['position'] >= len(rows):
+                    raise KeyError
+                candidate = rows[data['position']]
+            verification = sanitize_candidate_verification(candidate.get('verification'))
+            if not verification or not verification.get('nfo_conflict'):
+                raise ClientError('Die srrDB-Abfrage ist nur für Treffer mit NFO-Konflikt verfügbar.')
+            name = verification.get('srrdb_release') or candidate.get('title')
+            if 'release' in data:
+                name = corrected_release(name, data['release'])
+            return lookup_nfos(name)
+
+        return search_response(lookup)
+
+    @app.post('/api/qui/search/srrdb/replace')
+    def qui_search_replace_nfo():
+        from .srrdb import valid_download
+
+        data = request.get_json(silent=True)
+        if (request.args or not isinstance(data, dict)
+                or set(data) != {'job_id', 'candidate_id', 'release', 'filename', 'size', 'crc'}
+                or not qui_token(data['job_id']) or not qui_token(data['candidate_id'])
+                or not isinstance(data['release'], str) or not 1 <= len(data['release']) <= 255
+                or not valid_download(data['filename'], data['size'], data['crc'])):
+            return jsonify(error='Eine gültige srrDB-NFO und einen aktuellen Radarr-Treffer auswählen.'), 400
+        return search_response(lambda: qui_search.replace_nfo(**data), code=202)
 
     @app.post('/api/qui/search/import')
     def qui_search_import():

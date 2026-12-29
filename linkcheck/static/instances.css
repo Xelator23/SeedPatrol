@@ -47,8 +47,9 @@
   align-items: center;
 }
 .pending-removal .instance-tags { display: none; }
-.library-tools { grid-column: 1/-1; }
-#library-tags-open {
+.library-tools { grid-column: 1/-1; width: 100%; }
+.library-tools .action-hint { flex-basis: 100%; }
+.library-tools button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -63,8 +64,8 @@
   border: 0;
   border-radius: 6px;
 }
-#library-tags-open:enabled:hover { background: var(--theme-soft); }
-#library-tags-open svg { width: 15px; height: 15px; flex: none; }
+.library-tools button:enabled:hover { background: var(--theme-soft); }
+.library-tools button svg { width: 15px; height: 15px; flex: none; }
 #library-tags-list { overflow-wrap: anywhere; }
 #library-tags-list .tag-add { color: var(--theme-good); }
 #library-tags-list .tag-remove { color: var(--theme-warn); }
@@ -80,7 +81,7 @@
 .torrent-import-tag:has([data-locked]:checked) { color: var(--cyan); }
 @media (max-width: 500px) {
   #library-tags-dialog .repair-actions:has(button:not([hidden])) { bottom: -16px; }
-  #library-tags-open { min-height: 36px; }
+  .library-tools button { min-height: 36px; }
   .instance-tags { padding: 10px; }
 }
 @media (min-width: 681px) and (max-width: 1010px) {

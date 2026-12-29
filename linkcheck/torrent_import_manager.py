@@ -424,7 +424,8 @@ class TorrentImportManager:
                                  plan['category'], plan['tags'], plan.get('library', 'radarr'), scope)
         if self.scans.cancel.is_set():
             return False
-        keys = ('source', 'target', 'relative_path', 'length', 'kind', 'source_signature', 'sha256', 'already_linked')
+        keys = ('source', 'target', 'relative_path', 'length', 'kind', 'source_signature', 'sha256', 'already_linked',
+                'torrent_anchor')
         def claims(value):
             return [tuple(row.get(key) for key in keys) for row in value.get('files', [])]
         if (claims(fresh) != claims(plan) or fresh.get('missing_files', []) != plan.get('missing_files', [])

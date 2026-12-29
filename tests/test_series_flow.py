@@ -195,6 +195,17 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertTrue(all(c.args[1] == [11] for c in self.search.search_tv.call_args_list))
         self.assertEqual(self.client.get('/api/history?kind=qui&library=sonarr').json['items'][0]['status'], 'error')
 
+    def test_episode_with_sample_is_still_checked_as_one_episode(self):
+        self.search.data = season_torrent([self.content[0], b'clip'], [b'Original.S02E03.mkv', b'sample.mkv'])
+        job = self.start_search([1], episode_only=True)
+        candidate = job['movies'][0]['candidates'][0]
+        self.assertEqual(candidate['verification']['status'], 'unverifiable')
+        self.assertFalse(candidate['import_available'])
+        rows = candidate['verification']['diagnostics']['files']
+        self.assertEqual([(r['kind'], r['status']) for r in rows], [('video', 'partial'), ('sample', 'missing')])
+        self.assertEqual(rows[0]['verified_bytes'], 8)
+        self.assertEqual([call.args[2:] for call in self.search.search_tv.call_args_list], [(2, 3)])
+
     def test_explicit_episode_never_queries_or_hashes_pack(self):
         # Even if the indexer includes a pack in an episode response, no
         # other video in the directory should be verified or offered.

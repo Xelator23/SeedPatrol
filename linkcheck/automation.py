@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import jsonify, request
 
 from . import instances, seedvault_tags
+from .cross_repair_jobs import CrossRepairJobs, register_cross_repair
 
 logger = logging.getLogger(__name__)
 _KEY = 'scan_automation'
@@ -80,6 +81,7 @@ class ScanAutomation:
         self.wake = threading.Event()
         self.stopping = threading.Event()
         self.current = None
+        self.cross_repair = CrossRepairJobs(self)
         with self.store.lock:
             self.data = self.store._get(_KEY, dict(timezone='', schedules={}))
         for row in self.data['schedules'].values():
@@ -159,11 +161,12 @@ class ScanAutomation:
 
     def _finish(self, now):
         key, job = self.current
-        row = self.data['schedules'].get(key)
-        if row:
-            status = {'complete': 'success', 'cancelled': 'cancelled'}.get(job['phase'], 'error')
-            if status == 'success' and job.get('action_partial'):
-                status = 'partial'
+        status = {'complete': 'success', 'cancelled': 'cancelled'}.get(job['phase'], 'error')
+        if status == 'success' and job.get('action_partial'):
+            status = 'partial'
+        if key.startswith('cross:'):
+            self.cross_repair.finish(key.removeprefix('cross:'), status, job.get('last_report', ''), now)
+        elif row := self.data['schedules'].get(key):
             # Skip slots covered by this same long-running scan.
             due = row['next_run']
             if due and datetime.fromisoformat(due) <= now:
@@ -179,13 +182,21 @@ class ScanAutomation:
                     return 2
                 self._finish(now)
             targets = self._targets()
-            queue = sorted((datetime.fromisoformat(row['next_run']), key)
-                           for key, row in self.data['schedules'].items() if key in targets and row['enabled'])
-            for due, key in queue:
+            queue = [(datetime.fromisoformat(row['next_run']), key)
+                     for key, row in self.data['schedules'].items() if key in targets and row['enabled']]
+            queue.extend((due, 'cross:' + key) for due, key in self.cross_repair.due(targets))
+            for due, key in sorted(queue):
                 if due > now:
                     return min((due - now).total_seconds(), 60)
                 if self.manager.state['running'] or self.busy():
                     return 5
+                if key.startswith('cross:'):
+                    if self.cross_repair.has_preview():
+                        continue
+                    job = self.cross_repair.scheduled(key.removeprefix('cross:'), now)
+                    if job:
+                        self.current = key, job
+                    return 2
                 # Defer only SeedVault while a takeover preview is open.
                 if key != 'seedvault' or not self.vault.plan or self.vault.plan['expires'] <= time.monotonic():
                     break
@@ -244,6 +255,7 @@ class ScanAutomation:
 def register_automation(app, manager, vault, registry, busy, actions):
     scheduler = ScanAutomation(manager, vault, registry, busy, actions)
     app.extensions['linkcheck_automation'] = scheduler
+    register_cross_repair(app, scheduler.cross_repair)
 
     @app.get('/api/automation')
     def automation_status():

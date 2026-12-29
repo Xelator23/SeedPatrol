@@ -7,6 +7,7 @@ import re
 import stat
 import time
 
+from .candidate_files import Choices, assemble
 from .clients import ClientError, RadarrClient
 from .series_scope import in_scope, series_scope_title, validate_series_scope
 from .sonarr import SonarrClient
@@ -45,15 +46,22 @@ def require_writable_destination(path):
                           'und die Containerkonfiguration übernehmen. Danach den Import neu vorbereiten.')
 
 
+class _MissingProof(ClientError):
+    """Only a partial diagnosis is possible. Never an import approval."""
+
+
 class _ContentMismatch(ClientError):
-    def __init__(self, message, sources):
+    def __init__(self, message, sources, *, piece_index=None, video=None):
+        self.video = video
+        self.piece_index = piece_index
         super().__init__(message)
         self.sources = sources
 
 
 class _Sources:
     """The common source boundary has no destination or write requirements."""
-    def __init__(self, config, library='radarr'):
+    def __init__(self, config, library='radarr', *, evidence=None):
+        self.config, self.evidence = config, evidence
         self.data = _absolute(config.data_root, 'DATA_ROOT')
         if library not in ('radarr', 'sonarr'):
             raise ClientError('Unbekannte Bibliothek.')
@@ -68,19 +76,22 @@ class _Sources:
         _Planner.directory(path.parent)
         return _inspect(path, self.data, (self.movies,))
 
+    def separate_torrent_root(self):
+        torrents = _absolute(self.config.torrent_root, 'TORRENT_ROOT')
+        if (not _under(torrents, self.data) or _under(self.movies, torrents) or _under(torrents, self.movies)):
+            raise ClientError('Film- und Torrent-Ordner müssen getrennt im Datenordner liegen.')
+        _Planner.directory(torrents)
+        return torrents
+
 
 class _Paths(_Sources):
     def __init__(self, config, save_path, library='radarr'):
         super().__init__(config, library)
-        self.torrents = _absolute(config.torrent_root, 'TORRENT_ROOT')
-        if (not _under(self.movies, self.data) or not _under(self.torrents, self.data)
-                or _under(self.movies, self.torrents) or _under(self.torrents, self.movies)):
-            raise ClientError('Film- und Torrent-Ordner müssen getrennt im Datenordner liegen.')
+        self.torrents = self.separate_torrent_root()
         self.save = _absolute(save_path, 'Torrent-Speicherpfad')
         if not _under(self.save, self.torrents):
             raise ClientError('Der Torrent-Speicherpfad muss innerhalb von TORRENT_ROOT liegen.')
         _Planner.directory(self.movies)
-        _Planner.directory(self.torrents)
         self.directory(self.save)
         require_writable_destination(self.save)
 
@@ -179,6 +190,24 @@ def _emit(progress, current, total, detail, **extra):
         progress(dict(phase='import_verify', current=current, total=total, detail=detail, **extra))
 
 
+def _reader(paths, files):
+    """Only companions may come from a torrent anchored to a library video."""
+    if not any('torrent_anchor' in item for item in files):
+        return lambda item: paths.source(item.get('source'))
+    from .linked_inventory import checked_source
+
+    videos = [paths.source(item.get('source')) for item in files if item.get('kind') == 'video']
+
+    def read(item):
+        if 'torrent_anchor' not in item:
+            return paths.source(item.get('source'))
+        if item.get('kind') == 'video':
+            raise ClientError('Hauptvideos müssen aus der Bibliothek stammen.')
+        return checked_source(paths.config, item, videos)
+
+    return read
+
+
 def _verify(config, plan, progress, cancel, preparing=False, *, source_only=False):
     if not isinstance(plan, dict):
         raise ClientError('Ungültiger Torrent-Importplan.')
@@ -202,7 +231,7 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
                         or item.get('kind') == 'subtitle' and PurePosixPath(item['relative_path']).suffix.casefold() in _SUBTITLE)
                 or type(item.get('length')) is not int or item['length'] <= 0
                 or item['length'] != original_by_path[item['relative_path']]['length']):
-            raise ClientError('Nur tatsächlich fehlende NFO- oder Untertiteldateien dürfen zum Nachladen vorgesehen werden.')
+            raise _MissingProof('Nur tatsächlich fehlende NFO- oder Untertiteldateien dürfen zum Nachladen vorgesehen werden.')
         missing_by_path[item['relative_path']] = item
         if not source_only:
             paths.missing_destination(item['relative_path'])
@@ -212,7 +241,7 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
         raise ClientError('Die vorhandenen und fehlenden Dateien bilden nicht die ursprüngliche Torrent-Struktur ab.')
     missing_bytes = sum(item['length'] for item in missing)
     if missing_bytes * 100 > metadata['total_length']:
-        raise ClientError('Eine Begleitdatei fehlt: Mindestens 99 % der gesamten Torrentdaten müssen bereits vorhanden sein.')
+        raise _MissingProof('Eine Begleitdatei fehlt: Mindestens 99 % der gesamten Torrentdaten müssen bereits vorhanden sein.')
     # Every byte that will share a Radarr inode must have a complete torrent-piece proof.
     # Unknown sidecar bytes must never cause a mixed piece to be silently skipped.
     offsets, offset, previous_missing = {}, 0, None
@@ -221,7 +250,7 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
         is_missing = original['relative_path'] in missing_by_path
         if original['length']:
             if previous_missing is not None and previous_missing != is_missing and offset % metadata['piece_length']:
-                raise ClientError('Eine fehlende Begleitdatei teilt ein Torrent-Piece mit einer vorhandenen Datei. '
+                raise _MissingProof('Eine fehlende Begleitdatei teilt ein Torrent-Piece mit einer vorhandenen Datei. '
                                   'Deren vollständiger Inhalt ist deshalb noch nicht sicher prüfbar.')
             previous_missing = is_missing
         offset += original['length']
@@ -250,6 +279,7 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
                 or scope is None and video_folders != {movie_parent}
                 or any(not _under(folder, movie_parent) for folder in video_folders)):
             raise ClientError('Die Folgendateien müssen eindeutig derselben Sonarr-Auswahl zugeordnet sein.')
+    read_source = _reader(paths, files)
     checked = []
     for item, original in zip(files, originals):
         _check_cancel(cancel)
@@ -258,15 +288,15 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
                 or item.get('kind') not in {'video', 'subtitle', 'nfo', 'other'}
                 or not source_only and type(item.get('already_linked')) is not bool):
             raise ClientError('Eine Datei des Importplans stimmt nicht mit dem Torrent überein.')
-        source = paths.source(item.get('source'))
-        if scope is not None:
+        source = read_source(item)
+        if 'torrent_anchor' not in item and scope is not None:
             if (not _under(source.path, movie_parent)
                     or len(source.path.relative_to(movie_parent).parts) > 5
                     or not (any(parent in video_folders for parent in source.path.parents)
                             or 'season' not in scope and item['kind'] == 'nfo' and source.path.parent == movie_parent)):
                 raise ClientError('Eine Importquelle liegt außerhalb der gewählten Serie oder Staffel.')
-        elif (not _under(source.path, movie_parent)
-              or len(source.path.relative_to(movie_parent).parts) > 4):
+        elif 'torrent_anchor' not in item and (not _under(source.path, movie_parent)
+                                                or len(source.path.relative_to(movie_parent).parts) > 4):
             raise ClientError('Importquellen müssen aus demselben Radarr-Filmordner stammen.')
         if source.st.st_size != item['length'] or source.signature != item.get('source_signature'):
             raise ClientError('Eine Quelldatei hat sich seit der Vorschau geändert. Erneut vorbereiten.')
@@ -287,7 +317,8 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
         nonlocal piece, piece_used, piece_index
         expected = metadata['pieces'][piece_index * 20:(piece_index + 1) * 20]
         if piece.digest() != expected:
-            raise _ContentMismatch(f'Torrent-Piece {piece_index + 1} stimmt nicht überein. Es werden keine Hardlinks angelegt.', checked)
+            raise _ContentMismatch(f'Torrent-Piece {piece_index + 1} stimmt nicht überein. Es werden keine Hardlinks angelegt.',
+                                   checked, piece_index=piece_index)
         piece_index += 1
         piece_used = 0
         piece = hashlib.sha1()
@@ -303,12 +334,12 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
               bytes_done=completed - skipped, bytes_total=metadata['total_length'] - missing_bytes)
         file_hash = hashlib.sha256()
         with _Directory(source.path.parent) as directory:
-            current = paths.source(source.path)
+            current = read_source(item)
             if current.signature != source.signature:
                 raise ClientError('Eine Quelldatei wurde vor dem Lesen verändert.')
             fd = directory.open(source.path.name, os.O_RDONLY)
             try:
-                opened = _File(source.path, os.fstat(fd), paths.data, (paths.movies,))
+                opened = _File(source.path, os.fstat(fd), paths.data, source.allowed_roots)
                 if not _descriptor_matches(source.st, opened.st):
                     raise ClientError('Eine Quelldatei wurde während des Öffnens verändert.')
                 remaining = item['length']
@@ -330,8 +361,8 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
                         _emit(progress, index, len(files), f'Torrent-Pieces prüfen: {source.path.name}',
                               bytes_done=completed - skipped, bytes_total=metadata['total_length'] - missing_bytes)
                         last_report = now
-                after_fd = _File(source.path, os.fstat(fd), paths.data, (paths.movies,))
-                if os.read(fd, 1) or after_fd.signature != opened.signature or paths.source(source.path).signature != source.signature:
+                after_fd = _File(source.path, os.fstat(fd), paths.data, source.allowed_roots)
+                if os.read(fd, 1) or after_fd.signature != opened.signature or read_source(item).signature != source.signature:
                     raise ClientError('Eine Quelldatei wurde während der Torrent-Prüfung verändert.')
             finally:
                 os.close(fd)
@@ -350,7 +381,7 @@ def _verify(config, plan, progress, cancel, preparing=False, *, source_only=Fals
         raise ClientError('Der Torrent konnte nicht vollständig geprüft werden.')
     for item, source in zip(files, checked):
         _check_cancel(cancel)
-        current = paths.source(source.path)
+        current = read_source(item)
         if current.signature != source.signature:
             raise ClientError('Eine Quelldatei wurde während der Gesamtprüfung verändert.')
         if not source_only:
@@ -389,7 +420,8 @@ def _match_sources(paths, metadata, movie, library, expected_path, cancel):
         raise _ContentMismatch(f'Die Hauptvideodatei hat eine andere Größe: Torrent {torrent_size} Byte, '
                           f'Radarr {radarr_size} Byte (Differenz {difference} Byte). '
                           'Die Filmgröße muss exakt übereinstimmen. '
-                          'Die 99-%-Regel gilt nur für fehlende NFO-/Untertiteldateien, nicht für den Film.', [source])
+                          'Die 99-%-Regel gilt nur für fehlende NFO-/Untertiteldateien, nicht für den Film.',
+                          [source], video=videos[0]['relative_path'])
     main = videos[0]
     torrent_video = PurePosixPath(main['relative_path'])
     other_movies = []
@@ -403,43 +435,21 @@ def _match_sources(paths, metadata, movie, library, expected_path, cancel):
                 if _under(other_parent, source.path.parent):
                     other_movies.append(other_parent)
     inventory = _inventory(paths, source.path.parent, other_movies, cancel)
-    files, missing_files = [], []
-    for item in metadata['files']:
-        _check_cancel(cancel)
-        relative = PurePosixPath(item['relative_path'])
+
+    def choices_for(relative, length):
+        names = {relative.name}
         extension = relative.suffix.casefold()
-        kind = ('video' if item is main else 'subtitle' if extension in _SUBTITLE else
-                'nfo' if extension == '.nfo' else 'other')
-        if item is main:
-            candidate = source
-        else:
-            possible = [file for file in inventory if file.path != source.path and file.st.st_size == item['length']]
-            matched = [file for file in possible if file.path.name == relative.name]
-            if not matched and kind == 'nfo':
-                # Renaming by Radarr does not change content. A single NFO of
-                # the expected size is only a candidate: _verify below must
-                # still prove every original torrent piece before any writes.
-                matched = [file for file in possible if file.path.suffix.casefold() == '.nfo']
-            subtitle_names = {relative.name.casefold()}
-            if kind == 'subtitle':
-                suffix = _sidecar_suffix(relative, torrent_video, [torrent_video])
-                if suffix is not None:
-                    expected = source.path.stem + suffix + extension
-                    subtitle_names.add(expected.casefold())
-                    if not matched:
-                        matched = [file for file in possible if file.path.name == expected]
-            absent_nfo = kind == 'nfo' and not any(file.path.suffix.casefold() == '.nfo' for file in inventory)
-            absent_subtitle = kind == 'subtitle' and not any(file.path.name.casefold() in subtitle_names for file in inventory)
-            if not matched and (absent_nfo or absent_subtitle):
-                missing_files.append(dict(relative_path=item['relative_path'], length=item['length'], kind=kind))
-                continue
-            if len(matched) != 1:
-                raise ClientError(f'Torrent-Datei fehlt im Filmordner oder ist nicht eindeutig: {relative.name}')
-            candidate = matched[0]
-        files.append(dict(source=str(candidate.path), relative_path=item['relative_path'],
-                          length=item['length'], kind=kind, source_signature=candidate.signature,
-                          sha256=''))
-    return files, missing_files
+        if extension in _SUBTITLE:
+            suffix = _sidecar_suffix(relative, torrent_video, [torrent_video])
+            if suffix is not None:
+                names.add(source.path.stem + suffix + extension)
+        choices = Choices(relative, length, names)
+        for file in inventory:
+            if file.identity != source.identity:
+                choices.add(file, sample=_sample(file.path.relative_to(source.path.parent)), strict_nfo=True)
+        return choices
+
+    return assemble(paths, metadata, {torrent_video: source}, choices_for, cancel)
 
 
 def _matched_episodes(live, saved, files, scope):
@@ -512,8 +522,9 @@ def prepare_import(config, store, movie_id, torrent_bytes, save_path, category, 
                 raise ClientError('Sonarr hat die Zuordnung geändert. Bitte erneut scannen.')
             files, missing_files = match_sources(paths, metadata, movie, live, previous[0]['path'], cancel)
             title = movie.get('title') or previous[0].get('title') or f'Film {movie_id}'
+        read_source = _reader(paths, files)
         for item in files:
-            target, linked = paths.destination(item['relative_path'], paths.source(item['source']))
+            target, linked = paths.destination(item['relative_path'], read_source(item))
             item.update(target=str(target), already_linked=linked)
         for item in missing_files:
             paths.missing_destination(item['relative_path'])

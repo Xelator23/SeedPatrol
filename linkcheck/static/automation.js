@@ -1,6 +1,7 @@
 'use strict';
 
-function createAutomationSettings({ $, api, errorText, state }) {
+function createAutomationSettings(deps) {
+  const { $, api, errorText, state } = deps;
   const form = $('automation-form'), fields = $('automation-fields'), zone = $('automation-timezone');
   const list = $('automation-rows'), feedback = $('automation-feedback'), error = $('automation-error');
   const labels = {
@@ -10,6 +11,10 @@ function createAutomationSettings({ $, api, errorText, state }) {
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   let saved = null, loading = false, saving = false, dirty = false, conflict = false;
   let generation = 0;
+  const crossRepair = createCrossRepair({ ...deps, labels, updateTab, dateFormatter });
+  function updateTab() {
+    $('settings-tab-automation').classList.toggle('has-changes', dirty || crossRepair.hasUnsavedChanges());
+  }
 
   function settings(data) {
     return {
@@ -78,19 +83,21 @@ function createAutomationSettings({ $, api, errorText, state }) {
     fields.disabled = !saved || saving;
     $('automation-reload').disabled = saving || loading;
     $('automation-save').disabled = saving || conflict || !dirty;
-    $('settings-tab-automation').classList.toggle('has-changes', dirty);
+    updateTab();
     $('automation-interval-note').hidden = !list.querySelector('[data-field="hours"]:enabled');
   }
   function notice(message = '') {
     error.textContent = message;
     error.hidden = !message;
   }
-  function updateStatus() {
-    const stored = settings(saved), changes = draft();
+  function dateFormatter() {
     let formatter;
-    try { formatter = new Intl.DateTimeFormat('de-DE', { timeZone: stored.timezone, dateStyle: 'medium', timeStyle: 'short' }); }
+    try { formatter = new Intl.DateTimeFormat('de-DE', { timeZone: saved?.timezone || localZone, dateStyle: 'medium', timeStyle: 'short' }); }
     catch { /* Older browsers may not recognize every zone in the server's timezone database. */ }
-    const date = value => formatter ? formatter.format(new Date(value)) : new Date(value).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    return value => formatter ? formatter.format(new Date(value)) : new Date(value).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  }
+  function updateStatus() {
+    const stored = settings(saved), changes = draft(), date = dateFormatter();
     saved.schedules.forEach((item, index) => {
       const row = list.children[index];
       row.setAttribute('aria-label', item.label);
@@ -123,6 +130,7 @@ function createAutomationSettings({ $, api, errorText, state }) {
     dirty = conflict = false;
     notice();
     updateStatus();
+    crossRepair.updateStatus();
   }
   async function refresh(reset = false) {
     if (saving || loading || state.page !== 'settings' || $('settings-automation').hidden || document.hidden) return;
@@ -184,5 +192,8 @@ function createAutomationSettings({ $, api, errorText, state }) {
       notice(errorText(reason));
     } finally { saving = false; updateControls(); }
   });
-  return { refresh, hasUnsavedChanges: () => dirty || saving };
+  return {
+    refresh() { refresh(); crossRepair.refresh(); },
+    hasUnsavedChanges: () => dirty || saving || crossRepair.hasUnsavedChanges()
+  };
 }

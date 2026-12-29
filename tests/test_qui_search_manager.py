@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -13,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from linkcheck.clients import ClientError
 from linkcheck.config import Config
-from linkcheck.qui_search_manager import QuiSearchManager
+from linkcheck.qui_search_manager import QuiSearchManager, run_scheduled_search
 from linkcheck.scanner import _Cancelled
 from linkcheck.store import Store
 
@@ -137,9 +138,13 @@ class QuiSearchManagerTests(unittest.TestCase):
                 patch('linkcheck.torrent_import_fs.execute_import') as execute:
             result = self.start()
         check = result['movies'][0]['candidates'][0]['verification']
+        self.assertIn('Ein Suchkandidat gefunden.', result['movies'][0]['message'])
+        self.assertNotIn('ungeprüft', result['movies'][0]['message'])
         self.assertEqual((check['status'], check['film_complete'], check['complete'], check['verified_bytes']),
                          ('matched', True, True, 10))
         self.assertTrue(check['checked_at'])
+        self.assertEqual(check['diagnostics']['checked_bytes'], 10)
+        self.assertEqual(check['diagnostics']['files'][0]['status'], 'verified')
         self.assertEqual(len(self.client.auto_downloads), 1)
         self.assertEqual(self.client.downloads, [])
         self.assertFalse(self.config.repair_enabled)
@@ -174,6 +179,283 @@ class QuiSearchManagerTests(unittest.TestCase):
         verify.assert_not_called()
         self.assertEqual(self.client.auto_downloads, [])
 
+    def test_nfo_conflict_keeps_release_from_metainfo_and_original_indexer_title(self):
+        release = 'Nebel.Am.13.Teil.8.Der.Leuchtturm.GERMAN.1989.UNCUT.DL.1080p.BluRay.x264-DEMOHD'
+        title = ('Nebel am 13. Teil VIII - Der Leuchtturm 1989 UNCUT GERMAN DL 1080p '
+                 'BluRay DTS 2.0 x264-DEMOHD')
+        self.client.response['candidates'][0]['title'] = title
+        source = Path(self.snapshot['movies'][0]['path'])
+        source.with_name('demo-nebel08-1080.nfo').write_bytes(b'local')
+        content = b'local film' + b'x' * 7638
+        info = {b'name': release.encode(), b'files': [
+                    {b'path': [b'demo-nebel08-1080.mkv'], b'length': 10},
+                    {b'path': [b'demo-nebel08-1080.nfo'], b'length': 7638}],
+                b'piece length': 10, b'pieces': b''.join(hashlib.sha1(content[i:i + 10]).digest()
+                                                         for i in range(0, len(content), 10))}
+        self.client.data = bencode({b'announce': b'https://rocket.example/secret-passkey/announce', b'info': info})
+        with patch('linkcheck.srrdb._read') as lookup:
+            movie = self.start()['movies'][0]
+        lookup.assert_not_called()
+        self.assertEqual(len(self.client.auto_downloads), 1)
+        self.assertEqual(self.client.downloads, [])
+        event = self.store.get_history(movie['history_id'])
+        archived = event['details']['qui_search_result']['candidates'][0]
+        restored = QuiSearchManager(self.config, self.store, self.worker).status()['movies'][0]['candidates'][0]
+        for candidate in (movie['candidates'][0], archived, restored):
+            self.assertEqual(candidate['title'], title)
+            self.assertEqual(candidate['verification']['nfo_conflict'], 'confirmed')
+            self.assertEqual(candidate['verification']['srrdb_release'], release)
+            self.assertEqual(candidate['verification']['status'], 'unverifiable')
+            self.assertNotIn('secret-passkey', json.dumps(candidate))
+
+    def nfo_job(self, *, old=b'old', corrupt_video=False, linked=False):
+        (self.root / 'torrents').mkdir(exist_ok=True)
+        self.manager.config = replace(self.config, repair_enabled=True)
+        self.manager.imports = MagicMock()
+        self.video = Path(self.snapshot['movies'][0]['path'])
+        self.nfo = self.video.with_suffix('.nfo')
+        self.nfo.write_bytes(old)
+        if linked:
+            os.link(self.nfo, self.root / 'linked.nfo')
+        self.video.write_bytes(b'v' * 10001)
+        full = b'v' * 10000 + (b'x' if corrupt_video else b'v') + b'right'
+        info = {b'name': b'Film.2024.1080p-GROUP', b'files': [
+                    {b'path': [b'release.mkv'], b'length': 10001},
+                    {b'path': [b'release.nfo'], b'length': 5}],
+                b'piece length': 100, b'pieces': b''.join(hashlib.sha1(full[i:i + 100]).digest()
+                                                          for i in range(0, len(full), 100))}
+        self.client.data = bencode({b'announce': b'https://rocket.example/secret/announce', b'info': info})
+        job = self.start()
+        candidate = job['movies'][0]['candidates'][0]
+        self.assertEqual(candidate['verification'].get('nfo_conflict'), 'probable', candidate)
+        self.assertTrue(candidate.get('srrdb_available'))
+        self.assertNotIn('_nfo_signature', json.dumps(job))
+        return dict(job_id=job['job_id'], candidate_id=candidate['id'], release='Film.2024.1080p-GROUP',
+                    filename='release.nfo', size=5, crc='AABBCCDD')
+
+    def run_nfo(self, selection):
+        started = self.manager.replace_nfo(**selection)
+        self.assertTrue(started['running'])
+        self.manager.thread.join(4)
+        self.assertFalse(self.manager.thread.is_alive())
+        self.assertFalse(self.worker.state['running'])
+        job = self.manager.status()
+        expected = self.nfo.with_name(selection['filename']) if job['srrdb_action']['status'] == 'success' else self.nfo
+        self.assertEqual(set(self.nfo.parent.iterdir()), {expected, self.video})
+        return job
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'right')
+    def test_srrdb_applies_only_after_all_pieces_and_updates_live_and_archived_counts(self, download):
+        selection = self.nfo_job()
+        from linkcheck.torrent_import_plan import _verify
+        observed = []
+
+        def verify(*args, **kwargs):
+            observed.append(self.nfo.read_bytes())
+            result = _verify(*args, **kwargs)
+            observed.append(self.nfo.read_bytes())
+            return result
+
+        with patch('linkcheck.srrdb_repair._verify', side_effect=verify):
+            job = self.run_nfo(selection)
+        self.assertEqual(observed, [b'old', b'old'])
+        self.assertEqual(job['srrdb_action']['status'], 'success', job)
+        self.assertIn('release.nfo', job['srrdb_action']['message'])
+        self.assertFalse(self.nfo.exists())
+        self.assertEqual(self.nfo.with_name('release.nfo').read_bytes(), b'right')
+        self.assertEqual(self.video.read_bytes(), b'v' * 10001)
+        movie = job['movies'][0]
+        self.assertIn('1 passend', movie['message'])
+        event = self.store.get_history(movie['history_id'])
+        self.assertIn('1 passend', event['summary'])
+        for item in (movie['candidates'][0], event['details']['qui_search_result']['candidates'][0]):
+            self.assertNotIn('srrdb_available', item)
+            self.assertNotIn('nfo_conflict', item['verification'])
+            self.assertEqual(item['verification']['status'], 'matched')
+            self.assertTrue(item['verification']['complete'])
+            self.assertEqual(item['verification']['diagnostics']['checked_bytes'], 10006)
+            self.assertEqual(item['verification']['diagnostics']['files'][1]['source'], 'library')
+        with self.assertRaises(ClientError):
+            self.manager.replace_nfo(**selection)
+        download.assert_called_once_with('Film.2024.1080p-GROUP', 'release.nfo', 5, 'AABBCCDD')
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'right')
+    def test_srrdb_keeps_original_name_while_import_uses_torrent_name(self, download):
+        from linkcheck import torrent_import_plan as plan, torrent_import_fs as imp
+        from tests.test_torrent_import_fs import FakeQbit
+
+        selection = self.nfo_job()
+        selection['filename'] = 'demo-nebel08-1080.nfo'
+        job = self.run_nfo(selection)
+        self.assertEqual(job['srrdb_action']['status'], 'success')
+        verification = job['movies'][0]['candidates'][0]['verification']
+        self.assertEqual(verification['diagnostics']['files'][1]['source'], 'renamed')
+        original = self.nfo.with_name(selection['filename'])
+        self.assertEqual(original.read_bytes(), b'right')
+        self.assertFalse(self.nfo.exists())
+        config = self.manager.config
+        Path(config.config_dir).mkdir(exist_ok=True)
+        with patch.object(plan, 'RadarrClient', return_value=self.radarr):
+            prepared = plan.prepare_import(config, self.store, 1, self.client.data, str(self.root / 'torrents' / 'test'),
+                                           'Movies', ['checked'], None, threading.Event())
+        with patch.object(imp, 'QbitClient', return_value=FakeQbit(prepared)), patch.object(imp, '_POLL_SECONDS', 0):
+            result = imp.execute_import(config, prepared, None, threading.Event())
+        self.assertEqual(result['linked_count'], 2)
+        self.assertTrue(result['complete'])
+        torrent_nfo = Path(prepared['files'][1]['target'])
+        self.assertEqual(torrent_nfo.name, 'release.nfo')
+        self.assertTrue(torrent_nfo.samefile(original))
+        self.assertEqual(set(original.parent.iterdir()), {original, self.video})
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'right')
+    def test_srrdb_cleanup_warning_keeps_verified_candidate_and_history(self, download):
+        selection = self.nfo_job()
+        selection['filename'] = self.nfo.name
+
+        def copy_without_removing_source(source, target):
+            copy = self.nfo.parent / 'copy'
+            copy.write_bytes((self.nfo.parent / source).read_bytes())
+            copy.replace(self.nfo.parent / target)
+
+        with patch('linkcheck.srrdb_stage._Directory.replace', side_effect=copy_without_removing_source), \
+                patch('linkcheck.srrdb_stage._Directory.unlink', side_effect=PermissionError()):
+            self.manager.replace_nfo(**selection)
+            self.manager.thread.join(4)
+        self.assertFalse(self.manager.thread.is_alive())
+        job = self.manager.status()
+        self.assertEqual(job['srrdb_action']['status'], 'warning')
+        temp, = self.nfo.parent.glob('.seedpatrol-*.tmp')
+        self.assertIn(temp.name, job['srrdb_action']['message'])
+        self.assertEqual(self.nfo.read_bytes(), b'right')
+        movie = job['movies'][0]
+        event = self.store.get_history(movie['history_id'])
+        for item in (movie['candidates'][0], event['details']['qui_search_result']['candidates'][0]):
+            self.assertEqual(item['verification']['status'], 'matched')
+            self.assertNotIn('nfo_conflict', item['verification'])
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'right')
+    def test_srrdb_shared_piece_refuses_corrupt_video_even_with_right_nfo(self, download):
+        job = self.run_nfo(self.nfo_job(corrupt_video=True))
+        self.assertEqual(job['srrdb_action']['status'], 'failed')
+        self.assertIn('nicht mit dem Torrent', job['srrdb_action']['message'])
+        self.assertEqual(self.nfo.read_bytes(), b'old')
+        self.assertEqual(job['movies'][0]['candidates'][0]['verification']['nfo_conflict'], 'probable')
+
+    @patch('linkcheck.srrdb.download_nfo')
+    def test_srrdb_never_writes_to_an_overlapping_torrent_root(self, download):
+        selection = self.nfo_job()
+        self.manager.config = replace(self.manager.config, torrent_root=str(self.video.parent))
+        job = self.run_nfo(selection)
+        self.assertIn('getrennt', job['srrdb_action']['message'])
+        self.assertEqual(self.nfo.read_bytes(), b'old')
+        download.assert_not_called()
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'right')
+    def test_srrdb_invalidates_sibling_conflicts_for_same_old_nfo(self, download):
+        entry = self.client.response['candidates'][0]
+        self.client.response['candidates'].append(dict(entry, guid='second-result'))
+        job = self.run_nfo(self.nfo_job())
+        first, second = job['movies'][0]['candidates']
+        self.assertEqual(first['verification']['status'], 'matched')
+        self.assertNotIn('srrdb_available', second)
+        self.assertNotIn('nfo_conflict', second['verification'])
+        self.assertIn('erneut prüfen', second['verification']['reason'])
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'wrong')
+    def test_srrdb_equal_size_is_not_confirmation(self, download):
+        job = self.run_nfo(self.nfo_job(old=b'other'))
+        self.assertEqual(job['srrdb_action']['status'], 'failed')
+        download.assert_called_once()
+        self.assertEqual(self.nfo.read_bytes(), b'other')
+
+    @patch('linkcheck.srrdb.download_nfo')
+    def test_srrdb_never_replaces_hardlinked_nfo(self, download):
+        job = self.run_nfo(self.nfo_job(linked=True))
+        self.assertEqual(job['srrdb_action']['status'], 'failed')
+        self.assertIn('Hardlink', job['srrdb_action']['message'])
+        self.assertTrue(self.nfo.samefile(self.root / 'linked.nfo'))
+        self.assertEqual(self.nfo.read_bytes(), b'old')
+        download.assert_not_called()
+
+    @patch('linkcheck.srrdb.download_nfo')
+    def test_srrdb_refuses_changes_to_nfo_or_torrent_since_search(self, download):
+        selection = self.nfo_job()
+        self.nfo.write_bytes(b'new local file')
+        job = self.run_nfo(selection)
+        self.assertIn('seit der Suche geändert', job['srrdb_action']['message'])
+        self.client.data = torrent(content=self.video.read_bytes())
+        job = self.run_nfo(selection)
+        self.assertIn('Torrent hat sich', job['srrdb_action']['message'])
+        self.assertEqual(self.nfo.read_bytes(), b'new local file')
+        download.assert_not_called()
+
+    @patch('linkcheck.srrdb.download_nfo', return_value=b'right')
+    def test_srrdb_cancel_or_pending_import_before_commit_keeps_old_file(self, download):
+        selection = self.nfo_job()
+        original = self.manager._verification_library
+        with patch.object(self.manager, '_verification_library') as library:
+            def finish(*args):
+                if library.call_count == 2:
+                    self.manager.stop(selection['job_id'])
+                return original(*args)
+            library.side_effect = finish
+            job = self.run_nfo(selection)
+        self.assertEqual(job['srrdb_action']['status'], 'cancelled')
+        self.assertEqual(self.nfo.read_bytes(), b'old')
+        self.manager.imports._check_enabled.side_effect = [None, ClientError('Offener Import')]
+        job = self.run_nfo(selection)
+        self.assertEqual(job['srrdb_action']['status'], 'failed')
+        self.assertIn('Offener Import', job['srrdb_action']['message'])
+        self.assertEqual(self.nfo.read_bytes(), b'old')
+
+    @patch('linkcheck.srrdb.download_nfo')
+    def test_srrdb_requires_live_write_permission_and_conflict_reference(self, download):
+        selection = self.nfo_job()
+        for edit in (dict(release='Film.2024-OTHER'), dict(size=4), dict(job_id='wrong'), dict(candidate_id='wrong')):
+            with self.assertRaises(ClientError):
+                self.manager.replace_nfo(**dict(selection, **edit))
+        self.manager.config = replace(self.config, repair_enabled=False)
+        with self.assertRaises(PermissionError):
+            self.manager.replace_nfo(**selection)
+        restarted = QuiSearchManager(replace(self.config, repair_enabled=True), self.store, self.worker, MagicMock())
+        with self.assertRaises(ClientError):
+            restarted.replace_nfo(**selection)
+        self.assertNotIn('srrdb_available', restarted.status()['movies'][0]['candidates'][0])
+        download.assert_not_called()
+
+    def test_nfo_conflict_rejects_release_names_containing_any_instance_credentials(self):
+        with patch.object(self.store, 'instance_secrets', return_value=['other-secret']):
+            for secret in ('radarr-secret', 'other-secret'):
+                check = self.manager._verification('mismatch', nfo_conflict='probable',
+                                                   srrdb_release=f'Film.1989.{secret}.1080p-TEAM')
+                self.assertEqual(check['nfo_conflict'], 'probable')
+                self.assertNotIn('srrdb_release', check)
+
+    def test_nfo_conflict_visible_in_search_restart_and_scheduled_history_without_counting_a_match(self):
+        verdict = dict(status='mismatch', nfo_conflict='confirmed', reason='NFO weicht ab.',
+                       verified_bytes=0, missing_nfo_count=0, missing_subtitle_count=0,
+                       film_complete=False, complete=False)
+        with patch('linkcheck.qui_search_manager.verify_candidate', return_value=verdict):
+            job = self.start()
+            check = job['movies'][0]['candidates'][0]['verification']
+            self.assertEqual(check['nfo_conflict'], 'confirmed')
+            self.assertFalse(check['film_complete'])
+            self.assertFalse(check['complete'])
+            restored = QuiSearchManager(self.config, self.store, self.worker).status()
+            self.assertEqual(restored['movies'][0]['candidates'][0]['verification'], check)
+            self.worker.cancel = threading.Event()
+            self.worker.progress = lambda data: self.worker.state.update(data)
+            self.worker.state.update(running=True, kind='scan')
+            result = run_scheduled_search(self.config, self.store, self.worker, 'radarr', [1], ['rocket.example'])
+            self.assertEqual(result, dict(searched=1, matches=0, failed=0))
+        events = self.store.list_history(kind='qui')['items']
+        self.assertEqual(len(events), 2)
+        for item in events:
+            archived = item['details']['qui_search_result']['candidates'][0]['verification']
+            self.assertEqual(archived['nfo_conflict'], 'confirmed')
+            self.assertEqual(archived['status'], 'mismatch')
+            self.assertFalse(archived['film_complete'])
+
     def test_automatic_checks_publish_candidate_and_byte_progress_and_read_radarr_once_per_film(self):
         self.client.response['candidates'] = [dict(self.client.response['candidates'][0], guid=str(i)) for i in range(2)]
         preview = self.preview([1, 2])
@@ -196,6 +478,7 @@ class QuiSearchManagerTests(unittest.TestCase):
         with patch('linkcheck.qui_search_manager.verify_candidate', side_effect=verify):
             job = self.start(preview)
         self.assertEqual(observed, [(1, 1, 2), (1, 2, 2), (2, 1, 2), (2, 2, 2)])
+        self.assertIn('2 Suchkandidaten gefunden.', job['movies'][0]['message'])
         self.assertEqual(self.radarr.movies.call_count, 3)  # Start proof, then one fresh library for each film.
         self.assertEqual((job['current'], job['total']), (2, 2))
         self.assertIsNone(job['verification_progress'])

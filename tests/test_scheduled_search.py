@@ -136,3 +136,6 @@ class ScheduledSeriesSearchTests(unittest.TestCase):
         self.assertEqual(len(history), 1)
         self.assertIn('Automatik', history[0]['title'])
         self.assertEqual(history[0]['details']['qui_search_result']['pack_title'], 'Nordlicht · Staffel 2')
+        result = history[0]['details']['qui_search_result']['candidates'][0]['verification']
+        self.assertEqual(result['diagnostics']['checked_bytes'], sum(map(len, self.content)))
+        self.assertEqual([row['status'] for row in result['diagnostics']['files']], ['verified', 'verified'])

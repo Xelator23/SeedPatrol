@@ -90,6 +90,146 @@ class QuiSearchApiTests(unittest.TestCase):
                 headers={**self.headers, 'Origin': 'http://outside.example'}).status_code, 403)
             call.assert_not_called()
 
+    @patch('linkcheck.srrdb.lookup_nfos')
+    def test_srrdb_uses_only_the_selected_current_or_archived_release(self, lookup):
+        film = dict(id='film', title='Film 2024 1080p-GROUP',
+                    verification=dict(status='mismatch', nfo_conflict='confirmed'))
+        episode = dict(id='episode', title='Serie.S01E01.720p-GROUP',
+                       verification=dict(status='unverifiable', nfo_conflict='probable'))
+        job = dict(job_id='job', movies=[dict(candidates=[episode]), dict(candidates=[film])])
+        report = dict(candidates=[film, episode], status='partial')
+        event_id = self.store.append_history(dict(kind='qui', status='error', library='sonarr',
+                                                details=dict(qui_search_result=report)))
+        lookup.return_value = dict(release='Film.2024.1080p-GROUP', files=[])
+        with patch.object(self.search, 'status', return_value=job) as status:
+            response = self.post('srrdb', dict(job_id='job', candidate_id='film'))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json, lookup.return_value)
+            lookup.assert_called_once_with(film['title'])
+            lookup.reset_mock()
+            response = self.post('srrdb', dict(history_id=event_id, position=1))
+            self.assertEqual(response.status_code, 200)
+            lookup.assert_called_once_with(episode['title'])
+            status.assert_called_once_with()
+        self.assertEqual(self.store.get_history(event_id)['details']['qui_search_result']['candidates'][1]
+                         ['verification']['nfo_conflict'], 'probable')
+
+    @patch('linkcheck.srrdb.lookup_nfos')
+    def test_srrdb_prefers_the_torrent_name_and_allows_a_one_off_correction_for_old_results(self, lookup):
+        title = 'Nebel am 13. Teil VIII - Der Leuchtturm 1989 UNCUT GERMAN DL 1080p BluRay DTS 2.0 x264-DEMOHD'
+        original = 'Nebel.Am.13.Teil.8.Der.Leuchtturm.GERMAN.1989.UNCUT.DL.1080p.BluRay.x264-DEMOHD'
+        row = dict(id='ref', title=title, verification=dict(status='unverifiable', nfo_conflict='probable',
+                                                           srrdb_release=original))
+        job = dict(job_id='job', movies=[dict(candidates=[row])])
+        report = dict(candidates=[row], status='completed')
+        event_id = self.store.append_history(dict(kind='qui', status='success', library='radarr',
+                                                details=dict(qui_search_result=report)))
+        current = dict(job_id='job', candidate_id='ref')
+        lookup.return_value = dict(release=original, files=[])
+        with patch.object(self.search, 'status', return_value=job):
+            for body in (current, dict(history_id=event_id, position=0)):
+                self.assertEqual(self.post('srrdb', body).status_code, 200)
+                lookup.assert_called_once_with(original)
+                lookup.reset_mock()
+            del row['verification']['srrdb_release']
+            self.assertEqual(self.post('srrdb', dict(current, release=original)).status_code, 200)
+            lookup.assert_called_once_with(original)
+            self.assertEqual(row['title'], title)
+            self.assertNotIn('srrdb_release', row['verification'])
+
+    @patch('linkcheck.srrdb.lookup_nfos')
+    def test_srrdb_correction_must_be_a_safe_release_in_the_selected_group(self, lookup):
+        row = dict(id='ref', title='Film 1989-DEMOHD',
+                   verification=dict(status='unverifiable', nfo_conflict='probable'))
+        job = dict(job_id='job', movies=[dict(candidates=[row])])
+        with patch.object(self.search, 'status', return_value=job):
+            for name in ('Film.1989-OTHER', 'https://example.org/Film.1989-DEMOHD', 'Film.1989.passkey-DEMOHD'):
+                with self.subTest(name=name):
+                    body = dict(job_id='job', candidate_id='ref', release=name)
+                    self.assertEqual(self.post('srrdb', body).status_code, 409)
+            row['verification'] = dict(status='matched')
+            body = dict(job_id='job', candidate_id='ref', release='Film.1989-DEMOHD')
+            self.assertEqual(self.post('srrdb', body).status_code, 409)
+        lookup.assert_not_called()
+
+    @patch('linkcheck.srrdb.lookup_nfos')
+    def test_srrdb_rejects_malformed_and_untrusted_selectors_before_resolution(self, lookup):
+        current = dict(job_id='job', candidate_id='result')
+        archive = dict(history_id=1, position=0)
+        invalid = [[], {}, dict(**current, **archive), dict(current, title='Chosen.2024-GROUP'),
+                   dict(archive, url='https://outside.example'), dict(current, candidate_id='../wrong'),
+                   dict(current, job_id=True), dict(current, candidate_id=3),
+                   dict(archive, history_id=True), dict(archive, history_id=0), dict(archive, history_id=1 << 63),
+                   dict(archive, position=False), dict(archive, position=-1), dict(archive, position=100),
+                   dict(archive, position='0'), dict(archive, position=0.0)]
+        invalid.extend(dict(current, release=value) for value in (None, '', True, 'x' * 256, []))
+        with patch.object(self.search, 'status') as status, patch.object(self.store, 'get_history') as history:
+            for body in invalid:
+                with self.subTest(body=body):
+                    self.assertEqual(self.post('srrdb', body).status_code, 400)
+            self.assertEqual(self.post('srrdb?title=override', current).status_code, 400)
+            self.assertEqual(self.client.post('/api/qui/search/srrdb', json=current).status_code, 403)
+            self.assertEqual(self.client.post('/api/qui/search/srrdb', json=current,
+                headers={**self.headers, 'Origin': 'http://outside.example'}).status_code, 403)
+            history.assert_not_called()
+            status.assert_not_called()
+        lookup.assert_not_called()
+
+    @patch('linkcheck.srrdb.lookup_nfos')
+    def test_srrdb_rejects_expired_duplicate_and_unverified_results(self, lookup):
+        row = dict(id='candidate', title='Film.2024-GROUP',
+                   verification=dict(status='mismatch', nfo_conflict='confirmed'))
+        payload = dict(job_id='job', candidate_id='candidate')
+        with patch.object(self.search, 'status') as status:
+            for identity, rows in (('other', [row]), ('job', []), ('job', [row, row])):
+                status.return_value = dict(job_id=identity, movies=[dict(candidates=rows)])
+                self.assertEqual(self.post('srrdb', payload).status_code, 404)
+            for verdict in (None, dict(status='matched', nfo_conflict='confirmed'),
+                            dict(status='mismatch'), dict(status='checking', nfo_conflict='probable'),
+                            dict(status='unverifiable', nfo_conflict='maybe'),
+                            dict(status='unverifiable', nfo_conflict='probable', missing_nfo_count=1)):
+                status.return_value = dict(job_id='job', movies=[dict(candidates=[dict(row, verification=verdict)])])
+                self.assertEqual(self.post('srrdb', payload).status_code, 409)
+        with patch.object(self.store, 'get_history') as history:
+            for event in (None, dict(kind='scan'), dict(kind='qui', details={}),
+                          dict(kind='qui', details=dict(qui_search_result=dict(candidates=[row])))):
+                history.return_value = event
+                self.assertEqual(self.post('srrdb', dict(history_id=5, position=1)).status_code, 404)
+        lookup.assert_not_called()
+
+    def test_srrdb_replace_passes_the_exact_selection_and_preserves_write_guards(self):
+        body = dict(job_id='job-1', candidate_id='result_2', release='Film.1989.1080p-DEMOHD',
+                    filename='demo-nebel08-1080.nfo', size=7638, crc='1234ABCD')
+        with patch.object(self.search, 'replace_nfo', create=True, return_value={'started': True}) as start:
+            response = self.post('srrdb/replace', body)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json, {'started': True})
+            start.assert_called_once_with(**body)
+            for error, code in ((PermissionError('gesperrt'), 403), (ClientError('Hardlink'), 409)):
+                start.side_effect = error
+                self.assertEqual(self.post('srrdb/replace', body).status_code, code)
+
+    def test_srrdb_replace_rejects_foreign_paths_archived_results_and_malformed_requests_before_io(self):
+        file = dict(release='Film.1989-GROUP', filename='film.nfo', size=7638, crc='1234ABCD')
+        current = dict(file, job_id='job', candidate_id='result')
+        invalid = [[], {}, dict(file, history_id=1, position=0), dict(current, history_id=1),
+                   dict(current, path='/data/film.nfo'), dict(current, url='https://outside.example/film.nfo'),
+                   dict(current, candidate_id='../other'), dict(current, job_id=True), dict(current, release=''),
+                   dict(current, release='x' * 256), dict(current, release=None)]
+        invalid.extend(dict(current, filename=name) for name in ('../film.nfo', '/tmp/film.nfo', r'..\film.nfo', 'film.mkv'))
+        invalid.extend(dict(current, size=size) for size in (True, 0, -1, 1.5, '7638', 1024**2 + 1))
+        invalid.extend(dict(current, crc=crc) for crc in (None, 12345678, '1234567', '123456789', 'XXXXC03F'))
+        with patch.object(self.search, 'replace_nfo', create=True) as start:
+            for body in invalid:
+                with self.subTest(body=body):
+                    self.assertEqual(self.post('srrdb/replace', body).status_code, 400)
+            self.assertEqual(self.post('srrdb/replace?path=other', current).status_code, 400)
+            url = '/api/qui/search/srrdb/replace'
+            self.assertEqual(self.client.post(url, json=current).status_code, 403)
+            self.assertEqual(self.client.post(url, json=current,
+                headers={**self.headers, 'Origin': 'http://outside.example'}).status_code, 403)
+            start.assert_not_called()
+
     def test_import_only_prepares_existing_review_flow_with_explicit_options(self):
         data = dict(job_id='job', candidate_id='candidate', save_path='/data/torrents/chosen',
                     category='movies', tags=['cross-seed'])

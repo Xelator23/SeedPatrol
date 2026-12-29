@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.7 · Handbuch
+# SeedPatrol 1.2.13 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -6,13 +6,14 @@
 
 | Aufgabe | Anleitung |
 | --- | --- |
-| Installieren | [Docker Compose](#auf-unraid-starten) · [Unraid Template](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
+| Installieren | [Docker Compose](#docker-compose) · [Unraid Template](#unraid-docker-template) · [Python und uv](#ohne-docker-mit-pythonuv-starten) |
 | Dienste verbinden | [Settings](#konfiguration) · [Mehrere Instanzen](#mehrere-radarr--und-sonarr-instanzen) · [qBittorrent oder Qui](#torrent-verbindung-wählen) · [Tracker](#tracker-benennen-und-zusammenfassen) |
 | Dateien prüfen | [Scan und Auswertung](#scan-und-auswertung) · [Release-Gruppen](#nach-release-gruppe-filtern) · [Filmcover](#medienangaben-auf-den-filmcovern) · [Serien und Staffeln](#sonarr-einrichten) |
 | Scans planen | [Zeitpläne und Beispiele](#automatische-scans) · [Hardlink-Reparatur und Cross-Seed-Suche](#optionale-aktionen-nach-dem-scan) |
 | Kategorien und Tags abgleichen | [SeedVault einrichten](#seedvault) · [Discs](#discs-erkennen) · [Auflösung und Releases](#cover-und-liste) · [Titel übernehmen](#aus-seedvault-übernehmen) |
 | Dateien ändern | [Schreibfunktionen](#hardlink-reparatur-und-torrent-import-aktivieren) · [Filme](#hardlinks-am-einzelnen-film-herstellen) · [Serien](#sha-scan-und-hardlinks-für-serien-und-staffeln) · [NFOs](#fehlende-nfos-aus-torrents-in-radarr-und-sonarr-verlinken) · [Release wechseln](#release-in-sonarr-oder-radarr-ersetzen) |
 | Torrents hinzufügen | [Manueller Import](#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen) · [Qui](#cross-seeding-mit-qui) · [Automatischer Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) |
+| Cross-Seeds prüfen | [Fehlende NFOs und Untertitel ergänzen](#cross-seed-reparatur) · [Treffer und NFO-Konflikte prüfen](#dateiprüfung-bei-cross-seeds) · [Film-NFO aus srrDB ersetzen](#film-nfo-aus-srrdb-ersetzen) |
 | Betrieb | [Orbit](#orbit-und-covergröße) · [Verlauf](#history) · [Umgebungsvariablen](#unterstützte-umgebungsvariablen) · [Fehlersuche](#fehler-eingrenzen) · [Tests](#entwicklung-und-tests) |
 
 Beginne mit einem normalen Scan. Er verändert keine Mediendateien. Für eine Reparatur oder einen Import brauchst du zusätzlich Schreibrechte und aktivierte Schreibfunktionen. Prüfe vor der Bestätigung immer die in der Vorschau aufgeführten Dateien und Zielpfade.
@@ -25,7 +26,7 @@ Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [U
 ghcr.io/xelator23/seedpatrol:latest
 ```
 
-In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.7` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
+In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.13` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
 
 Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
@@ -111,7 +112,7 @@ Die Schreibfunktionen sind anfangs ausgeschaltet. Aktiviere sie unter **Settings
 - **Unraid** · Bearbeite den Container, stelle den Mount für `/data` auf **Read/Write** und übernimm die Änderung.
 - **Compose** · Setze in der lokalen `.env` den Wert `DATA_ACCESS_MODE=rw` und übernimm die Änderung mit `docker compose up -d`.
 
-Manuelle Reparaturen und Importe bestätigst du einzeln. Für die [automatische Hardlink-Reparatur](#optionale-aktionen-nach-dem-scan) gibst du die Änderungen im Zeitplan der jeweiligen Instanz frei. Den [automatischen Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) kannst du für eine einzelne, manuell gestartete Suche aktivieren.
+Manuelle Reparaturen und Importe bestätigst du einzeln. Für die [automatische Hardlink-Reparatur](#optionale-aktionen-nach-dem-scan) gibst du die Änderungen im Zeitplan der jeweiligen Instanz frei. Die [Cross-Seed-Reparatur](#cross-seed-reparatur) hat pro Instanz einen eigenen Zeitplan. Mit **NFO laden und prüfen** erlaubst du den [Austausch der Film-NFO](#film-nfo-aus-srrdb-ersetzen) bei vollständiger Übereinstimmung. Den [automatischen Import](#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen) kannst du für eine einzelne, manuell gestartete Suche aktivieren.
 
 Um den Schreibzugriff zu entziehen, schalte die Schreibfunktionen in den Settings aus. Docker-Mounts und Linux-Dateirechte verwaltest du separat. Bei Bedarf setzt du den Mount wieder auf **Read Only**. Die Umgebungsvariable `REPAIR_ENABLED` gilt als Ausgangswert, solange noch keine Settings gespeichert wurden.
 
@@ -163,7 +164,7 @@ Die [Settings](screenshots/settings.png) haben vier Bereiche.
 | **Verbindungen** | Radarr, Sonarr, qBittorrent und Qui. Klappe einen Dienst auf, um seine Verbindungen einzurichten. |
 | **Ordner & Rechte** | Gemeinsamer Datenordner, Film- und Serienordner der gerade gewählten Instanzen, Torrentpfad und Schreibfunktionen. |
 | **SeedVault** | Quellkategorien, Tags, Instanzen für den Abgleich, Regeln für die Übernahme und Vorlagen. Übernimm Änderungen mit **SeedVault speichern**. |
-| **[Automatik](#automatische-scans)** | Zeitzone, Zeitpläne pro Instanz und SeedVault-Abgleich. Für Radarr und Sonarr kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche auswählen. |
+| **[Automatik](#automatische-scans)** | Zeitzone, Zeitpläne pro Instanz und SeedVault-Abgleich. Für Radarr und Sonarr kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche auswählen. Die [Cross-Seed-Reparatur](#cross-seed-reparatur) läuft unabhängig vom Scan. |
 
 **Verbindungen testen** prüft die eingetragenen Verbindungen einschließlich der zusätzlichen Instanzen. **Qui prüfen & Instanzen laden** liest die verfügbaren qBittorrent-Instanzen. Beide verwenden den Entwurf. Erst **Speichern** übernimmt Verbindungen und Ordner gemeinsam, ohne Neustart. Ein leeres Schlüsselfeld behält den gespeicherten Wert bei. Bei einer neuen API-Adresse gibst du den Schlüssel erneut ein. SeedPatrol sendet gespeicherte Zugangsdaten nicht an den Browser zurück.
 
@@ -318,6 +319,18 @@ Die geplante Suche zeigt geprüfte Treffer in der **History**. Sie fügt keine T
 
 **Pausieren.** Entferne das Häkchen der Aktion oder schalte den ganzen Zeitplan aus und speichere die Änderung. Ein laufender Scan kann fertig werden. SeedPatrol überspringt die ausgeschalteten Aktionen. Schaltest du die automatische Suche während des Laufs aus, erhält sie ein Abbruchsignal. Bereits abgeschlossene Reparaturen bleiben erhalten.
 
+## Cross-Seed-Reparatur
+
+Fehlt bei einem fast vollständigen Torrent die NFO oder ein externer Untertitel, kann SeedPatrol die passende Datei aus der Mediathek ergänzen. Das funktioniert auch bei umbenannten Dateien und bei Untertiteln im Ordner `Subs`.
+
+1. Wähle die gewünschten Tracker und die Radarr- oder Sonarr-Instanz. Öffne **Cross-Seed-Reparatur** und klicke auf **Jetzt prüfen**. Die Vorschau zeigt dir die Quelldateien, die geplanten Zielpfade und mögliche Hindernisse.
+2. Kontrolliere die Treffer. Mit **Verlinken & neu prüfen** erstellst du die Hardlinks unter den im Torrent hinterlegten Namen. Die Vorschau ist 15 Minuten gültig. Für die Reparatur brauchst du aktivierte Schreibfunktionen und Schreibzugriff auf die Zielordner.
+3. SeedPatrol hält betroffene laufende Torrents an und lässt qBittorrent die Daten erneut prüfen. Erst nach bestätigten 100 % startet SeedPatrol zuvor laufende Torrents wieder. Pausierte Torrents bleiben pausiert. Prüfe bei einem Fehler die Hinweise und den Status in qBittorrent.
+
+Unter **Settings → Automatik → Cross-Seed-Reparatur** stellst du für jede Instanz den Mindestfortschritt (90 bis 99,9 %), die Dateitypen und das Intervall (1 bis 168 Stunden) ein. Die Vorgaben sind **99,7 %**, **NFOs** und **6 Stunden**. Untertitel und Automatik sind zunächst aus. Unterstützt werden `.srt`, `.ass`, `.ssa`, `.sub`, `.idx`, `.sup` und `.vtt`. Speichere die Einstellungen auch für die manuelle Prüfung. Mit **Automatisch reparieren** erlaubst du Reparaturen ohne Einzelbestätigung. Dieser Zeitplan läuft unabhängig von den Bibliotheksscans. Die Ergebnisse stehen in der **History** der jeweiligen Instanz.
+
+Der Fortschritt grenzt die Suche ein. SeedPatrol prüft unvollständige Torrents der ausgewählten Tracker unabhängig von Kategorie und Tags. Das Video muss bereits per Hardlink mit der Mediathek verbunden sein. Die Zuordnung muss eindeutig sein und die betroffenen Datenblöcke müssen den Prüfsummen aus dem Torrent-Export entsprechen. Vorhandene Dateien und Teildateien bleiben unverändert. Fehlen weitere Daten, ist der Speicherort unklar oder lässt sich der Inhalt nicht bestätigen, überspringt SeedPatrol den Torrent.
+
 ## Nach Release-Gruppe filtern
 
 Über **Alle Release-Gruppen** kannst du in Radarr, Sonarr und SeedVault eine Gruppe auswählen. Die Zahl in Klammern gibt an, wie viele Treffer du mit dieser Gruppe und deinen übrigen Filtern sehen würdest. Gruppen ohne Treffer verschwinden. Fällt die gewählte Gruppe weg, springt die Auswahl auf **Alle Release-Gruppen** zurück. **Unbekannt** zeigt Dateien ohne erkennbare Gruppe.
@@ -409,7 +422,7 @@ Bei einer Sammelsuche kann ein vollständiges Staffelpack auch bereits verknüpf
 
 Über **.torrent hinzufügen** wählst du eine Datei für die Serie oder Staffel aus. Du musst keine Folge vorab bestimmen. In der Serienansicht kann der Torrent auch mehrere Staffelordner umfassen. In der Staffelansicht müssen alle Videos aus dieser Staffel stammen.
 
-Der Checker ordnet jedes enthaltene Video einer vorhandenen Sonarr-Datei zu und prüft den Inhalt. Fehlende, mehrdeutige oder abweichende Videos verhindern die Übernahme des Pakets. Der Plan zeigt die Quellen und Ziele inklusive Begleitdateien. Erst nach deiner Bestätigung werden die Dateien erneut geprüft und die Hardlinks angelegt. Eine **Reparatur** an einer Episode ersetzt ausschließlich die gewählte Videodatei unter ihrem bisherigen Namen. NFOs und Untertitel im gemeinsamen Staffelordner bleiben dabei unverändert.
+SeedPatrol ordnet jede Episodendatei der passenden Sonarr-Folge zu und prüft ihren Inhalt. Samples zählen separat und erhöhen die Folgenzahl nicht. Fehlende, mehrdeutige oder abweichende Videos verhindern die Übernahme des Pakets. Der Plan zeigt die Quellen und Ziele inklusive Begleitdateien. Erst nach deiner Bestätigung werden die Dateien erneut geprüft und die Hardlinks angelegt. Eine **Reparatur** an einer Episode ersetzt ausschließlich die gewählte Videodatei unter ihrem bisherigen Namen. NFOs und Untertitel im gemeinsamen Staffelordner bleiben dabei unverändert.
 
 Sonarr ist optional. Deine vorhandene Radarr-Konfiguration funktioniert auch ohne Sonarr-Zugang.
 
@@ -440,7 +453,7 @@ Enthält ein Staffelpack eine gemeinsame NFO im Hauptverzeichnis, legt der Check
 
 Die Videodateien und der Laufzustand der Torrents bleiben unverändert. Quelle und Ziel müssen auf demselben Dateisystem liegen. Zum Anlegen der Hardlinks benötigt der Checker Schreibzugriff auf die Mediathek und aktivierte Schreibfunktionen. Für die Prüfsummen gelten dieselben Anforderungen an den Torrent-Export wie bei der NFO-Prüfung in Sonarr.
 
-**Bei einem Cross-Seed-Suchtreffer** kann auch eine kleine fehlende NFO oder Untertiteldatei die Bestätigung verhindern. Wenn der Torrent einen Teil dieser Datei zusammen mit vorhandenen Daten in einem Prüfblock speichert, fehlen Bytes für die gemeinsame Prüfsumme. Die Meldung **Nicht vollständig prüfbar** lässt offen, ob die MKV passt. Die Aktion **NFO aus Torrent** benötigt eine vollständige Quelle, die bereits in deinem Client liegt.
+**Bei einem Cross-Seed-Suchtreffer** kann auch eine kleine fehlende NFO oder Untertiteldatei die Bestätigung verhindern. Wenn der Torrent einen Teil dieser Datei zusammen mit vorhandenen Daten in einem Prüfblock speichert, fehlen Bytes für die gemeinsame Prüfsumme. Öffne [Dateiprüfung](#dateiprüfung-bei-cross-seeds), um zu sehen, welche Teile der MKV bereits bestätigt sind und welche Datei fehlt. Die Aktion **NFO aus Torrent** benötigt eine vollständige Quelle, die bereits in deinem Client liegt.
 
 ## qBittorrent-Tags pro Instanz
 
@@ -618,7 +631,9 @@ Voraussetzungen sind aktivierte Schreibfunktionen unter **Settings**, ein beschr
 
 Für den **Import über Qui** benötigt der API-Key **Instances → Read** zum Lesen von qBittorrent-Version und Voreinstellungen sowie **Torrents → Write** zum gestoppten Hinzufügen, erneuten Prüfen, anschließenden Starten und gegebenenfalls Stoppen. `Torrents → Write` schließt den Lesezugriff ein; `Settings → Read` wird zusätzlich für die bereits beschriebenen Trackergruppen verwendet. Ein Proxy-Key ist nicht nötig. Qui muss dieselben Zielpfade in der ausgewählten Instanz verwenden können.
 
-Unterstützt werden v1-Torrents mit einer eindeutigen Hauptfilmdatei, bis zu 256 Dateien und maximal 16 MiB Metadaten. Reine v2-, Hybrid- und Padding-Torrents werden ausdrücklich abgelehnt. Filmdatei, Samples und sonstige Beigaben müssen im ausgewählten Radarr-Filmordner vorhanden und eindeutig zuzuordnen sein. Fehlende NFOs und Untertitel sind die einzigen Ausnahmen: zusammen höchstens 1 % des Torrent-Inhalts und nur, wenn sie keine Torrent-Pieces mit vorhandenen Dateien teilen. Andernfalls lässt sich der Film nicht vollständig prüfen; der Import bleibt gesperrt. NFOs behalten im Torrent-Ziel ihren exakten Originalnamen. Eine umbenannte NFO im Radarr-Ordner kann als Quelle dienen, wenn kein passender Originalname vorhanden ist und genau eine NFO die erwartete Dateigröße hat. Anschließend muss die vollständige Torrent-Piece-Prüfung auch ihren Inhalt bestätigen; gleiche Größe allein reicht nicht. Mehrdeutige NFO-Kandidaten werden abgelehnt, die vorhandene Radarr-NFO wird nicht umbenannt. Mehrdeutige Zuordnungen, abweichende Inhalte, unsichere Pfade und bereits belegte fremde Ziele verhindern den Import. Fehlende NFOs und Untertitel werden mit Originalnamen in der Vorschau aufgeführt; für sie wird kein Hardlink angelegt. Nach dem bestätigten Start darf qBittorrent ausschließlich diese fehlenden NFOs und Untertitel nachladen. Andere fehlende Dateien verhindern den Import. Es wird nichts überschrieben oder aus Archiven extrahiert.
+Unterstützt werden v1-Torrents mit einer eindeutigen Hauptfilmdatei, bis zu 256 Dateien und maximal 16 MiB Metadaten. Reine v2-, Hybrid- und Padding-Torrents werden abgelehnt. Die Hauptdatei muss aus dem ausgewählten Radarr-Filmordner stammen. Für [Begleitdateien gelten dieselben Prüfungen](#dateiprüfung-bei-cross-seeds) wie bei der Cross-Seed-Suche. Im Ziel erhalten alle Dateien ihre Originalnamen aus dem Torrent. Bestehende Dateien bleiben unverändert.
+
+Nur fehlende NFOs und Untertitel darf qBittorrent nachladen. Sie stehen einzeln in der Vorschau und erhalten keinen Hardlink. Zusammen dürfen sie höchstens 1 % des Inhalts ausmachen und keinen Prüfblock mit einer vorhandenen Datei teilen. Fehlende Samples oder weitere Extras, unklare Zuordnungen, abweichende Inhalte, unsichere Pfade und fremde Dateien am Ziel sperren den Import. SeedPatrol entpackt keine Archive.
 
 Fehler vor der qBittorrent-Übergabe nehmen ausschließlich unveränderte, gerade selbst angelegte Links zurück. Sobald die Anlage qBittorrent erreicht haben könnte, bleiben Links und ein Journal unter `/config/imports` zur Prüfung erhalten; ein unklarer Zustand wird nicht als Erfolg gemeldet. Ein vollständig gespeichertes, eindeutig zugeordnetes Journal sperrt den betroffenen Film, Torrent-Hash und überlappende Dateipfade bzw. Inodes. Unabhängige Filme können weiter importiert werden. Der konkrete Fehlergrund erscheint bei **Import prüfen** und in der History. Den betroffenen Torrent und seine Dateien vor einem erneuten Versuch klären; ein ungeklärter Import wird nicht wiederholt. Alte Journale aus Version 0.10.0 und früher, beschädigte Journale, unbestätigte Schreibvorgänge sowie übergreifende Dateisystem- oder Konfigurationsfehler bleiben zur manuellen Prüfung global gesperrt. Der normale Scan bleibt verfügbar. Ein erfolgreicher Import aktualisiert nur den gewählten Film; andere Ergebnisse und der Zeitpunkt des vollständigen Bibliotheksscans bleiben erhalten.
 
@@ -690,7 +705,39 @@ Die automatische Inhaltsprüfung liest ausschließlich vorhandene Dateien und fu
 | **Nicht vollständig prüfbar** | Etwa fehlende Metadaten, ein nicht unterstütztes Torrentformat, unklare Begleitdateien oder während der Prüfung veränderte Dateien. Das ist kein Nachweis für einen anderen Film. |
 | **Prüfung abgebrochen** | Die Prüfung wurde gestoppt oder durch einen Neustart unterbrochen. Es gibt keinen vollständigen Inhaltsnachweis. |
 
-Der Prüfkern unterstützt derzeit BitTorrent-v1-Metadaten. Fehlende NFOs und Untertitel dürfen höchstens 1 % des Torrents ausmachen und keine Torrent-Pieces mit vorhandenen Dateien teilen. Nur dann kann die Filmdatei vollständig bestätigt werden; die fehlenden Begleitdateien bleiben ausdrücklich ungeprüft. Andernfalls lautet der Status **Nicht vollständig prüfbar**. Die Hauptfilmgröße muss immer exakt stimmen. Geänderte Quelldateien verhindern einen positiven Nachweis.
+### Dateiprüfung bei Cross-Seeds
+
+Öffne **Dateiprüfung** am Suchtreffer oder in der History. Der Prozentwert zeigt, wie viele Bytes des gesamten Torrents durch vollständige, übereinstimmende Prüfblöcke bestätigt sind. Für jedes Video, jede NFO, jeden Untertitel, jedes Sample und weitere Extras siehst du die erwartete Größe, die Anzahl möglicher Quellen und das Prüfergebnis. Bei großen Paketen zeigt SeedPatrol einen Auszug mit bis zu 32 Dateien und bevorzugt ungeklärte Fälle.
+
+- **Umbenannte Dateien** erkennt SeedPatrol auch bei anderer Großschreibung. Bei mehreren gleich großen Kandidaten prüft es die passenden Torrent-Blöcke. Bleibt die Zuordnung mehrdeutig, ist die Übernahme gesperrt.
+- **Verknüpfte Torrents** kommen als zusätzliche Quelle infrage, wenn im Medienordner eine Begleitdatei fehlt, ihre Prüfsumme abweicht oder sich die Datei nicht eindeutig zuordnen lässt. SeedPatrol fragt über die gewählte Verbindung bis zu 16 passende vollständige Torrents ab. Das zugehörige Video muss mit dem ausgewählten Film oder der passenden Folge per Hardlink verbunden sein. Die Begleitdatei muss zum gemeldeten Torrent-Inhalt gehören.
+- **Fehlende Dateien** verhindern die Prüfung aller Blöcke, die ihre Bytes benötigen. Fehlt etwa ein Sample, kann der Hauptfilm bereits vollständig bestätigt sein. Teilen sich Filmende und Sample einen Block, bleibt dieser Abschnitt des Films offen. In beiden Fällen bleibt der Import gesperrt.
+
+In Radarr und Sonarr stehen Filme, Folgen und Pakete mit bestätigten Treffern oben. Die grüne Markierung **Inhalt bestätigt** steht direkt neben dem Titel. Bei mehreren Kandidaten siehst du dort, wie viele davon passen. Mit **Nur bestätigte Treffer** blendest du alle anderen Releases aus. Die Zahl entspricht der Anzahl bestätigter Kandidaten in der Übersicht.
+
+**Nur NFO-Konflikte** zeigt jede betroffene Gruppe einmal. Du brauchst keinen eigenen NFO-Scan. Die beiden Filter wechseln einander ab und ändern nur die Anzeige. Der automatische Import behält seinen bisherigen Umfang.
+
+- **Bestätigt** bedeutet, dass nur vorhandene NFOs abweichen und alle anderen Dateien vollständig bestätigt sind.
+- **Wahrscheinlich** bedeutet, dass Video und NFO einen ungeklärten Prüfblock teilen. Mindestens 99 % jedes betroffenen Videos sind bestätigt. Auch ein Fehler im restlichen Video ist möglich.
+
+Für die srrDB-Suche verwendet SeedPatrol bevorzugt den Release-Namen aus der geprüften Torrent-Datei. Fehlt ein geeigneter Name, etwa bei älteren Ergebnissen, steht im Feld **Release-Name für srrDB** der Titel des Indexers. Du kannst dort den exakten Namen einfügen. Eine erkannte Release-Gruppe muss gleich bleiben. Die Korrektur selbst ändert weder den angezeigten Treffer noch deine Dateien.
+
+Erst ein Klick auf **Auf srrDB suchen** sendet den Namen an srrDB. Bei einem Treffer siehst du Dateiname, Größe, CRC32 und den Downloadlink für den Browser. Fehlt der Eintrag, kannst du mit **Release-Namen kopieren** anderswo suchen.
+
+#### Film-NFO aus srrDB ersetzen
+
+1. Öffne in Radarr nach einer Cross-Seed-Suche den Treffer mit NFO-Konflikt. Wähle **Auf srrDB suchen**.
+2. Bei passender Größe kannst du **NFO laden und prüfen** wählen. Dieser Klick gibt auch den automatischen Austausch bei erfolgreicher Prüfung frei. SeedPatrol lädt die NFO vorübergehend in den Filmordner, prüft Größe und CRC32 und vergleicht alle Dateien gemeinsam mit den Torrent-Prüfsummen. Die bisherige NFO bleibt währenddessen an ihrem Platz.
+3. Erst bei vollständiger Übereinstimmung ersetzt SeedPatrol die bisherige NFO. Sie muss die einzige NFO direkt neben dem Film sein und darf keine weiteren Hardlinks haben. Bei Abbruch, geänderten Dateien oder fehlender Übereinstimmung bleibt sie erhalten.
+4. Im Filmordner trägt die neue NFO den angezeigten **Originalnamen aus srrDB**. Dieser darf mit dem bisherigen Namen übereinstimmen. Andere Dateien überschreibt SeedPatrol nicht. Beim späteren **Torrent-Import** erhält der Hardlink den Dateinamen aus dem Torrent.
+
+Während der Prüfung enthält `.seedpatrol-…tmp` den **neuen Download**. Nach dem Austausch vergleicht SeedPatrol die abgelegte NFO noch einmal mit diesem Download. Bleibt die temporäre Datei liegen, entfernt SeedPatrol sie nur, wenn sie unverändert zum aktuellen Vorgang gehört und keine weiteren Hardlinks hat. Bei unklarer Zuordnung oder einem Fehler beim Aufräumen zeigt SeedPatrol den Dateinamen als Warnung an. Der bestätigte Treffer bleibt erhalten. Dateien früherer Versuche bleiben unangetastet.
+
+Für den Austausch brauchst du aktivierte Schreibfunktionen, einen schreibbaren Filmordner und einen aktuellen Radarr-Treffer mit genau einer Torrent-NFO bis 1 MiB. Nach einem Neustart oder bei abgelaufener Freigabe starte die Cross-Seed-Suche für diesen Film erneut. In der History und für Sonarr bleibt der manuelle Download verfügbar.
+
+### Prüfergebnis für den Import nutzen
+
+Die Teilprüfung dient der Diagnose. Für die Übernahme müssen alle zu verlinkenden Daten vollständig mit den v1-Prüfsummen übereinstimmen. Fehlen ausschließlich NFOs oder Untertitel, greift die [1-%-Regel für fehlende Begleitdateien](#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen).
 
 **Import vorbereiten** öffnet bei bestätigten Kandidaten die bestehenden Optionen für Kategorie, Tags und Zielpfad. Bei noch ungeprüften beziehungsweise nicht vollständig prüfbaren Treffern heißt der Button **Treffer prüfen**. Vor dem Anlegen von Hardlinks werden die aktuellen Dateien erneut vollständig geprüft; ein gespeicherter Trefferstatus ersetzt diese Prüfung nicht. Erst deine Bestätigung übernimmt den geprüften Plan. Nach der qBittorrent-Datenprüfung startet der importierte Torrent automatisch ab 99 %, sofern alle verknüpften Dateien vollständig sind. Ausschließlich im Plan aufgeführte fehlende NFOs und Untertitel dürfen nachgeladen werden.
 
@@ -751,11 +798,11 @@ Auf unserem eigenen Build-Rechner laufen die Python- und JavaScript-Tests vor de
 
 Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der Commit-Tag und der Versions-Tag denselben Digest wie das getestete Image haben, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
 
-Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.7.
+Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.13.
 
 ```bash
 docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:latest
-docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.7
+docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.13
 docker buildx imagetools inspect "ghcr.io/xelator23/seedpatrol:sha-<Commit-ID>"
 ```
 

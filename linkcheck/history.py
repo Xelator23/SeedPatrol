@@ -5,6 +5,10 @@ import logging
 import math
 import re
 
+from .clients import ClientError
+from .srrdb import release_title
+from .torrent_meta import MAX_FILES
+
 
 logger = logging.getLogger(__name__)
 _KINDS = {'scan': 'Bibliotheksscan', 'sha': 'SHA-Prüfung', 'repair': 'Hardlink-Reparatur',
@@ -69,6 +73,50 @@ def sanitize_qui_result(value, secrets=()):
     return result
 
 
+def sanitize_candidate_diagnostics(value):
+    """Keep only display data. Never retain names, paths, hashes or import references."""
+    if not isinstance(value, dict):
+        return None
+    total, checked, rows = value.get('total_bytes'), value.get('checked_bytes'), value.get('files')
+    if (type(total) is not int or not 0 < total < 1 << 53
+            or type(checked) is not int or not 0 <= checked <= total
+            or not isinstance(rows, list) or not 1 <= len(rows) <= MAX_FILES):
+        return None
+    truncated = value.get('truncated') is True
+    files, ordinals = [], {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        kind, status, source = row.get('kind'), row.get('status'), row.get('source')
+        length, verified, candidates = row.get('length'), row.get('verified_bytes'), row.get('candidates')
+        if (kind not in ('video', 'nfo', 'subtitle', 'sample', 'other')
+                or status not in ('verified', 'partial', 'missing', 'ambiguous', 'size_mismatch', 'mismatch', 'unchecked')
+                or source not in ('library', 'renamed', 'torrent', 'none')
+                or type(length) is not int or not 0 <= length <= total
+                or type(verified) is not int or not 0 <= verified <= length
+                or status == 'verified' and verified != length
+                or type(candidates) is not int or not 0 <= candidates < 1 << 53):
+            return None
+        previous = ordinals.get(kind, 0)
+        ordinal = row.get('ordinal', previous + 1) if truncated else previous + 1
+        if type(ordinal) is not int or not previous < ordinal <= MAX_FILES:
+            return None
+        ordinals[kind] = ordinal
+        files.append(dict(kind=kind, ordinal=ordinal, length=length, verified_bytes=verified,
+                          status=status, candidates=candidates, source=source))
+    omitted = total - sum(row['length'] for row in files)
+    remaining = checked - sum(row['verified_bytes'] for row in files)
+    if not 0 <= remaining <= omitted or (omitted and not truncated):
+        return None
+    if len(files) > 32:
+        # Preserve a video and problem rows even when extras follow a large season pack.
+        video = next((row for row in files if row['kind'] == 'video'), None)
+        selected = sorted(files, key=lambda row: (row is not video, row['status'] == 'verified'))[:32]
+        files = [row for row in files if row in selected]
+        truncated = True
+    return dict(total_bytes=total, checked_bytes=checked, files=files, truncated=truncated)
+
+
 def sanitize_candidate_verification(value, secrets=()):
     """Keep a bounded source-only verdict, never metainfo or filesystem paths."""
     if not isinstance(value, dict):
@@ -99,7 +147,39 @@ def sanitize_candidate_verification(value, secrets=()):
             seasons = value.get('season_count')
             if type(seasons) is int and 1 <= seasons <= videos:
                 result['season_count'] = seasons
+    if status in ('matched', 'mismatch', 'unverifiable'):
+        diagnostics = sanitize_candidate_diagnostics(value.get('diagnostics'))
+        if diagnostics:
+            result['diagnostics'] = diagnostics
+        # Keep the verifier's verdict even when the archive omits bulky file
+        # details. Never infer a conflict from a missing file or a message.
+        conflict = value.get('nfo_conflict')
+        if (value.get('status') in ('mismatch', 'unverifiable') and conflict in ('confirmed', 'probable')
+                and not result['missing_nfo_count'] and not result['missing_subtitle_count']
+                and (value.get('diagnostics') is None or _has_nfo_conflict(diagnostics))):
+            result['nfo_conflict'] = conflict
+            # Keep only an intact, safe scene name. Never turn a redacted or
+            # truncated torrent name into a different external search query.
+            raw = value.get('srrdb_release')
+            if raw:
+                try:
+                    release = release_title(raw)
+                except ClientError:
+                    pass
+                else:
+                    if _text(raw, 255, secrets) == raw and _text(release, 255, secrets) == release:
+                        result['srrdb_release'] = release
     return result
+
+
+def _has_nfo_conflict(diagnostics):
+    if not diagnostics:
+        return False
+    files = diagnostics['files']
+    if any(row['status'] in ('missing', 'ambiguous') for row in files):
+        return False
+    return diagnostics['truncated'] or any(row['kind'] == 'nfo' and row['status'] in ('mismatch', 'size_mismatch')
+                                           for row in files)
 
 
 def sanitize_qui_search_result(value, secrets=()):
@@ -119,6 +199,7 @@ def sanitize_qui_search_result(value, secrets=()):
         return result
     if len(rows) > 100 or value.get('details_truncated') is True:
         result['details_truncated'] = True
+    reports = []
     for row in rows[:100]:
         if not isinstance(row, dict):
             result.update(complete=False, details_truncated=True)
@@ -128,8 +209,10 @@ def sanitize_qui_search_result(value, secrets=()):
             number = row.get(key)
             item[key] = number if type(number) is int and 0 <= number <= (1 << 63) - 1 else None
         verification = sanitize_candidate_verification(row.get('verification'), secrets)
+        diagnostics = None
         if verification is not None:
             item['verification'] = verification
+            diagnostics = verification.pop('diagnostics', None)
         automatic = row.get('auto_import')
         if isinstance(automatic, dict) and isinstance(automatic.get('status'), str) and automatic['status'] in {
                 'pending', 'running', 'added', 'already_exists', 'skipped', 'failed', 'cancelled', 'needs_review'}:
@@ -140,6 +223,17 @@ def sanitize_qui_search_result(value, secrets=()):
             result['candidates'].pop()
             result['details_truncated'] = True
             break
+        if diagnostics:
+            reports.append((verification, diagnostics))
+    # Keep candidate verdicts first, then use the remaining history budget for file details.
+    budget = 48 * 1024 - len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode('utf-8'))
+    for verification, diagnostics in sorted(reports, key=lambda pair: pair[0]['status'] == 'matched'):
+        size = len(b', "diagnostics": ') + len(json.dumps(diagnostics).encode('utf-8'))
+        if size <= budget:
+            verification['diagnostics'] = diagnostics
+            budget -= size
+        else:
+            result['details_truncated'] = True
     return result
 
 
@@ -157,6 +251,8 @@ def update_search_history(store, movie, config):
             raise ValueError('Search history binding changed')
         report = event['details']['qui_search_result']
         report['candidates'] = movie['candidates']
+        if movie.get('message'):
+            event['summary'] = movie['message']
         secrets = [getattr(config, key, '') for key in _SECRETS]
         secrets.extend(store.instance_secrets())
         clean = sanitize_event(event, secrets)

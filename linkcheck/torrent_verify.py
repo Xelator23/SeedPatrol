@@ -1,11 +1,13 @@
 """Source-only candidate evidence, sharing the import's mapping and piece reader."""
 
+from pathlib import Path
 import re
 
+from .candidate_files import Evidence
 from .clients import ClientError
 from .history import _text
-from .scanner import _Cancelled, _check_cancel, _path_key, _radarr_file
-from .torrent_import_plan import _ContentMismatch, _Sources, _match_sources, _verify
+from .scanner import _Cancelled, _check_cancel, _inspect, _path_key, _radarr_file
+from .torrent_import_plan import _ContentMismatch, _MissingProof, _Sources, _match_sources, _verify
 from .torrent_meta import parse_torrent
 
 
@@ -35,7 +37,21 @@ def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, p
     result = dict(status='unverifiable', reason='Die Torrentdaten oder lokalen Quellen sind nicht vollständig und sicher prüfbar.',
                   verified_bytes=0, missing_nfo_count=0, missing_subtitle_count=0,
                   film_complete=False, complete=False)
-    paths = None
+    evidence = None
+
+    def remember_nfo():
+        # Only the private download reference retains this stamp. Never expose
+        # local paths or file identities in the public verdict or history.
+        if not series:
+            old = evidence.single_nfo()
+            if old is not None and old.path.parent == Path(expected_path).parent:
+                result['_nfo_signature'] = old.signature
+
+    def diagnose_nfo(diagnostics):
+        if conflict := evidence.nfo_conflict(diagnostics):
+            result['nfo_conflict'] = conflict
+            remember_nfo()
+
     try:
         _check_cancel(cancel)
         if (not isinstance(raw_movie, dict) or type(raw_movie.get('id')) is not int or raw_movie['id'] <= 0
@@ -46,7 +62,8 @@ def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, p
             return result
         metadata = parse_torrent(torrent_bytes)
         scope = 'sonarr' if series else 'radarr'
-        paths = _Sources(config, scope)
+        evidence = Evidence(metadata)
+        paths = _Sources(config, scope, evidence=evidence)
         if series_scope is not None:
             from .series_match import match_scoped_sources
             from .torrent_import_plan import _matched_episodes
@@ -73,6 +90,8 @@ def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, p
                 public = {key: value for key, value in update.items() if key != 'detail'}
                 progress(dict(public, phase='candidate_verify', detail='Vorhandene Dateien gegen Torrent-Pieces prüfen.'))
 
+        if evidence.problem:
+            raise _MissingProof(evidence.problem)
         _verify(config, proof, report, cancel, preparing=True, source_only=True)
         _check_cancel(cancel)
         subject = 'Alle vorhandenen Dateien'
@@ -88,21 +107,54 @@ def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, p
         reason = f'{subject} stimmen mit den Torrent-Prüfsummen überein.'
         if missing:
             reason += ' Fehlende NFOs oder Untertitel bleiben ungeprüft.'
+        remember_nfo()
         return dict(result, status='matched', film_complete=True, complete=not missing,
+                    diagnostics=evidence.report(),
                     verified_bytes=sum(item['length'] for item in files), reason=reason)
     except _Cancelled:
         raise
+    except _MissingProof as error:
+        # This fallback can explain a blocked import but cannot approve one.
+        try:
+            diagnostics = evidence.partial(report, cancel)
+            reason = _unverifiable_reason(error, config, result['reason'])
+            diagnose_nfo(diagnostics)
+            if any(row['status'] == 'mismatch' for row in diagnostics['files']):
+                return dict(result, status='mismatch', diagnostics=diagnostics,
+                            reason='Mindestens ein vollständiger Prüfblock weicht ab. ' + reason)
+            videos = [row for row in diagnostics['files'] if row['kind'] == 'video']
+            if videos and all(row['status'] == 'verified' for row in videos):
+                reason = ('Alle Folgen vollständig geprüft. ' if series else 'Hauptfilm vollständig geprüft. ') + reason
+            return dict(result, reason=reason, diagnostics=diagnostics)
+        except _Cancelled:
+            raise
+        except Exception:
+            _check_cancel(cancel)
+            return result
     except _ContentMismatch as error:
         # A concurrent modification must not turn a transient read into a
-        # confident mismatch. No positive evidence is returned after any error.
+        # confident mismatch. Only completed pieces count toward diagnostics.
         try:
             _check_cancel(cancel)
-            if paths is None or any(paths.source(source.path).signature != source.signature for source in error.sources):
+            if error.piece_index is not None:
+                diagnostics = evidence.failed_piece(error.piece_index, report, cancel)
+            elif error.video is not None:
+                for item, row in zip(metadata['files'], evidence.rows):
+                    if item['relative_path'] == error.video:
+                        row.update(status='size_mismatch', candidates=len(error.sources), source='library')
+                diagnostics = evidence.report()
+            else:
+                diagnostics = None
+            if any(_inspect(source.path, source.data_root, source.allowed_roots).signature != source.signature
+                   for source in error.sources):
                 return dict(result, reason='Lokale Quelldateien haben sich während der Prüfung verändert. Erneut prüfen.')
         except _Cancelled:
             raise
         except Exception:
             return result
+        if diagnostics:
+            result['diagnostics'] = diagnostics
+            diagnose_nfo(diagnostics)
         return dict(result, status='mismatch', reason=str(error))
     except ClientError as error:
         _check_cancel(cancel)

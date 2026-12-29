@@ -18,6 +18,7 @@
   <script src="/static/sonarr.js" defer></script>
   <script src="/static/library-tags.js" defer></script>
   <script src="/static/seedvault.js" defer></script>
+  <script src="/static/cross-repair.js" defer></script>
   <script src="/static/automation.js" defer></script>
   <script src="/static/release.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -64,6 +65,10 @@
             <button type="button" id="library-tags-open" aria-haspopup="dialog" disabled>
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1.5"/></svg>
               <span>Tags abgleichen</span>
+            </button>
+            <button type="button" id="cross-repair-open" aria-haspopup="dialog" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3A5 5 0 0 0 13.4 3.4l-1.6 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7.1 7.1l1.6-1.7"/></svg>
+              <span>Cross-Seed-Reparatur</span>
             </button>
             <span class="action-hint">Qui prüft die Auswahl · SHA prüft die Bibliothek</span>
           </div>
@@ -466,6 +471,51 @@
               </div>
             </div>
           </template>
+          <form id="cross-repair-form" autocomplete="off">
+            <fieldset id="cross-repair-fields" class="settings-section" disabled>
+              <legend class="settings-sr">Cross-Seed-Reparatur</legend>
+              <div class="automation-intro">
+                <div>
+                  <h2>Cross-Seed-Reparatur</h2>
+                  <p class="small muted">Bei fast vollständigen Torrents der ausgewählten Tracker kann SeedPatrol fehlende Dateien aus der Mediathek verlinken. Das Video muss bereits per Hardlink verbunden sein. Die Automatik arbeitet unabhängig vom Scan und führt die Reparatur ohne Rückfrage aus.</p>
+                </div>
+                <p class="small muted">„Jetzt prüfen“ öffnet eine Vorschau mit den gespeicherten Einstellungen. Das geht auch bei ausgeschalteter Automatik.</p>
+              </div>
+              <div id="cross-repair-rows"></div>
+              <p class="automation-note small muted">SeedPatrol prüft die Torrent-Prüfsummen und lässt vorhandene Dateien unverändert. Unterstützt werden NFOs und Untertitel (SRT, ASS, SSA, SUB, IDX, SUP, VTT), auch im Ordner „Subs“.</p>
+            </fieldset>
+            <div class="settings-actions">
+              <p id="cross-repair-feedback" role="status" class="settings-feedback"></p>
+              <button type="button" id="cross-repair-reload" class="button secondary">Neu laden</button>
+              <button type="submit" id="cross-repair-save" class="button primary" disabled>Reparatureinstellungen speichern</button>
+            </div>
+            <div id="cross-repair-error" class="notice" role="alert" hidden></div>
+          </form>
+          <template id="cross-repair-template">
+            <div class="cross-row" role="group">
+              <div>
+                <strong></strong>
+                <label class="settings-checkbox"><input type="checkbox" role="switch" data-field="enabled">Automatisch reparieren</label>
+              </div>
+              <label>Intervall in Stunden
+                <input type="number" data-field="hours" min="1" max="168" step="1" required>
+              </label>
+              <label>Fortschritt ab (%)
+                <input type="number" data-field="min_progress" min="90" max="99.9" step="0.1" required>
+              </label>
+              <div class="cross-types">
+                <label class="settings-checkbox"><input type="checkbox" data-field="nfo">NFOs</label>
+                <label class="settings-checkbox"><input type="checkbox" data-field="subtitles">Untertitel</label>
+              </div>
+              <button type="button" class="button secondary" aria-haspopup="dialog">Jetzt prüfen</button>
+              <div class="cross-status small muted">
+                <span class="automation-next"></span>
+                <span class="automation-last"></span>
+                <span class="automation-hint"></span>
+                <p class="automation-report"></p>
+              </div>
+            </div>
+          </template>
         </section>
       </section>
       <footer><span>SeedPatrol</span><span><span id="library-hint">Filmcover öffnen den Film direkt in Radarr</span></span></footer>
@@ -540,6 +590,21 @@
     <div id="sv-dialog-error" class="notice" role="alert" hidden></div>
     <div class="repair-actions"><button type="button" id="sv-back" class="button secondary" hidden>Zurück</button><button type="button" id="sv-next" class="button primary">Vorschau prüfen</button></div>
   </dialog>
+  <dialog id="cross-repair-dialog" class="repair-dialog" aria-labelledby="cross-title" aria-describedby="cross-intro">
+    <div class="repair-header"><div><p class="eyebrow" id="cross-direction"></p><h2 id="cross-title">Cross-Seed-Reparatur</h2></div><button id="cross-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <p id="cross-intro" class="repair-intro">SeedPatrol prüft unvollständige Torrents der ausgewählten Tracker. Nur wenn das Video bereits per Hardlink verbunden ist und die Prüfsummen passen, können fehlende Dateien aus der Mediathek ergänzt werden. Vorhandene Dateien bleiben unverändert.</p>
+    <p id="cross-scope" class="repair-source"></p>
+    <p id="cross-status" class="repair-status" role="status"></p>
+    <p id="cross-error" class="notice" role="alert" hidden></p>
+    <details id="cross-warnings" hidden><summary></summary><ul class="repair-warnings"></ul></details>
+    <ul id="cross-files" class="repair-files" hidden></ul>
+    <p id="cross-pause" hidden></p>
+    <p id="cross-hint" class="small muted" hidden></p>
+    <div class="repair-actions">
+      <button id="cross-preview" class="button secondary" type="button">Jetzt prüfen</button>
+      <button id="cross-apply" class="button primary" type="button" aria-describedby="cross-pause" hidden disabled>Verlinken &amp; neu prüfen</button>
+    </div>
+  </dialog>
   <dialog id="nfo-dialog" class="repair-dialog" aria-labelledby="nfo-title" aria-describedby="nfo-intro">
     <div class="repair-header"><div><p id="nfo-direction" class="eyebrow">Sonarr → qBittorrent</p><h2 id="nfo-title">NFOs prüfen</h2></div><button id="nfo-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="nfo-intro" class="repair-intro"></p>
@@ -613,7 +678,7 @@
     <div class="repair-actions"><button id="torrent-import-cancel" class="button secondary" type="button" hidden>Vorgang abbrechen</button><button id="torrent-import-confirm" class="button primary" type="button" hidden>Hardlinks anlegen &amp; in qBit übernehmen</button></div>
   </dialog>
   <dialog id="qui-search-dialog" class="repair-dialog qui-dialog qui-search-dialog" aria-labelledby="qui-search-title" aria-describedby="qui-search-intro">
-    <div class="repair-header"><div><p class="eyebrow">AUSGEWÄHLTE TRACKER</p><h2 id="qui-search-title">Cross-seed Prüfung</h2></div><button id="qui-search-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <div class="repair-header"><div><p class="eyebrow">AUSGEWÄHLTE TRACKER</p><h2 id="qui-search-title">Cross-seed Prüfung</h2><p id="qui-srrdb-result" class="small" role="status" hidden></p></div><button id="qui-search-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="qui-search-intro" class="repair-intro">Die Suche verwendet deine ausgewählten Tracker und prüft Kandidaten anhand deiner lokalen Dateien. Optional kannst du bestätigte Treffer nach Abschluss der gesamten Suche automatisch hinzufügen lassen.</p>
     <p id="qui-search-status" class="qui-status" role="status"></p><div id="qui-search-error" class="notice" role="alert" hidden></div>
     <section id="qui-search-preview" hidden><h3>Suchumfang</h3><dl id="qui-search-preview-details" class="qui-details"></dl><details class="qui-search-movies"><summary id="qui-search-movies-heading">Ausgewählte Filme</summary><ul id="qui-search-movies-list"></ul></details><ul id="qui-search-warnings" class="repair-warnings" hidden></ul><p class="qui-result-note">Dateien und Such-Tracker entsprechen deiner Auswahl beim Klick. Spätere Filteränderungen erweitern diesen Auftrag nicht.</p></section>
@@ -639,7 +704,20 @@
       </fieldset>
       <p id="qui-search-auto-error" class="notice" role="alert" hidden></p>
     </section>
-    <section id="qui-search-job" hidden><progress id="qui-search-progress" max="100" aria-label="Fortschritt der gezielten Suche"></progress><p id="qui-search-progress-detail" class="small muted"></p><dl id="qui-search-job-details" class="qui-details"></dl><p class="qui-result-note">„Inhalt bestätigt“ bedeutet: Die vorhandenen Dateiinhalte wurden gegen die Torrent-Prüfsummen geprüft. Vor jedem Import werden die aktuellen Dateien erneut geprüft. Einzelne Treffer kannst du über „Import vorbereiten“ übernehmen.</p><div id="qui-search-results" class="qui-search-results"></div></section>
+    <section id="qui-search-job" hidden><progress id="qui-search-progress" max="100" aria-label="Fortschritt der gezielten Suche"></progress><p id="qui-search-progress-detail" class="small muted"></p><dl id="qui-search-job-details" class="qui-details"></dl><p class="qui-result-note">„Inhalt bestätigt“ bedeutet: Die vorhandenen Dateiinhalte wurden gegen die Torrent-Prüfsummen geprüft. Vor jedem Import werden die aktuellen Dateien erneut geprüft. Einzelne Treffer kannst du über „Import vorbereiten“ übernehmen.</p>
+      <div id="qui-result-filters" class="qui-result-filters" role="group" aria-label="Treffer filtern" hidden>
+        <label id="qui-verified-filter" hidden>
+          <input id="qui-verified-only" type="checkbox" aria-controls="qui-search-results">
+          <span id="qui-verified-label">Nur bestätigte Treffer</span>
+        </label>
+        <label id="qui-nfo-filter" hidden>
+          <input id="qui-nfo-only" type="checkbox" aria-controls="qui-search-results">
+          <span id="qui-nfo-label">Nur NFO-Konflikte</span>
+        </label>
+        <small class="muted">Ändert nur die Anzeige.</small>
+      </div>
+      <div id="qui-search-results" class="qui-search-results"></div>
+    </section>
     <div class="repair-actions"><button id="qui-search-map" class="button primary" type="button" hidden>Einmalige Zuordnung einrichten</button><button id="qui-search-stop" class="button secondary" type="button" hidden>Suche stoppen</button><button id="qui-search-refresh" class="button secondary" type="button" hidden>Ergebnisse neu laden</button><button id="qui-search-preview-retry" class="button secondary" type="button">Erneut suchen</button></div>
   </dialog>
   <dialog id="qui-search-mapping-dialog" class="repair-dialog qui-search-mapping-dialog" aria-labelledby="qui-search-mapping-title">

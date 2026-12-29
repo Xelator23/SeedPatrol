@@ -185,19 +185,22 @@ def _missing(item):
             and type(item.get('progress')) in (int, float) and item['progress'] == 0)
 
 
-def _check_destination(target):
+def _check_destination(target, label='NFO'):
     with _Directory(target.parent) as folder:
         if folder.stat(target.name) or folder.stat(target.name + '.!qB'):
-            raise ClientError('NFO oder Teildatei ist bereits vorhanden. Nichts überschrieben. Bei Bedarf neu prüfen.')
+            raise ClientError(f'{label} oder Teildatei ist bereits vorhanden. Nichts überschrieben. Bei Bedarf neu prüfen.')
         return folder.identity
 
 
-def _check_torrent(torrent, states, plan=None):
+def _check_torrent(torrent, states, plan=None, *, separate_storage=False):
     if not torrent or torrent.get('state') not in states:
         raise ClientError('Der Torrent ist nicht im erwarteten Zustand. Bitte in qBittorrent prüfen.')
     if plan and (str(torrent.get('hash')).lower() != plan['infohash'] or torrent.get('save_path') != plan['save_path']):
         raise ClientError('Torrent oder Speicherort hat sich geändert.')
-    if torrent.get('download_path') and Path(torrent['download_path']) != Path(torrent['save_path']):
+    if plan and plan.get('download_path'):
+        if torrent.get('download_path') != plan['download_path']:
+            raise ClientError('Der temporäre Downloadpfad hat sich geändert.')
+    elif not separate_storage and torrent.get('download_path') and Path(torrent['download_path']) != Path(torrent['save_path']):
         raise ClientError('Abweichender temporärer Downloadpfad. Speicherort in qBittorrent prüfen.')
 
 
@@ -344,7 +347,7 @@ def _link(file):
     with _Directory(source.parent) as src, _Directory(target.parent) as dst:
         st = src.stat(source.name)
         if not st or _content_stamp(st) != file['stamp'] or dst.identity != file['parent']:
-            raise ClientError('NFO oder Zielordner wurde seit der Prüfung verändert.')
+            raise ClientError('Begleitdatei oder Zielordner wurde seit der Prüfung verändert.')
         if dst.stat(target.name) or dst.stat(target.name + '.!qB'):
             raise ClientError('Der Zielpfad ist inzwischen belegt.')
         # link(2) is exclusive. No overwrite, rename, delete, or copy fallback.
@@ -363,7 +366,7 @@ def _wait_stopped(client, plan):
         if torrent['state'] in _STOPPED:
             return torrent
         time.sleep(_POLL_SECONDS)
-    raise ClientError('qBittorrent hat das Anhalten nicht bestätigt. Keine NFO angelegt.')
+    raise ClientError('qBittorrent hat das Anhalten nicht bestätigt. Keine Datei angelegt.')
 
 
 def _complete(client, plan, torrent):
@@ -372,17 +375,18 @@ def _complete(client, plan, torrent):
     return proof is not None and proof['complete']
 
 
-def _resume_verified(config, client, plan):
+def _resume_verified(config, client, plan, *, check_write=None, resolve_targets=None):
     # At preview and again while stopped each NFO had 0%. A fast recheck can
     # finish between polls. Require two fresh 100% readings of the full manifest.
     infohash = plan['infohash']
     deadline = time.monotonic() + _CHECK_TIMEOUT
     grace = time.monotonic() + _ACTION_TIMEOUT
     ready = 0
+    pending = _CHECKING | {'moving'} if plan.get('download_path') else _CHECKING
     while time.monotonic() < deadline:
         torrent = client.torrent_by_hash(infohash)
-        _check_torrent(torrent, _CHECKING | _STOPPED, plan)
-        if torrent['state'] in _CHECKING:
+        _check_torrent(torrent, pending | _STOPPED, plan)
+        if torrent['state'] in pending:
             ready = 0
             grace = time.monotonic() + _ACTION_TIMEOUT
         elif torrent.get('progress') == 1 and _complete(client, plan, torrent):
@@ -396,11 +400,17 @@ def _resume_verified(config, client, plan):
         time.sleep(_QUI_CONFIRM_INTERVAL if ready and config.torrent_backend == 'qui' else _POLL_SECONDS)
     if ready < 2:
         raise ClientError('100 % nach der Datenprüfung nicht bestätigt. Der Torrent bleibt gestoppt.')
-    for file in plan['files']:
-        source = _local(config, file['source'], series=True)
-        target = _local(config, file['target'])
+    root = Path(config.movie_root if plan['library'] == 'radarr' else config.series_root)
+    targets = resolve_targets(torrent) if resolve_targets else [file['target'] for file in plan['files']]
+    for file, path in zip(plan['files'], targets, strict=True):
+        source = _inspect(file['source'], Path(config.data_root), (root,))
+        target = _local(config, path)
         if source.identity != target.identity or _content_stamp(target.st) != file['stamp']:
-            raise ClientError('Ein NFO-Hardlink hat sich während der Prüfung geändert. Kein Start.')
+            raise ClientError('Ein Hardlink hat sich während der Prüfung geändert. Kein Start.')
+    if not plan['active']:
+        return
+    if check_write:
+        check_write(plan)
     client.start_import(infohash)
     until = time.monotonic() + _ACTION_TIMEOUT
     while time.monotonic() < until:

@@ -4,6 +4,7 @@ from collections import defaultdict
 from pathlib import Path, PurePosixPath
 import re
 
+from .candidate_files import Choices, assemble
 from .clients import ClientError
 from .repair_plan import _SUBTITLE, _VIDEO, _language_suffix, _sample, _sidecar_suffix
 from .scanner import _FileError, _check_cancel, _radarr_file
@@ -146,7 +147,7 @@ def _tail(sidecar, video):
 
 
 def _sidecar(relative, length, inventory, pairs, season):
-    """Allow exact release names or the paired Sonarr stem, never a size-only NFO."""
+    """Limit local and linked alternatives to the relevant season and episodes."""
     suffix = relative.suffix.casefold()
     hint = _hint(relative, season)
     names = {relative.name.casefold()}
@@ -155,7 +156,7 @@ def _sidecar(relative, length, inventory, pairs, season):
     owners = []
     for video, (source, nums) in pairs.items():
         tail = _tail(relative, video)
-        if tail is None and len(pairs) == 1 and suffix != '.nfo':
+        if tail is None and len(pairs) == 1 and suffix in _SUBTITLE:
             tail = _sidecar_suffix(relative, video, [video])
         if tail is not None:
             if hint and hint != nums:
@@ -165,17 +166,27 @@ def _sidecar(relative, length, inventory, pairs, season):
     if len(owners) > 1:
         raise ClientError('Die Begleitdatei passt zu mehreren Folgen.')
 
-    matches = [file for file in inventory if file.path.name.casefold() in names]
-    if not matches and length > 0:
-        return None
-    if len(matches) != 1 or matches[0].st.st_size != length:
-        raise ClientError('Eine Begleitdatei ist mehrdeutig oder hat eine abweichende Größe.')
     allowed = owners or [source.path for source, nums in pairs.values() if not hint or hint == nums]
-    for video in inventory:
-        if video.path.suffix.casefold() in _VIDEO and (video.identity == matches[0].identity or
-                video.path not in allowed and _tail(matches[0].path, video.path) is not None):
-            raise ClientError('Die Begleitdatei gehört zu einer anderen Videodatei.')
-    return matches[0]
+    candidates = Choices(relative, length, names)
+    candidates.allowed_videos = {source.identity for source, _ in pairs.values() if source.path in allowed}
+    foreign = [v for v in inventory if v.path.suffix.casefold() in _VIDEO
+               and v.path not in allowed and not _sample(Path(v.path.parent.name, v.path.name))]
+    for file in inventory:
+        if file.path.suffix.casefold() != suffix:
+            continue
+        if any(source.identity == file.identity for source, _ in pairs.values()):
+            continue
+        try:
+            _, numbers = _release_hint(PurePosixPath(file.path.name), season)
+        except ClientError:
+            continue
+        if ((numbers and not any(nums == numbers and source.path in allowed for source, nums in pairs.values()))
+                or any(_tail(file.path, video.path) is not None for video in foreign)):
+            if file.path.name.casefold() in names:
+                raise ClientError('Die Begleitdatei gehört zu einer anderen Videodatei.')
+            continue
+        candidates.add(file, sample=_sample(Path(file.path.parent.name, file.path.name)))
+    return candidates
 
 
 def _videos(metadata):
@@ -183,12 +194,8 @@ def _videos(metadata):
     for item in metadata['files']:
         relative = PurePosixPath(item['relative_path'])
         extension = relative.suffix.casefold()
-        if _sample(relative):
-            raise ClientError('Serientorrents mit Samples werden nicht unterstützt.')
-        if extension in _VIDEO:
+        if extension in _VIDEO and not _sample(relative):
             videos[relative] = item['length']
-        elif extension not in _SUBTITLE and extension != '.nfo':
-            raise ClientError('Nur Folgen, NFOs und Untertitel sind für Serienimporte zulässig.')
     if not videos:
         raise ClientError('Der Torrent enthält keine Episodendatei.')
     return videos
@@ -198,15 +205,15 @@ def _sidecar_inventory(paths, folder, other_folders, cancel):
     from .torrent_import_plan import _inventory
 
     inventory = []
+    folders = {'subs', 'subtitles', 'nfo', 'nfos', 'sample', 'samples', 'extras', 'proof', 'proofs'}
     for file in _inventory(paths, folder, other_folders, cancel):
         subpath = file.path.relative_to(folder)
-        if not _sample(subpath) and all(part.casefold() in {'subs', 'subtitles', 'nfo'} or _language_suffix(part)
-                                        for part in subpath.parts[:-1]):
+        if all(part.casefold() in folders or _language_suffix(part) for part in subpath.parts[:-1]):
             inventory.append(file)
     return inventory
 
 
-def _pair_video(length, matches, used):
+def _pair_video(relative, length, matches, used):
     from .torrent_import_plan import _ContentMismatch
 
     if not matches or length <= 0:
@@ -214,7 +221,7 @@ def _pair_video(length, matches, used):
     same_size = [pair for pair in matches if pair[0].st.st_size == length]
     if not same_size:
         raise _ContentMismatch('Die Größe einer Episodendatei weicht vom Torrent ab.',
-                               [source for source, _ in matches])
+                               [source for source, _ in matches], video=str(relative))
     if len(same_size) != 1 or same_size[0][0].identity in used:
         raise ClientError('Die Torrentdateien lassen sich den Folgen nicht eindeutig zuordnen.')
     used.add(same_size[0][0].identity)
@@ -234,36 +241,15 @@ def match_series_sources(paths, metadata, movie, library, expected_path, cancel)
         _check_cancel(cancel)
         hint = hints[relative]
         matches = [(source, nums) for source, nums in sources.values() if not hint or hint == nums]
-        pairs[relative] = _pair_video(length, matches, used)
+        pairs[relative] = _pair_video(relative, length, matches, used)
     if selected.identity not in used:
         raise ClientError('Der Torrent enthält die ausgewählte Episodendatei nicht.')
 
     inventory = []
     if len(videos) < len(metadata['files']):
         inventory = _sidecar_inventory(paths, selected.path.parent, other_folders, cancel)
-    return _assemble(metadata, pairs, used, cancel,
-                     lambda relative, length: _sidecar(relative, length, inventory, pairs, movie['season']))
-
-
-def _assemble(metadata, pairs, used, cancel, find_sidecar):
-    """Preserve torrent order, including sidecars between video piece boundaries."""
-    files, missing = [], []
-    for item in metadata['files']:
-        _check_cancel(cancel)
-        relative = PurePosixPath(item['relative_path'])
-        if relative in pairs:
-            kind, source = 'video', pairs[relative][0]
-        else:
-            kind = 'nfo' if relative.suffix.casefold() == '.nfo' else 'subtitle'
-            source = find_sidecar(relative, item['length'])
-            if source is None:
-                missing.append(dict(item, kind=kind))
-                continue
-            if source.identity in used:
-                raise ClientError('Eine Begleitdatei würde mehrfach verwendet.')
-            used.add(source.identity)
-        files.append(dict(item, source=str(source.path), kind=kind, source_signature=source.signature, sha256=''))
-    return files, missing
+    return assemble(paths, metadata, {rel: pair[0] for rel, pair in pairs.items()},
+                    lambda rel, length: _sidecar(rel, length, inventory, pairs, movie['season']), cancel)
 
 
 def _scope_candidates(paths, library, scope, videos, cancel):
@@ -352,7 +338,7 @@ def match_scoped_sources(paths, metadata, library, scope, cancel):
     pairs, used = {}, set()
     for relative, length in videos.items():
         _check_cancel(cancel)
-        pairs[relative] = _pair_video(length, candidates[relative], used)
+        pairs[relative] = _pair_video(relative, length, candidates[relative], used)
 
     inventories = {}
 
@@ -375,4 +361,4 @@ def match_scoped_sources(paths, metadata, library, scope, cancel):
                              if parent in parents or file.path.parent == root)
         return _sidecar(relative, length, inventory, relevant, season)
 
-    return _assemble(metadata, pairs, used, cancel, find_sidecar)
+    return assemble(paths, metadata, {rel: pair[0] for rel, pair in pairs.items()}, find_sidecar, cancel)

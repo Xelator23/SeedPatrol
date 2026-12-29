@@ -135,7 +135,7 @@ option { background: var(--panel); color: var(--text); }
 dialog::backdrop { background: var(--theme-backdrop); }
 
 /* Status colors */
-:is(.status-line.linked,.status-line.shared,.repair-summary,.repair-result,.movie-repair-button,.history-status,.qui-takeover-status.added,.qui-search-candidate .verification-matched) {
+:is(.status-line.linked,.status-line.shared,.repair-summary,.repair-result,.movie-repair-button,.history-status,.qui-takeover-status.added,.qui-search-candidate .verification-matched,.qui-search-film .group-verified) {
   background: var(--theme-good-bg); color: var(--theme-good); border-color: var(--theme-good-line);
 }
 :is(.repair-result strong,.repair-file-action,.torrent-import-stopped,.connection-result.good) { color: var(--theme-good); }
@@ -146,6 +146,63 @@ dialog::backdrop { background: var(--theme-backdrop); }
   background: var(--theme-bad-bg); color: var(--theme-bad); border-color: var(--theme-bad-line);
 }
 .connection-result.bad { color: var(--theme-bad); }
+.qui-file-check {
+  margin: 10px 0;
+  background: var(--theme-input);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.qui-file-check > summary { cursor: pointer; color: var(--cyan); padding: 9px 12px; }
+.qui-file-check > summary:hover { background: var(--theme-soft); border-radius: inherit; }
+.qui-file-check > ul { list-style: none; padding: 0 12px; margin: 0; }
+.qui-file-check > ul > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 2px 10px;
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+.qui-file-check li > :nth-child(even) { text-align: right; }
+.qui-file-check .good { color: var(--theme-good); }
+.qui-file-check .warn { color: var(--theme-warn); }
+.qui-result-filters:not([hidden]), .qui-nfo-file, .qui-nfo-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+}
+.qui-result-filters { margin: 16px 0 8px; font-size: 14px; }
+.qui-result-filters label:not([hidden]) { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.qui-result-filters input { flex: none; margin: 0; accent-color: var(--cyan); }
+.qui-result-filters #qui-verified-only { accent-color: var(--theme-good); }
+.qui-search-film .group-verified { display: inline-block; margin-inline-start: 10px; vertical-align: middle; font-weight: 500; }
+.qui-search-film .group-nfo, .qui-nfo-file .size-diff { color: var(--theme-warn); }
+.qui-nfo-tools {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 12px 0; padding: 12px;
+  border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere;
+}
+.qui-nfo-name { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.qui-nfo-name textarea {
+  width: 100%; min-width: 0; resize: vertical; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 6px; font: 400 13px/1.45 monospace; overflow-wrap: anywhere;
+}
+.qui-nfo-output:not(:empty) { display: grid; gap: 6px; }
+.qui-nfo-output:empty, .qui-nfo-actions > span:empty { display: none; }
+.qui-nfo-file a, .qui-nfo-file .size-match { color: var(--cyan); }
+.qui-nfo-file a { text-decoration: underline; text-underline-offset: 3px; }
+.qui-nfo-guard { color: var(--text); margin: 3px 0; }
+.qui-nfo-file .button { margin-inline-start: auto; }
+#qui-srrdb-result { margin-top: 6px; overflow-wrap: anywhere; color: var(--cyan); }
+#qui-srrdb-result[data-status="success"] { color: var(--theme-good); }
+#qui-srrdb-result[data-status="failed"], #qui-srrdb-result[data-status="cancelled"],
+#qui-srrdb-result[data-status="warning"] { color: var(--theme-warn); }
+.qui-file-check .bad { color: var(--theme-bad); }
+.qui-file-check > p { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); }
+@media (max-width: 580px) {
+  .qui-nfo-file .button { width: 100%; }
+  .qui-file-check > ul > li { grid-template-columns: minmax(0, 1fr); }
+  .qui-file-check li > :nth-child(even) { text-align: left; }
+}
 :is(.setup-panel,.repair-warnings,.repair-file-remove,.status-line.copy,.status-line.candidate,.history-icon.cancelled,.history-status.cancelled) {
   background: var(--theme-warn-bg); color: var(--theme-warn); border-color: var(--theme-warn-line);
 }

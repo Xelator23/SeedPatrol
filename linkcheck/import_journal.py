@@ -9,6 +9,7 @@ import re
 import stat
 import uuid
 
+from . import linked_inventory
 from .clients import ClientError
 from .history import _text
 from .repair_fs import _Directory, _identity, _path, _signature
@@ -152,12 +153,19 @@ def _validate(config, value, name):
                 or not _hex(row.get('sha256'), 64) or type(row.get('existed')) is not bool
                 or type(row.get('length')) is not int or row['length'] < 0):
             raise JournalError('Ein Importjournal enthält ungültige Dateinachweise.')
-        source, target = _path(row.get('source'), movie_root), _path(row.get('target'), save)
+        if 'torrent_anchor' in row:
+            _safe_prefix(_path(row['torrent_anchor'], torrent_root), file=True)
+        source = _path(row.get('source'), torrent_root if 'torrent_anchor' in row else movie_root)
+        target = _path(row.get('target'), save)
         if _key(target) in seen:
             raise JournalError('Ein Importjournal enthält überlappende Dateiziele.')
         seen.add(_key(target))
         _safe_prefix(source, file=True)
         _safe_prefix(target, file=True)
+    try:
+        linked_inventory.validate_rows(config, files, movie_root, save)
+    except ClientError:
+        raise JournalError('Importjournal: Begleitdateien aus dem Quelltorrent sind nicht sicher zugeordnet.') from None
     for row in missing:
         relative = row.get('relative_path') if isinstance(row, dict) else None
         if (not isinstance(relative, str) or not relative or '\\' in relative or ':' in relative
@@ -250,7 +258,9 @@ def plan_conflicts(plan, pending):
     paths, identities = set(), set()
     try:
         for row in plan.get('files', []):
-            for field in ('source', 'target'):
+            for field in ('source', 'target', 'torrent_anchor'):
+                if field == 'torrent_anchor' and field not in row:
+                    continue
                 path = _path(row.get(field))
                 _safe_prefix(path, file=True)
                 paths.add(_key(path))
@@ -273,7 +283,8 @@ def plan_conflicts(plan, pending):
             paths.add(_key(path))
         result = []
         for journal in pending:
-            other_paths = {_key(row[field]) for row in journal['files'] for field in ('source', 'target')}
+            other_paths = {_key(row[field]) for row in journal['files']
+                           for field in ('source', 'target', 'torrent_anchor') if field in row}
             other_paths.update(_key(Path(journal['save_path']).joinpath(*row['relative_path'].split('/')))
                                for row in journal['missing_files'])
             overlaps = (bool(paths & other_paths)

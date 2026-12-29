@@ -4,7 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**[Neu in 1.2.7](https://github.com/Xelator23/SeedPatrol/releases)** · Plane [automatische Scans](#automatik) für einzelne Bibliotheken und den SeedVault-Abgleich. Pro Radarr- und Sonarr-Instanz kannst du zusätzlich die Hardlink-Reparatur und die Cross-Seed-Suche einschalten. Alle Zeitpläne und Aktionen sind anfangs aus.
+**[Neu in 1.2.13](docs/releases/1.2.13.md)** · Bleibt ein Torrent bei 99,7 % stehen? Die [Cross-Seed-Reparatur](docs/handbuch.md#cross-seed-reparatur) ergänzt fehlende NFOs und Untertitel aus deiner Mediathek. Bei einer abweichenden Film-NFO kannst du in Radarr den [Originaleintrag aus srrDB prüfen und übernehmen](docs/handbuch.md#film-nfo-aus-srrdb-ersetzen).
 
 [Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
@@ -26,6 +26,9 @@ Beim ersten Scan bleiben deine Dateien unverändert. Für Reparaturen und Import
 | **[NFOs ergänzen](docs/handbuch.md#fehlende-nfos-aus-torrents-in-radarr-und-sonarr-verlinken)** | Verlinke fehlende NFOs unter ihrem Originalnamen beim Film oder der Folge. In Sonarr kannst du auch eine [fehlende NFO im Torrent ergänzen](docs/handbuch.md#fehlende-nfos-in-serien-torrents-ergänzen). |
 | **[`.torrent`-Import](docs/handbuch.md#vorhandenen-film-mit-einer-torrent-in-qbittorrent-aufnehmen)** | Verlinke geprüfte Dateien unter den Originalnamen. Nach der Prüfung in qBittorrent startet der Torrent ab 99 %, wenn alle verlinkten Dateien vollständig sind und höchstens vorgemerkte NFOs oder Untertitel fehlen. |
 | **[Cross-Seed-Suche mit Qui](docs/handbuch.md#cross-seeding-mit-qui)** | Suche auf ausgewählten Trackern nach passenden Releases. Bei Serien und Staffeln prüft SeedPatrol zuerst Staffelpacks und sucht dann gezielt nach den übrigen Folgen. |
+| **[Dateiprüfung bei Cross-Seeds](docs/handbuch.md#dateiprüfung-bei-cross-seeds)** | Zeige nur bestätigte Treffer oder NFO-Konflikte an. Prüfe für jede Datei, wie viel ihres Inhalts mit dem Torrent übereinstimmt. |
+| **[Film-NFO aus srrDB](docs/handbuch.md#film-nfo-aus-srrdb-ersetzen)** | SeedPatrol legt die NFO unter dem srrDB-Originalnamen neben dem Film ab, sobald der gesamte Torrent bestätigt ist und die bisherige NFO keine weiteren Hardlinks hat. |
+| **[Cross-Seed-Reparatur](docs/handbuch.md#cross-seed-reparatur)** | Ergänze fehlende NFOs und externe Untertitel aus Radarr oder Sonarr im Torrent und lasse qBittorrent die betroffenen Torrents erneut prüfen. |
 | **[Automatischer Import](docs/handbuch.md#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen)** | Gib für eine manuell gestartete Suche den Import bestätigter Treffer frei. Kategorie und Tags wählst du für diesen Auftrag. |
 | **[Automatik](#automatik)** | Plane Scans zu einer festen Uhrzeit oder alle paar Stunden. Aktiviere Reparatur und Cross-Seed-Suche je Instanz getrennt. Geplante Suchen zeigen Treffer nur in der History. |
 | **[Instanzen](#instanzen)** | Verwalte getrennte Radarr- und Sonarr-Bibliotheken für 1080p, 4K oder Anime. Wähle bei jeder SeedVault-Übernahme die Zielbibliothek. |
@@ -44,7 +47,7 @@ Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs
 docker pull ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.7` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
+Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.13` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
 
 Die Python- und JavaScript-Tests laufen beim Build auf unserem eigenen Rechner. Für die öffentliche Freigabe übernehmen wir das getestete Image unverändert. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
 
@@ -86,6 +89,8 @@ Unter **Settings → Automatik** wählst du pro Instanz eine feste Uhrzeit oder 
 - **SeedVault** gleicht um 06:00 Uhr die gewählten Quellen ab. Du entscheidest weiterhin selbst, welche Titel du übernimmst.
 
 Die **automatische Hardlink-Reparatur** arbeitet nach deiner Freigabe ohne weitere Einzelbestätigung. Sie lässt NFOs und Untertitel unverändert. Die **geplante Cross-Seed-Suche** zeigt die geprüften Treffer in der [History](docs/screenshots/history.png) und importiert keine Torrents.
+
+Für die **Cross-Seed-Reparatur** gibt es einen eigenen Zeitplan pro Instanz. Du bestimmst, ab welchem Fortschritt SeedPatrol fehlende NFOs oder Untertitel ergänzen darf. Die Automatik ist standardmäßig ausgeschaltet.
 
 [Zeitpläne einrichten](docs/handbuch.md#automatische-scans) · [Voraussetzungen und Sicherheitsprüfungen](docs/handbuch.md#optionale-aktionen-nach-dem-scan)
 

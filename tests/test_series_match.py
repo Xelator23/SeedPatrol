@@ -264,8 +264,65 @@ class SeriesMatchTests(unittest.TestCase):
             self.match([self.pack[1], ('Release.S02E03.nfo', b'111')])
         (self.folder / 'Nfo').mkdir()
         (self.folder / 'Nfo' / 'Eisbruch.nfo').write_bytes(b'111')
-        with self.assertRaises(ClientError):
+        self.assertEqual(self.verify([self.pack[1], ('Release.S02E03.nfo', b'111')])['status'], 'matched')
+        (self.folder / 'Eisbruch.nfo').write_bytes(b'111')
+        with self.assertRaisesRegex(ClientError, 'nicht eindeutig'):
             self.match([self.pack[1], ('Release.S02E03.nfo', b'111')])
+
+    def test_samples_and_extras_do_not_change_pack_or_episode_count(self):
+        self.folder.joinpath('Sample').mkdir()
+        self.folder.joinpath('Sample', 'renamed.mkv').write_bytes(b'clip')
+        self.folder.joinpath('RELEASE.sfv').write_bytes(b'abc')
+        for videos in (self.pack, [self.pack[1]]):
+            files = videos + [('Sample/clip.mkv', b'clip'), ('release.sfv', b'abc')]
+            result = self.verify(files)
+            self.assertEqual(result['status'], 'matched')
+            self.assertEqual(result['video_count'], len(videos))
+            self.assertEqual([row['kind'] for row in result['diagnostics']['files']][-2:], ['sample', 'other'])
+            matched, missing = self.scoped(files, 2)
+            self.assertEqual([row['kind'] for row in matched][-2:], ['other', 'other'])
+            self.assertFalse(missing)
+        self.folder.joinpath('Sample', 'renamed.mkv').unlink()
+        blocked = self.verify(files, piece_length=5)
+        self.assertEqual(blocked['status'], 'unverifiable')
+        self.assertEqual(blocked['diagnostics']['files'][0]['status'], 'verified')
+        self.assertIn('Sample fehlt', blocked['reason'])
+        with self.assertRaisesRegex(ClientError, 'Sample fehlt'):
+            self.scoped(files, 2)
+
+    def test_linked_pack_companion_must_belong_to_the_requested_episode(self):
+        from linkcheck import linked_inventory
+
+        release = self.save.parent / 'linked'
+        release.mkdir()
+        episode = release / 'Episode.mkv'
+        other = release / 'Other.mkv'
+        try:
+            episode.hardlink_to(self.path)
+            other.hardlink_to(self.pair['movieFile']['path'])
+        except OSError as error:
+            if os.name == 'nt' and getattr(error, 'winerror', None) in (5, 1314):
+                self.skipTest('Windows sandbox does not permit hardlink creation')
+            raise
+        nfo = release / 'episode.nfo'
+        nfo.write_bytes(b'yes')
+        extra = linked_inventory._file(nfo, Path(self.config.data_root), self.save.parent)
+        files = self.pack + [('Release.S02E03.nfo', b'yes')]
+        with patch.object(linked_inventory, 'lookup', return_value=[(extra, str(other))]):
+            self.assertEqual(self.verify(files)['status'], 'unverifiable')
+        with patch.object(linked_inventory, 'lookup', return_value=[(extra, str(episode))]):
+            result = self.verify(files)
+        self.assertEqual(result['status'], 'matched')
+        self.assertEqual(result['diagnostics']['files'][-1]['source'], 'torrent')
+        self.assertNotIn(str(release), str(result))
+
+    def test_renamed_nfo_with_foreign_episode_hint_is_not_selected_by_size(self):
+        (self.folder / 'show.s02e06.nfo').write_bytes(b'nfo')
+        (self.folder / 'show.s03e03.nfo').write_bytes(b'nfo')
+        files = [self.pack[1], ('S02E03.nfo', b'nfo')]
+        self.assertEqual(self.verify(files)['diagnostics']['files'][1]['status'], 'missing')
+        (self.folder / 'renamed.nfo').write_bytes(b'nfo')
+        self.assertEqual(self.verify(files)['status'], 'matched')
 
     def test_missing_sidecars_still_require_99_percent_and_complete_video_pieces(self):
         body = b'v' * 256

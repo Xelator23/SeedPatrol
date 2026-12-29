@@ -132,6 +132,11 @@ class CandidateVerificationTests(unittest.TestCase):
                 self.assertFalse(result['film_complete'])
                 self.assertEqual(result['verified_bytes'], 0)
                 self.assertIn('Torrent-Piece' if piece == 4096 else 'Mindestens 99 %', result['reason'])
+                counts = result['diagnostics']
+                self.assertEqual(counts['checked_bytes'], 8192 if piece == 4096 else 9900)
+                self.assertEqual(counts['files'][0]['status'], 'partial' if piece == 4096 else 'verified')
+                self.assertEqual(counts['files'][1]['status'], 'missing')
+                self.assertEqual(counts['total_bytes'], size + nfo)
 
     def test_ambiguous_sidecar_and_missing_sample_are_unverifiable(self):
         self.extra('a.nfo', b'abc')
@@ -140,8 +145,62 @@ class CandidateVerificationTests(unittest.TestCase):
             self.meta = metainfo([('Original.Release.mkv', self.content), (filename, b'abc')])
             result = self.check()
             self.assertEqual(result['status'], 'unverifiable')
-            self.assertIn('fehlt im Filmordner oder ist nicht eindeutig', result['reason'])
+            reason, status = ('NFO nicht eindeutig', 'ambiguous') if filename.endswith('nfo') else ('Sample fehlt', 'missing')
+            self.assertIn(reason, result['reason'])
+            self.assertIn('3 Byte', result['reason'])
+            self.assertEqual(result['diagnostics']['files'][1]['status'], status)
+            self.assertEqual(result['diagnostics']['files'][1]['candidates'], 2 if status == 'ambiguous' else 0)
             self.assertNotIn(filename, result['reason'])
+
+    def test_full_movie_plus_missing_sample_reports_evidence_without_import_approval(self):
+        self.meta = metainfo([('Original.Release.mkv', self.content), ('Sample/private.mkv', b'abc')],
+                             piece_length=len(self.content))
+        result = self.check()
+        self.assertEqual(result['status'], 'unverifiable')
+        self.assertFalse(result['film_complete'])
+        self.assertIn('Hauptfilm vollständig geprüft', result['reason'])
+        self.assertEqual(result['diagnostics']['checked_bytes'], len(self.content))
+        self.assertNotIn('private', str(result))
+        self.assertNotIn(str(self.root), str(result))
+        self.assertEqual(self.progress[-1]['bytes_done'], len(self.content))
+
+    def test_bad_video_is_not_hidden_by_missing_sample(self):
+        self.meta = metainfo([('Original.Release.mkv', self.content), ('Sample/private.mkv', b'abc')],
+                             piece_length=5)
+        self.source.write_bytes(b'X' * len(self.content))
+        result = self.check()
+        self.assertEqual(result['status'], 'mismatch')
+        self.assertIn('Prüfblock weicht ab', result['reason'])
+        self.assertIn('Sample fehlt', result['reason'])
+        self.assertEqual(result['diagnostics']['checked_bytes'], 0)
+        self.assertEqual([row['status'] for row in result['diagnostics']['files']], ['mismatch', 'missing'])
+
+    def test_case_only_and_arbitrary_subtitle_renames(self):
+        self.extra('Subs/original.de.SRT', b'abc')
+        self.extra('Subs/umbenannt.ass', b'xyz')
+        self.meta = metainfo([('Original.Release.mkv', self.content), ('Original.DE.srt', b'abc'),
+                              ('Subs/release.ASS', b'xyz')])
+        result = self.check()
+        self.assertEqual(result['status'], 'matched')
+        self.assertEqual([row['source'] for row in result['diagnostics']['files']], ['library', 'library', 'renamed'])
+        self.assertEqual(result['diagnostics']['checked_bytes'], len(self.content) + 6)
+
+    def test_wrong_leading_sidecar_does_not_hide_independent_video_proof(self):
+        self.extra('original.nfo', b'bad!!')
+        self.meta = metainfo([('original.nfo', b'good!'), ('Original.Release.mkv', self.content)], piece_length=5)
+        result = self.check()
+        self.assertEqual(result['status'], 'mismatch')
+        self.assertEqual(result['diagnostics']['checked_bytes'], len(self.content))
+        self.assertEqual([row['status'] for row in result['diagnostics']['files']], ['mismatch', 'verified'])
+        self.assertFalse(result['film_complete'])
+
+    def test_bad_shared_piece_only_credits_earlier_complete_pieces(self):
+        self.extra('original.nfo', b'bad')
+        self.meta = metainfo([('Original.Release.mkv', self.content), ('original.nfo', b'abc')], piece_length=7)
+        result = self.check()
+        self.assertEqual(result['status'], 'mismatch')
+        self.assertEqual(result['diagnostics']['checked_bytes'], 21)
+        self.assertEqual([row['status'] for row in result['diagnostics']['files']], ['mismatch', 'mismatch'])
 
     def test_unsupported_format_multiple_main_or_no_main_remain_unverifiable(self):
         cases = [metainfo([('one.mkv', self.content), ('two.mp4', b'other')]),
