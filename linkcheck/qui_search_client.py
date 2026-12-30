@@ -204,8 +204,17 @@ class QuiSearchClient(QuiClient):
             entry = dict(id=identity, name=name, enabled=row['enabled'], backend=backend,
                 base_url=base_url.rstrip('/'), indexer_id=_string(row.get('indexer_id', ''), 200),
                 has_basic_auth=bool(row.get('basic_username')))
+            capabilities = row.get('capabilities')
+            if isinstance(capabilities, list) and all(isinstance(cap, str) for cap in capabilities):
+                caps = {cap.strip().lower() for cap in capabilities}
+                if 'tv-search-tvdbid' in caps:
+                    entry['tvdb_search'] = True
+                    entry['tv_title_search'] = bool(caps & {'tv-search', 'tv-search-q'})
             if request is not None and identity in request['indexer_ids']:
                 entry['exclusion'] = _search_exclusion(row, request)
+                # Qui can strip unsupported IDs. Never leave just a season number.
+                if not request['query'] and not entry.get('tvdb_search') and not entry['exclusion']:
+                    entry['exclusion'] = 'keine TVDB-ID-Suche'
             result.append(entry)
         return result
 
@@ -229,11 +238,13 @@ class QuiSearchClient(QuiClient):
         if (not isinstance(series, dict) or type(season) is not int or not 0 <= season <= 9999
                 or (episode is not None and (type(episode) is not int or not 0 <= episode <= 999999))):
             raise QuiError('Qui: gültige Sonarr-Serien-, Staffel- und Folgendaten sind erforderlich.')
-        title = _string(series.get('series_title', series.get('title')), 500, empty=False).strip()
+        title = _string(series.get('series_title', series.get('title', '')), 500).strip()
         request = dict(query=title, categories=[TV], season=season)
         tvdb = series.get('tvdb_id', series.get('tvdbId'))
         if type(tvdb) is int and 1 <= tvdb <= 999999999999:
             request['tvdb_id'] = str(tvdb)
+        elif not title:
+            raise QuiError('Qui: Serientitel oder gültige TVDB-ID erforderlich.')
         if episode is not None:
             request['episode'] = episode
         return self._search(request, indexer_ids)

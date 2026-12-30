@@ -17,6 +17,23 @@ def _text(value, default=''):
     return ' '.join(value.split())[:500] if isinstance(value, str) and value.strip() else default
 
 
+def _german_title(series):
+    translations = series.get('translations')
+    if not isinstance(translations, list):
+        return ''
+    for translation in translations:
+        if not isinstance(translation, dict):
+            continue
+        language = translation.get('language')
+        name = language.get('name') if isinstance(language, dict) else language
+        if _text(name).casefold() not in ('german', 'deutsch', 'de', 'de-de'):
+            continue
+        title = _text(translation.get('title'))
+        if title and not re.search(r'[/\\\x00-\x1f\x7f]', title):
+            return title
+    return ''
+
+
 def _series_url(base, series):
     slug = _text(series.get('titleSlug'))
     if not slug or slug in ('.', '..') or '/' in slug or '\\' in slug:
@@ -163,7 +180,12 @@ class SonarrClient(_Client):
         series = self._object(f'api/v3/series/{_integer(series_id)}')
         if _integer(series.get('id')) != series_id:
             raise ClientError('Sonarr: angeforderte Serie konnte nicht bestätigt werden.')
-        return self._episodes(series)[0]
+        files = self._episodes(series)[0]
+        translated = _german_title(series)
+        if translated:
+            for row in files:
+                row['series_title_de'] = translated
+        return files
 
     def library(self, check_cancel=None, progress=None):
         if check_cancel:

@@ -10,8 +10,8 @@ const section = (start, end) => source.slice(source.indexOf('function ' + start)
 const requests = [];
 const view = { openChecks: new Set(), generation: 0 };
 const state = { scanGeneration: 0, allowWrites: true };
-const { render, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText } = vm.runInNewContext(section('formatBytes(', 'formatDate(')
-  + section('confirmedShare(', 'orderedSearchCandidates(') + '\n({ render: searchCandidateCard, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText })', {
+const { render, seriesSearchLabel, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText } = vm.runInNewContext(section('formatBytes(', 'formatDate(')
+  + section('confirmedShare(', 'orderedSearchCandidates(') + '\n({ render: searchCandidateCard, seriesSearchLabel, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText })', {
   el(tag, className, text) {
     return { tag, className, text, children: [], dataset: {}, append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
@@ -41,6 +41,104 @@ function conflict(id, level = 'confirmed') {
   result.verification.nfo_conflict = level;
   return { ...result, id, title: 'Example 2004-GRP' };
 }
+
+test('Sonarr shows the TVDB search and any subsequent titles only when available', () => {
+  const queries = ['TVDB-ID 999991'];
+  assert.equal(seriesSearchLabel('sonarr', queries), 'TVDB-ID 999991');
+  queries.push('Leuchtfeuer Die verschollene Insel');
+  assert.equal(seriesSearchLabel('sonarr', queries), 'TVDB-ID 999991 · Leuchtfeuer Die verschollene Insel');
+  assert.equal(seriesSearchLabel('radarr', queries), '');
+  for (const empty of [undefined, null, [], 'invalid', [null, 1, ' ']]) assert.equal(seriesSearchLabel('sonarr', empty), '');
+});
+
+const { sonarrResultGroups, sonarrResultSummary, sonarrResultScope, sonarrResultLabel, candidateVerification,
+  sonarrSearchProgress, sonarrReleaseSummary } =
+  vm.runInNewContext(readFileSync(join(__dirname, '../linkcheck/static/release-groups.js'), 'utf8') +
+    '\n' + readFileSync(join(__dirname, '../linkcheck/static/sonarr.js'), 'utf8') +
+    '\n' + section('candidateVerification(', 'orderedSearchCandidates(') +
+    '\n({ sonarrResultGroups, sonarrResultSummary, sonarrResultScope, sonarrResultLabel, candidateVerification, sonarrSearchProgress, sonarrReleaseSummary })');
+
+test('Sonarr progress follows the current search phase without changing the selected file count', () => {
+  const job = { library: 'sonarr', running: true, current: 0, total: 5719 };
+  assert.equal(sonarrSearchProgress(job), null);
+  job.series_progress = { kind: 'pack', current: 3, total: 27 };
+  assert.deepEqual({ ...sonarrSearchProgress(job) }, { current: 3, total: 27, text: '3 / 27 Staffeln' });
+  job.series_progress = { kind: 'episode', current: 35, total: 1042 };
+  assert.equal(sonarrSearchProgress(job).text, '35 / 1.042 Einzelfolgen');
+  assert.equal(job.total, 5719);
+  assert.equal(sonarrSearchProgress({ ...job, running: false }), null);
+  assert.equal(sonarrSearchProgress({ ...job, library: 'radarr' }), null);
+  for (const [kind, label] of [['pack', 'Staffel'], ['episode', 'Einzelfolge']]) {
+    job.series_progress = { kind, current: 0, total: 1 };
+    assert.equal(sonarrSearchProgress(job).text, '0 / 1 ' + label);
+    for (const invalid of [{ kind: 'other' }, { current: 2 }, { current: -1 }, { total: 0 }, { total: '4' }]) {
+      assert.equal(sonarrSearchProgress({ ...job, series_progress: { ...job.series_progress, ...invalid } }), null);
+    }
+  }
+});
+
+test('Sonarr release summaries keep episode numbers, release groups and distinct encodes readable', () => {
+  const movie = { resultKind: 'pack', season: 1, episode_numbers: [1, 2] };
+  const pack = { title: 'Die Reise zum Nordkap 2025 S01 GERMAN ML 1080p WEB-DL AAC 2.0 H.265-BeispielHD' };
+  assert.deepEqual({ ...sonarrReleaseSummary(movie, pack) }, { name: 'BeispielHD', format: '1080p · H.265' });
+  const ep = { ...movie, resultKind: 'episode' };
+  assert.deepEqual({ ...sonarrReleaseSummary(ep, { title: 'Test.S01E01E02.720p.WEB.x264-GRP' }) },
+    { name: 'S01E01–E02 · GRP', format: '720p · x264' });
+  assert.equal(sonarrReleaseSummary(ep, { title: 'Ohne Gruppe' }).name, 'S01E01–E02 · Ohne Gruppe');
+  assert.equal(sonarrReleaseSummary({}, {}).name, 'Treffer ohne Titel');
+});
+
+test('Sonarr separates packs from episodes on a shared file without changing the import data', () => {
+  const hit = (search_kind, matched = false) => ({ search_kind, episode_count: matched ? 8 : undefined,
+    verification: { status: matched ? 'matched' : 'mismatch', film_complete: matched, video_count: search_kind === 'pack' ? 8 : 1 } });
+  const info = { series_title: 'Nordlicht', series_id: 2, season: 2 };
+  const original = [
+    { movie: { movie_id: 1, series_title: 'Leuchtfeuer', series_id: 1, season: 1, pack_title: 'Leuchtfeuer · Staffel 1' },
+      candidates: Array.from({ length: 7 }, (_, i) => hit('pack', i === 6)) },
+    ...Array.from({ length: 11 }, (_, i) => ({
+      movie: { ...info, movie_id: i + 2, episode_numbers: [i + 1], pack_title: i ? null : 'Nordlicht · Staffel 2' },
+      candidates: [...(i === 0 ? [hit('pack')] : []), hit('episode'), hit('episode')]
+    }))
+  ];
+  const before = structuredClone(original);
+  const groups = sonarrResultGroups(original);
+  const totals = sonarrResultSummary(groups, candidateVerification);
+  const counts = bucket => [bucket.groups, bucket.candidates, bucket.confirmed];
+  assert.deepEqual(counts(totals.total), [13, 30, 1]);
+  assert.deepEqual(counts(totals.pack), [2, 8, 1]);
+  assert.deepEqual(counts(totals.episode), [11, 22, 0]);
+  assert.equal(sonarrResultLabel(totals.pack.rows.get('1:1'), 'pack'), '1 Pack bestätigt · 8 Folgen');
+  assert.equal(sonarrResultScope(totals.episode.rows.get('2:2')), 'S02E01–E11');
+  assert.equal(groups[1].movie.pack_title, 'Nordlicht · Staffel 2');
+  assert.equal(groups[2].movie.pack_title, null);
+  const filtered = searchResultGroups(groups, 'verified');
+  assert.equal(filtered.visibleMovies.length, 1);
+  assert.equal(filtered.visibleMovies[0].candidates[0], original[0].candidates[6]);
+  const visible = sonarrResultSummary(filtered.visibleMovies, candidateVerification);
+  assert.deepEqual(counts(visible.total), [1, 1, 1]);
+  assert.equal(visible.pack.rows.get('1:1').entries[0].candidates.length, 1);
+  assert.equal(visible.pack.rows.get('1:1').entries[0].candidates[0], original[0].candidates[6]);
+  assert.equal(totals.episode.rows.get('2:2').entries.length, 11);
+  assert.equal(totals.episode.rows.get('2:2').entries[0].candidates[0], original[1].candidates[1]);
+  assert.deepEqual(original, before);
+});
+
+test('Sonarr handles overlapping packs, episode gaps, unfinished checks and ambiguous older jobs', () => {
+  const pack = { verification: { status: 'matched', film_complete: true, video_count: 3, season_count: 2 }, episode_count: 4 };
+  const incomplete = { search_kind: 'episode', verification: { status: 'matched', film_complete: false } };
+  const movie = { series_id: 8, series_title: 'Show', season: 0, movie_id: 7, episode_numbers: [1, 2, 4], pack_title: 'Show · Serie' };
+  const groups = sonarrResultGroups([{ movie, candidates: [pack, pack, incomplete, {}, {search_kind: 'episode', verification: {status: 'pending'}}] }]);
+  const stats = sonarrResultSummary(groups, candidateVerification);
+  assert.equal(stats.total.candidates, 5);
+  assert.equal(stats.total.confirmed, 2);
+  assert.equal(stats.unknown.candidates, 1);
+  const row = stats.pack.rows.get('8:0');
+  assert.equal(sonarrResultScope(row), 'Specials');
+  assert.equal(sonarrResultLabel(row, 'pack'), '2 Packs bestätigt');
+  assert.equal(sonarrResultScope(stats.episode.rows.get('8:0')), 'S00E01–E02, E04');
+  assert.equal(sonarrResultLabel(stats.episode.rows.get('8:0'), 'episode'), 'Prüfung läuft');
+  assert.equal(sonarrResultSummary([], candidateVerification).total.groups, 0);
+});
 
 test('NFO filter counts each film or pack once, omits unrelated candidates and leaves the original job intact', () => {
   const missing = candidate(video, row('nfo', 'missing', 6146, 0, 'none', 0));

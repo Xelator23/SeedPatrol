@@ -20,7 +20,7 @@ from .qui_batch import validate_batch_movie_ids
 from .qui_search_client import QuiSearchClient
 from .candidate_files import kind_of
 from .series_scope import in_scope, validate_series_scope
-from .series_search import SeriesSearch
+from .series_search import SeriesSearch, episode_numbers
 from .sonarr import SonarrClient
 from .srrdb_repair import verified_replacement
 from .scanner import _Cancelled, _check_cancel, _has_movie_file, _path_key, _radarr_file
@@ -88,6 +88,8 @@ class QuiSearchManager:
         if self._job and self._job.get('running'):
             self._job.update(running=False, status='interrupted',
                              error='Suche durch Neustart unterbrochen. Weitere Suchanfragen wurden nicht gestartet.')
+            self._job.pop('series_progress', None)
+            self._job.pop('series_phase', None)
             for movie in self._job['movies']:
                 if movie.get('status') in {'searching', 'checking'}:
                     movie.update(status='interrupted', complete=False,
@@ -314,7 +316,8 @@ class QuiSearchManager:
                       series_scope=selection['series_scope'], episode_only=selection['episode_only'],
                       indexers=selected, movies=[dict(id=row['raw']['id'], evidence=row['evidence'],
                           query={key: row['raw'].get(key) for key in ('title', 'originalTitle', 'year', 'imdbId', 'tmdbId',
-                                                                   'series_id', 'series_title', 'tvdb_id', 'season', 'episodes')})
+                                                                   'series_id', 'series_title', 'series_title_de',
+                                                                   'tvdb_id', 'season', 'episodes')})
                           for row in movies])
         return dict(selection=selection, indexers=selected, movies=movies, digest=_digest(claims))
 
@@ -386,6 +389,8 @@ class QuiSearchManager:
             error=job.get('error'), cancellable=job['running'], cancel_requested=self._stop.is_set(),
             movie_id=current['movie_id'] if current else None, movie_title=current['title'] if current else None,
             bytes_done=progress.get('bytes_done', 0), bytes_total=progress.get('bytes_total', 0))
+        if job.get('series_progress'):
+            self.worker.state['series_progress'] = dict(job['series_progress'])
 
     def _new_job(self, proof):
         selection = proof['selection']
@@ -396,6 +401,16 @@ class QuiSearchManager:
                          message='Noch nicht durchsucht.', candidates=[]) for row in proof['movies']])
         if selection['library'] == 'sonarr':
             job.update(episode_only=selection['episode_only'], series_scope=selection['series_scope'])
+            if selection['episode_only']:
+                total = len(episode_numbers(proof['movies'][0]['raw']))
+                job['series_progress'] = dict(kind='episode', current=0, total=total)
+            else:
+                total = len({(row['raw']['series_id'], row['raw']['season']) for row in proof['movies']})
+                job['series_progress'] = dict(kind='pack', current=0, total=total)
+            for movie, planned in zip(job['movies'], proof['movies']):
+                row = planned['raw']
+                movie.update(series_id=row['series_id'], series_title=self._safe(row['series_title']),
+                             season=row['season'], episode_numbers=[ep['number'] for ep in row['episodes']])
         return job
 
     def start(self, preview_id):
@@ -439,6 +454,7 @@ class QuiSearchManager:
                     self.thread = None
                     self.worker.thread = None
                     self._job.update(running=False, status='failed', error='Der Suchworker konnte nicht gestartet werden. Keine Suche wurde gesendet.')
+                    self._job.pop('series_progress', None)
                     try:
                         self._save()
                     finally:
@@ -815,6 +831,7 @@ class QuiSearchManager:
             elif self._job['running']:
                 self._stop.set()
                 self._job['status'] = 'stopping'
+                self._job.pop('series_progress', None)
                 self._save()
                 self._worker_state()
             return self.status()
@@ -959,6 +976,9 @@ class QuiSearchManager:
                     candidate['verification'] = self._verification('unverifiable', reason)
                 self._save()
             return True
+        # Sonarr groups distinct episodes by file. A confirmed pack can include
+        # files outside the filtered selection, so use the live series we verify.
+        episode_counts = {row['id']: len(row['episodes']) for row in library} if search else {}
         for candidate in batch:
             _check_cancel(self._stop)
             with self.worker.lock:
@@ -1042,6 +1062,8 @@ class QuiSearchManager:
                     elif ref:
                         ref['verified_hash'] = metadata['infohash']
                         ref['episode_files'] = ids
+                        if all(episode_counts.get(i) for i in ids):
+                            candidate['episode_count'] = sum(episode_counts[i] for i in ids)
                         if pack:
                             ref['series_scope'] = pack['scope']
                             search.record(candidate['indexer_id'], metadata['tracker_domains'], ids)
@@ -1066,25 +1088,43 @@ class QuiSearchManager:
         row = planned['raw']
         indexers = pack['indexers'] if pack else search.remaining(row['id'])
         season_name = f"{row['series_title']} · Staffel {row['season']}"
-        if indexers:
+        answered = set()
+        for show, targets in search.queries(row, indexers):
+            targets = [i for i in targets if i not in answered]
+            if not targets:
+                continue
+            _check_cancel(self._stop)
             self._unchanged_indexers(proof, client)
             with self.worker.lock:
                 phase = ('Staffelpack suchen · ' + season_name if pack else
                          'Einzelfolge suchen · ' + planned['title'])
+                if search.episode_only or len(proof['selection']['scanned_series']) == 1:
+                    label = self._safe(show['title']) if 'title' in show else f"TVDB-ID {show['tvdbId']}"
+                    queries = self._job.setdefault('series_queries', [])
+                    if label not in queries:
+                        queries.append(label)
                 self._job.update(series_phase=self._safe(phase), verification_progress=None)
                 movie.update(status='searching', message=self._safe(phase))
                 self._worker_state()
-            response = search.query(client, row, indexers, self._stop, packs=bool(pack))
+            response = search.query(client, row, show, targets, self._stop, packs=bool(pack))
             _check_cancel(self._stop)
             with self.worker.lock:
                 batch, complete, message = self._candidates(response, proof, row['id'], client)
                 if not complete:
+                    answered.update(targets)
                     search.notices[row['id']].append(('Staffelpack' if pack else 'Einzelfolge') + ' · ' + message)
+                previous = len(movie['candidates'])
+                # Both searches may attach candidates to the same episode file.
+                for candidate in batch:
+                    candidate['search_kind'] = 'pack' if pack else 'episode'
                 movie['candidates'].extend(batch)
                 if pack and batch:
                     movie['pack_title'] = self._safe(season_name)
             if batch:
                 self._verify_candidates(movie, planned, proof, client, batch=batch, search=search, pack=pack)
+                # Verification drops singles from pack results and vice versa.
+                # Only a retained candidate makes a title fallback redundant.
+                answered.update(c['indexer_id'] for c in movie['candidates'][previous:])
         with self.worker.lock:
             if pack:
                 if not movie['candidates']:
@@ -1093,7 +1133,11 @@ class QuiSearchManager:
                     movie['pack_title'] = self._safe(row['series_title'] + ' · Serie')
                 movie.update(status='pending', message='Paketprüfung beendet. Einzelsuche bei Bedarf.')
                 self._job['verification_progress'] = None
+                self._job.pop('series_phase', None)
+                if 'series_progress' in self._job:
+                    self._job['series_progress']['current'] = len(search.searched)
                 self._save()
+                self._worker_state()
                 return
             count = len(movie['candidates'])
             notices = search.notices.get(row['id'])
@@ -1123,8 +1167,20 @@ class QuiSearchManager:
                     if self._stop.is_set():
                         break
                     movie = self._job['movies'][index]
+                    if search and pack:
+                        # A multi-season pack can account for intervening
+                        # seasons without a separate query for each one.
+                        self._job['series_progress']['current'] = len(search.searched) - 1
+                    elif search and index == 0 and not search.episode_only:
+                        # The remaining file set is final only after all packs
+                        # have been checked and overlapping releases resolved.
+                        total = sum(search.episode_counts.values())
+                        if total:
+                            self._job['series_progress'] = dict(kind='episode', current=0, total=total)
+                        else:
+                            self._job['series_progress']['current'] = len(search.by_season)
                     if (search and not pack and not movie['candidates'] and movie['movie_id'] not in search.notices
-                            and not search.remaining(movie['movie_id'])):
+                            and movie['movie_id'] not in search.episode_counts):
                         # The pack entry already holds this evidence. Do not flood
                         # History with additional searches that never took place.
                         movie.update(status='completed', complete=True, message='Durch ein bestätigtes Paket abgedeckt.')
@@ -1165,6 +1221,8 @@ class QuiSearchManager:
                     self._job['verification_progress'] = None
                     self._job.pop('series_phase', None)
                     self._job['current'] = index + 1
+                    if search and not pack and 'series_progress' in self._job:
+                        self._job['series_progress']['current'] += search.episode_counts.get(movie['movie_id'], 0)
                     self._save()
                     history_id = self._history(movie)
                     if type(history_id) is not int or history_id <= 0:
@@ -1184,6 +1242,11 @@ class QuiSearchManager:
                         self._cancel_candidates(movie, 'Dateiprüfung unterbrochen; kein vollständiges Ergebnis bestätigt.')
                         movie.update(status='error', complete=False, message=self._job['error'])
         finally:
+            with self.worker.lock:
+                self._job['verification_progress'] = None
+                self._job.pop('series_phase', None)
+                if self._job.pop('series_progress', None) is not None:
+                    self._worker_state()
             try:
                 if client:
                     client.close()
@@ -1191,8 +1254,6 @@ class QuiSearchManager:
                 with self.worker.lock:
                     self._job.update(status='failed', error='Die Qui-Verbindung konnte nicht sauber beendet werden.')
             with self.worker.lock:
-                self._job['verification_progress'] = None
-                self._job.pop('series_phase', None)
                 auto = self._job.get('auto_import') or {}
                 run_auto = auto.get('status') == 'armed' and self._job['status'] == 'completed' and not self._stop.is_set()
                 if not run_auto:

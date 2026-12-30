@@ -69,7 +69,7 @@
           <button id="scan-fast" class="button primary" type="button">↻ Scan starten</button>
           <button id="scan-deep" class="button secondary" type="button">◇ SHA-Tiefenscan</button>
           <button id="sonarr-nfo-open" class="button secondary" type="button" aria-haspopup="dialog" hidden>NFOs aller Serien prüfen</button>
-          <button id="qui-batch-open" class="button secondary" type="button" aria-haspopup="dialog" disabled>Treffer auf Cross-Seeds prüfen</button>
+          <button id="qui-batch-open" class="button secondary" type="button" aria-haspopup="dialog" disabled>Cross-Seeds prüfen</button>
           <div class="library-tools">
             <button type="button" id="library-tags-open" aria-haspopup="dialog" disabled>
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1.5"/></svg>
@@ -697,7 +697,7 @@
     <div class="repair-actions"><button id="torrent-import-cancel" class="button secondary" type="button" hidden>Vorgang abbrechen</button><button id="torrent-import-confirm" class="button primary" type="button" hidden>Hardlinks anlegen &amp; in qBit übernehmen</button></div>
   </dialog>
   <dialog id="qui-search-dialog" class="repair-dialog qui-dialog qui-search-dialog" aria-labelledby="qui-search-title" aria-describedby="qui-search-intro">
-    <div class="repair-header"><div><p class="eyebrow">AUSGEWÄHLTE TRACKER</p><h2 id="qui-search-title">Cross-seed Prüfung</h2><p id="qui-srrdb-result" class="small" role="status" hidden></p></div><button id="qui-search-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
+    <div class="repair-header"><div><p id="qui-search-eyebrow" class="eyebrow">AUSGEWÄHLTE TRACKER</p><h2 id="qui-search-title">Cross-seed Prüfung</h2><p id="qui-srrdb-result" class="small" role="status" hidden></p></div><button id="qui-search-close" class="button secondary compact" type="button" autofocus>Schließen</button></div>
     <p id="qui-search-intro" class="repair-intro">Die Suche verwendet deine ausgewählten Tracker und prüft Kandidaten anhand deiner lokalen Dateien. Optional kannst du bestätigte Treffer nach Abschluss der gesamten Suche automatisch hinzufügen lassen.</p>
     <p id="qui-search-status" class="qui-status" role="status"></p><div id="qui-search-error" class="notice" role="alert" hidden></div>
     <section id="qui-search-preview" hidden><h3>Suchumfang</h3><dl id="qui-search-preview-details" class="qui-details"></dl><details class="qui-search-movies"><summary id="qui-search-movies-heading">Ausgewählte Filme</summary><ul id="qui-search-movies-list"></ul></details><ul id="qui-search-warnings" class="repair-warnings" hidden></ul><p class="qui-result-note">Dateien und Such-Tracker entsprechen deiner Auswahl beim Klick. Spätere Filteränderungen erweitern diesen Auftrag nicht.</p></section>
@@ -723,18 +723,37 @@
       </fieldset>
       <p id="qui-search-auto-error" class="notice" role="alert" hidden></p>
     </section>
-    <section id="qui-search-job" hidden><progress id="qui-search-progress" max="100" aria-label="Fortschritt der gezielten Suche"></progress><p id="qui-search-progress-detail" class="small muted"></p><dl id="qui-search-job-details" class="qui-details"></dl><p class="qui-result-note">„Inhalt bestätigt“ bedeutet: Die vorhandenen Dateiinhalte wurden gegen die Torrent-Prüfsummen geprüft. Vor jedem Import werden die aktuellen Dateien erneut geprüft. Einzelne Treffer kannst du über „Import vorbereiten“ übernehmen.</p>
+    <section id="qui-search-job" hidden><progress id="qui-search-progress" max="100" aria-label="Fortschritt der gezielten Suche"></progress><p id="qui-search-progress-detail" class="small muted"></p><dl id="qui-search-job-details" class="qui-details"></dl>
+      <p class="qui-result-note">„Inhalt bestätigt“ bedeutet, dass die vorhandenen Dateiinhalte mit den Torrent-Prüfsummen übereinstimmen. Vor jedem Import werden die aktuellen Dateien erneut geprüft. Einzelne Treffer kannst du über „Import vorbereiten“ übernehmen.</p>
       <div id="qui-result-filters" class="qui-result-filters" role="group" aria-label="Treffer filtern" hidden>
         <label id="qui-verified-filter" hidden>
-          <input id="qui-verified-only" type="checkbox" aria-controls="qui-search-results">
+          <input id="qui-verified-only" type="checkbox" aria-controls="qui-series-results qui-search-results">
           <span id="qui-verified-label">Nur bestätigte Treffer</span>
         </label>
         <label id="qui-nfo-filter" hidden>
-          <input id="qui-nfo-only" type="checkbox" aria-controls="qui-search-results">
+          <input id="qui-nfo-only" type="checkbox" aria-controls="qui-series-results qui-search-results">
           <span id="qui-nfo-label">Nur NFO-Konflikte</span>
         </label>
         <small class="muted">Ändert nur die Anzeige.</small>
       </div>
+      <section id="qui-series-results" aria-label="Sonarr-Suchergebnis nach Trefferart" hidden>
+        <div class="series-result-line series-result-head" aria-hidden="true"><span>Trefferart</span><span>Gruppen</span><span>Kandidaten</span><span>Bestätigt</span></div>
+        <button type="button" class="series-result-line" data-kind="pack" aria-controls="qui-pack-rows" aria-expanded="true">
+          <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Staffelpacks</span>
+          <span></span><span></span><span></span>
+        </button>
+        <div id="qui-pack-rows" class="series-result-list"></div>
+        <button type="button" class="series-result-line" data-kind="episode" aria-controls="qui-episode-rows" aria-expanded="false">
+          <span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="15" rx="2.5"/><path d="M6 2h12M10 10l5 3.5-5 3.5z"/></svg>Episoden</span>
+          <span></span><span></span><span></span>
+        </button>
+        <div id="qui-episode-rows" class="series-result-list" hidden></div>
+        <button type="button" class="series-result-line" data-kind="unknown" aria-controls="qui-unknown-rows" aria-expanded="false" hidden>
+          <span>Unklar</span><span></span><span></span><span></span>
+        </button>
+        <div id="qui-unknown-rows" class="series-result-list" hidden></div>
+        <div class="series-result-line series-result-total"><span>Gesamt</span><span></span><span></span><span></span></div>
+      </section>
       <div id="qui-search-results" class="qui-search-results"></div>
     </section>
     <div class="repair-actions"><button id="qui-search-map" class="button primary" type="button" hidden>Einmalige Zuordnung einrichten</button><button id="qui-search-stop" class="button secondary" type="button" hidden>Suche stoppen</button><button id="qui-search-refresh" class="button secondary" type="button" hidden>Ergebnisse neu laden</button><button id="qui-search-preview-retry" class="button secondary" type="button">Erneut suchen</button></div>

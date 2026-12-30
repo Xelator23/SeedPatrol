@@ -12,7 +12,9 @@ from linkcheck.app import create_app
 from linkcheck.clients import ClientError
 from linkcheck.config import Config
 from linkcheck.import_journal import new_import_journal, plan_conflicts
+from linkcheck.qui_search_client import QuiSearchClient
 from linkcheck.torrent_meta import parse_torrent
+from tests.test_qui_search_client import Response, Session, candidate, indexer
 from tests.test_qui_search_manager import bencode, SearchClient
 
 
@@ -180,11 +182,141 @@ class SeriesFlowTests(unittest.TestCase):
         preview = self.post('/api/qui/search/preview', dict(library='sonarr', movie_ids=ids,
                             tracker_ids=list(mappings), **options), 200)
         self.assertEqual(preview['library'], 'sonarr')
-        self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']))
+        self.started_search = self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']))
         result = self.client.get('/api/qui/search').json
         self.assertEqual(result['library'], 'sonarr')
         self.assertNotIn('secret-passkey', str(result))
+        self.assertNotIn('series_progress', result)
         return result
+
+    def test_progress_counts_seasons_then_unique_episode_numbers_without_counting_trackers(self):
+        manager = self.app.extensions['linkcheck_qui_search']
+        progress = []
+        self.files[0]['season'] = self.files[0]['episodes'][0]['season'] = 0
+        def replies(*args):
+            job = manager.status()
+            progress.append((job['series_progress'], self.worker.state.get('series_progress')))
+            return dict(complete=True, candidates=[])
+        self.search.search_tv.side_effect = replies
+        job = self.start_search([1, 2], mappings={'tracker.example': [11], 'other.example': [22]})
+        expected = [dict(kind='pack', current=0, total=2), dict(kind='pack', current=1, total=2),
+                    dict(kind='episode', current=0, total=3), dict(kind='episode', current=1, total=3),
+                    dict(kind='episode', current=1, total=3)]
+        self.assertEqual(self.started_search['series_progress'], expected[0])
+        self.assertEqual(progress, [(step, step) for step in expected])
+        self.assertEqual((job['current'], job['total']), (2, 2))
+        self.assertNotIn('series_progress', self.worker.state)
+
+    def test_series_progress_does_not_survive_stop(self):
+        manager = self.app.extensions['linkcheck_qui_search']
+        stopping = []
+        def cancel(*args):
+            stopping.append(manager.stop(manager.status()['job_id']))
+            return dict(complete=True, candidates=[])
+        self.search.search_tv.side_effect = cancel
+        job = self.start_search([1, 2])
+        self.assertEqual(self.started_search['series_progress'], dict(kind='pack', current=0, total=1))
+        self.assertEqual(job['status'], 'stopped')
+        self.assertNotIn('series_progress', stopping[0])
+        self.assertNotIn('series_progress', self.worker.state)
+
+    def test_season_tvdb_only_season_request_keeps_seven_releases_and_checks_each(self):
+        title = 'Beacon: The Lost Island (2024)'
+        folder = self.tv / 'Leuchtfeuer' / 'Season 01'
+        folder.mkdir(parents=True)
+        videos = [f'episode {i}'.encode() for i in range(1, 9)]
+        template, self.files = self.files[0], []
+        for i, data in enumerate(videos, 1):
+            path = folder / f'Leuchtfeuer S01E{i:02}.mkv'
+            path.write_bytes(data)
+            self.files.append(dict(template, id=i, season=1, year=2024, series_title=title,
+                                   tvdb_id=999991, title=f'{title} S01E{i:02}', path=str(folder.parent),
+                                   movieFile=dict(id=i, path=str(path), size=len(data)),
+                                   episodes=[dict(id=i, number=i, season=1, title=f'Folge {i}')]))
+        release = 'Leuchtfeuer – Die verschollene Insel 2024 S01 GERMAN DL 1080p WEB-DL DDP 5.1 ATMOS NF DV HDR H.265-DemoHD'
+        hits = [candidate(indexer_id=11, title=release if i == 0 else f'Leuchtfeuer S01 Release {i}',
+                          guid=str(i), download_url=f'https://prowlarr.example/42/download?id={i}')
+                for i in range(7)]
+        catalog = [indexer(id=11, name='TestIndex', capabilities=['tv-search', ' TV-SEARCH-TVDBID '])]
+        api = Session([Response(catalog), Response(catalog), Response(dict(total=7, results=hits))])
+        client = QuiSearchClient(self.cfg, api)
+        self.addCleanup(client.close)
+        self.search.catalog = client.indexers()
+        self.search.search_tv.side_effect = client.search_tv
+        names = [f'Leuchtfeuer.S01E{i:02}.mkv'.encode() for i in range(1, 9)]
+        def download(hit, indexer, cancel=None):
+            content = videos if hit['guid'] == '0' else [b'other bytes'] * 8
+            return season_torrent(content, names, name=b'Leuchtfeuer.S01')
+        self.search.download = MagicMock(side_effect=download)
+        job = self.start_search(list(range(1, 9)), series_scope=dict(series_id=88, season=1))
+        self.assertEqual(job['status'], 'completed', job)
+        self.assertEqual([c['json'] for c in api.calls if c['method'] == 'POST'],
+                         [dict(query='', tvdb_id='999991', season=1, categories=[5000],
+                               indexer_ids=[11], limit=100, offset=0)])
+        self.assertEqual(job['series_queries'], ['TVDB-ID 999991'])
+        results = [c for m in job['movies'] for c in m['candidates']]
+        self.assertEqual([c['title'] for c in results], [hit['title'] for hit in hits])
+        self.assertEqual(self.search.download.call_count, 7)
+        self.assertEqual([c['title'] for c in results if c['verification']['status'] == 'matched'], [release])
+        self.assertEqual({c['search_kind'] for c in results}, {'pack'})
+        self.assertEqual([c['episode_count'] for c in results if 'episode_count' in c], [8])
+
+    def test_tvdb_fallback_only_for_indexer_without_retained_pack(self):
+        for row in self.files:
+            row['series_title_de'] = 'Das – Nordlicht (2025)'
+        for item in self.search.catalog:
+            item['tvdb_search'] = True
+        def replies(show, indexers, season, episode):
+            if episode is not None:
+                return dict(complete=True, candidates=[])
+            if 'tvdbId' in show:
+                return deepcopy(self.search.response)
+            return dict(complete=True, candidates=[dict(self.search.response['candidates'][0], indexer_id=22)])
+        self.search.search_tv.side_effect = replies
+        job = self.start_search([1, 2], mappings={'tracker.example': [11, 22]})
+        self.assertEqual(job['status'], 'completed', job)
+        self.assertEqual([c.args for c in self.search.search_tv.call_args_list],
+                         [({'tvdbId': 991}, [11, 22], 2, None), ({'title': 'Das Nordlicht'}, [22], 2, None)])
+        self.assertEqual(job['series_queries'], ['TVDB-ID 991', 'Das Nordlicht'])
+
+    def test_tvdb_episode_keeps_number_and_retries_only_after_empty_success(self):
+        self.search.catalog[0]['tvdb_search'] = True
+        self.search.search_tv.side_effect = [dict(complete=True, candidates=[]),
+                                             dict(complete=False, candidates=[], message='Zeitlimit')]
+        job = self.start_search([1], episode_only=True)
+        self.assertEqual(job['status'], 'partial')
+        self.assertEqual([c.args for c in self.search.search_tv.call_args_list],
+                         [({'tvdbId': 991}, [11], 2, 3), ({'title': 'Nordlicht'}, [11], 2, 3)])
+
+    def test_tvdb_error_does_not_trigger_a_title_retry(self):
+        self.search.catalog[0]['tvdb_search'] = True
+        self.files[0]['series_title_de'] = 'Polarlicht'
+        self.search.search_tv.side_effect = ClientError('Suchlimit erreicht')
+        job = self.start_search([1], episode_only=True)
+        self.assertEqual(job['status'], 'partial')
+        self.assertIn('Suchlimit', job['movies'][0]['message'])
+        self.search.search_tv.assert_called_once_with({'tvdbId': 991}, [11], 2, 3)
+
+    def test_episode_returned_for_pack_does_not_prevent_title_fallback(self):
+        self.search.catalog[0]['tvdb_search'] = True
+        def replies(show, indexers, season, episode):
+            self.search.data = season_torrent(self.content[:1] if 'tvdbId' in show else self.content)
+            return deepcopy(self.search.response)
+        self.search.search_tv.side_effect = replies
+        job = self.start_search([1, 2])
+        self.assertEqual([c.args for c in self.search.search_tv.call_args_list],
+                         [({'tvdbId': 991}, [11], 2, None), ({'title': 'Nordlicht'}, [11], 2, None)])
+        pack, = job['movies'][0]['candidates']
+        self.assertEqual(pack['verification']['video_count'], 2)
+
+    def test_changed_translation_invalidates_preview_before_querying_qui(self):
+        self.scan()
+        self.app.extensions['linkcheck_qui_search'].save_mappings({'tracker.example': [11]})
+        preview = self.post('/api/qui/search/preview', dict(library='sonarr', movie_ids=[1],
+                            tracker_ids=['tracker.example']), 200)
+        self.files[0]['series_title_de'] = 'Anderer Titel'
+        self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']), 409)
+        self.search.search_tv.assert_not_called()
 
     def test_incomplete_indexer_is_not_successful_zero(self):
         self.search.response = dict(candidates=[], complete=False, message='Keine Serienkategorie')
@@ -220,7 +352,25 @@ class SeriesFlowTests(unittest.TestCase):
         job = self.start_search([2], episode_only=False)
         self.assertFalse(job['episode_only'])
         self.assertEqual(job['movies'][0]['candidates'][0]['verification']['status'], 'matched')
+        self.assertEqual(job['movies'][0]['candidates'][0]['episode_count'], 3)
         self.assertEqual([call.args[2:] for call in self.search.search_tv.call_args_list], [(2, None)])
+
+    def test_persisted_search_groups_handle_specials_and_missing_metadata(self):
+        row = self.files[0]
+        row.update(season=0, series_title='Nordlicht sonarr-secret')
+        row['episodes'][0]['season'] = 0
+        self.search.allow_download = False
+        self.start_search([1], episode_only=False)
+        manager = self.app.extensions['linkcheck_qui_search']
+        manager._load()
+        job = manager.status()
+        self.assertNotIn('sonarr-secret', str(job))
+        self.assertNotIn('private-key', str(job))
+        movie, = job['movies']
+        self.assertEqual((movie['series_id'], movie['series_title'], movie['season'], movie['episode_numbers']),
+                         (88, 'Nordlicht [verborgen]', 0, [3]))
+        self.assertEqual([c['search_kind'] for c in movie['candidates']], ['pack', 'episode'])
+        self.assertTrue(all('episode_count' not in c for c in movie['candidates']))
 
     def test_unrelated_or_ambiguous_scopes_are_rejected_before_search(self):
         self.scan()
@@ -236,7 +386,9 @@ class SeriesFlowTests(unittest.TestCase):
         self.search.search_tv.assert_not_called()
 
     def test_pack_prevents_redundant_episode_queries_for_covered_tracker_only(self):
+        progress = []
         def replies(show, indexers, season, episode):
+            progress.append(self.app.extensions['linkcheck_qui_search'].status()['series_progress'])
             return deepcopy(self.search.response) if episode is None else dict(candidates=[], complete=True)
         self.search.search_tv.side_effect = replies
         job = self.start_search([1, 2], series_scope={'series_id':88, 'season':2},
@@ -245,6 +397,7 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertEqual([c.args[1:] for c in self.search.search_tv.call_args_list],
                          [([11, 22], 2, None), ([22], 2, 3), ([22], 2, 5), ([22], 2, 6)])
         self.assertEqual(len(self.search.auto_downloads), 1)
+        self.assertEqual(progress[1], dict(kind='episode', current=0, total=3))
 
     def test_pack_missing_first_episode_falls_back_only_for_that_file(self):
         video = Path(self.files[0]['movieFile']['path']).with_name('episode7.mkv')
@@ -253,7 +406,9 @@ class SeriesFlowTests(unittest.TestCase):
         extra.update(id=3, episodes=[dict(id=7, number=7, title='Siebte', season=2)],
                      movieFile=dict(id=3, path=str(video), size=video.stat().st_size))
         self.files.append(extra)
+        progress = []
         def replies(show, indexers, season, episode):
+            progress.append(self.app.extensions['linkcheck_qui_search'].status()['series_progress'])
             if episode is None:
                 self.search.data = season_torrent([self.content[1], video.read_bytes()],
                                                   [b'Original.S02E05E06.mkv', b'Original.S02E07.mkv'])
@@ -263,7 +418,10 @@ class SeriesFlowTests(unittest.TestCase):
         self.search.search_tv.side_effect = replies
         job = self.start_search([1, 2, 3], series_scope=dict(series_id=88, season=2))
         self.assertEqual([c.args[2:] for c in self.search.search_tv.call_args_list], [(2,None), (2,3)])
+        self.assertEqual(progress, [dict(kind='pack', current=0, total=1), dict(kind='episode', current=0, total=1)])
         self.assertEqual([c['verification']['video_count'] for c in job['movies'][0]['candidates']], [2,1])
+        self.assertEqual([(c['search_kind'], c['episode_count']) for c in job['movies'][0]['candidates']],
+                         [('pack', 3), ('episode', 1)])
         self.assertTrue(all(m['complete'] for m in job['movies']))
 
     def test_whole_series_pack_covers_separate_seasons_and_allows_scoped_plan(self):
@@ -276,10 +434,19 @@ class SeriesFlowTests(unittest.TestCase):
         first['movieFile']['path'] = str(new)
         self.search.data = season_torrent(self.content, [b'Original.S01E01.mkv', b'Original.S02E05E06.mkv'],
                                          name=b'Nordlicht.TV')
-        job = self.start_search([1,2], series_scope={'series_id':88})
+        manager = self.app.extensions['linkcheck_qui_search']
+        progress = []
+        record = manager._history
+        def capture(movie):
+            progress.append(manager.status()['series_progress'])
+            return record(movie)
+        with patch.object(manager, '_history', side_effect=capture):
+            job = self.start_search([1,2], series_scope={'series_id':88})
+        self.assertEqual(progress, [dict(kind='pack', current=2, total=2)])
         self.assertEqual(job['series_scope'], {'series_id':88})
         candidate = job['movies'][0]['candidates'][0]
         self.assertEqual(candidate['verification'].get('season_count'), 2, candidate)
+        self.assertEqual(candidate['episode_count'], 3)
         self.assertEqual([c.args[2:] for c in self.search.search_tv.call_args_list], [(1,None)])
         self.qbit.torrent_by_hash.return_value = None
         self.post('/api/qui/search/import', dict(job_id=job['job_id'], candidate_id=candidate['id'],
@@ -340,10 +507,13 @@ class SeriesFlowTests(unittest.TestCase):
     def test_double_episode_is_one_video_even_in_a_season_directory(self):
         self.search.data = season_torrent(self.content[1:], [b'Original.S02E05E06.mkv'])
         job = self.start_search([2])
+        self.assertEqual(self.started_search['series_progress'], dict(kind='episode', current=0, total=2))
         self.assertEqual([call.args[-1] for call in self.search.search_tv.call_args_list], [5, 6])
         verification = job['movies'][0]['candidates'][0]['verification']
         self.assertEqual(verification['status'], 'matched', verification)
         self.assertEqual(verification['video_count'], 1)
+        self.assertEqual(job['movies'][0]['episode_numbers'], [5, 6])
+        self.assertEqual(job['movies'][0]['candidates'][0]['episode_count'], 2)
         self.assertNotIn('Staffelpack', verification['reason'])
 
     def test_verified_pack_round_trip_uses_episode_sources_only(self):

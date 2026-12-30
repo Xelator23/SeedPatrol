@@ -1,9 +1,14 @@
-"""One pack search per season. Only verified video files cover a tracker."""
+"""Search packs before episodes. Only verified video files cover a tracker."""
 
 from collections import defaultdict
+import re
 
 from .clients import ClientError
 from .scanner import _check_cancel
+
+
+def episode_numbers(row):
+    return list(dict.fromkeys(ep['number'] for ep in row['episodes']))
 
 
 class SeriesSearch:
@@ -14,6 +19,8 @@ class SeriesSearch:
         self.series_scope = selection['series_scope']
         self.episode_only = selection['episode_only']
         self.indexers = list(proof['indexers'])
+        self.tvdb_indexers = {i for i, row in proof['indexers'].items() if row.get('tvdb_search')}
+        self.title_indexers = {i for i, row in proof['indexers'].items() if row.get('tv_title_search', True)}
         self.by_season = defaultdict(set)
         self.covered = defaultdict(set)
         self.packs = defaultdict(list)
@@ -39,6 +46,10 @@ class SeriesSearch:
                     if covered.isdisjoint(ids):
                         covered.update(ids)
                 self.covered[tracker] = covered
+        # A file is searched once per distinct episode number, even when
+        # multiple trackers still need it or we fall back to another title.
+        self.episode_counts = {planned['raw']['id']: len(episode_numbers(planned['raw']))
+                               for planned in planned_files if self.remaining(planned['raw']['id'])}
         for index, planned in enumerate(planned_files):
             yield index, planned, None
 
@@ -67,10 +78,25 @@ class SeriesSearch:
         needed = {idx for tracker, ids in self.mappings.items() if file_id not in self.covered[tracker] for idx in ids}
         return [idx for idx in self.indexers if idx in needed]
 
+    def queries(self, row, indexers):
+        # A title can be an additional name filter even when the TVDB ID
+        # matches. Submit these as separate searches to the relevant indexers.
+        tvdb = row.get('tvdb_id')
+        if type(tvdb) is int and 1 <= tvdb <= 999999999999:
+            yield dict(tvdbId=tvdb), [i for i in indexers if i in self.tvdb_indexers]
+            indexers = [i for i in indexers if i in self.title_indexers]
+        title = row['series_title']
+        translated = row.get('series_title_de') or ''
+        if translated and translated.casefold() != title.casefold():
+            translated = re.sub(r'\s*\((?:19|20)\d{2}\)$', '', translated)
+            translated = ' '.join(re.sub(r'[:–—]', ' ', translated).split())
+            if translated and translated.casefold() != title.casefold():
+                yield dict(title=translated), indexers
+        yield dict(title=title), indexers
+
     @staticmethod
-    def query(client, row, indexers, cancel, *, packs):
-        show = dict(title=row['series_title'], tvdbId=row.get('tvdb_id'))
-        numbers = [None] if packs else list(dict.fromkeys(ep['number'] for ep in row['episodes']))
+    def query(client, row, show, indexers, cancel, *, packs):
+        numbers = [None] if packs else episode_numbers(row)
         candidates, notices, seen = [], [], set()
         for number in numbers:
             _check_cancel(cancel)

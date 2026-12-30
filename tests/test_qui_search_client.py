@@ -176,6 +176,20 @@ class QuiSearchClientTests(unittest.TestCase):
                 self.assertEqual(api.calls[-1]['json'], expected)
                 self.assertEqual(download.calls, [])
 
+    def test_id_only_search_requires_tvdb_capability_even_on_recheck(self):
+        for caps in (None, [], ['tv-search'], ['tv-search-season']):
+            with self.subTest(caps=caps):
+                client, api, _ = self.client([Response([indexer(capabilities=caps)])])
+                result = client.search_tv({'tvdbId': 999991}, [7], 1)
+                self.assertFalse(result['complete'])
+                self.assertIn('TVDB-ID', result['message'])
+                self.assertEqual([c['method'] for c in api.calls], ['GET'])
+        for value in (True, '', 0, '999991', -1):
+            client, api, _ = self.client()
+            with self.subTest(value=value), self.assertRaises(ClientError):
+                client.search_tv({'tvdbId': value}, [7], 1)
+            self.assertEqual(api.calls, [])
+
     def test_tv_invalid_selection_or_episode_never_requests_all(self):
         for series, ids, season, episode in ((None, [7], 1, None), ({}, [7], 1, 1),
                 (movie(), [7], True, None), (movie(), [7], -1, 1), (movie(), [7], 1, True),

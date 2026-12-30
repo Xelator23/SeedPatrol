@@ -50,6 +50,124 @@ function seriesForRelease(group, releaseGroup) {
   return { info: files[0], files, matches: group.matches.filter(matches), scopeFiles: group.files };
 }
 
+// The job totals describe selected files. Only the search knows which episodes
+// still need a query after resolving overlapping packs on each tracker.
+function sonarrSearchProgress(job) {
+  if (job?.library !== 'sonarr' || !job.running || !job.series_progress) return null;
+  const { kind, current, total } = job.series_progress;
+  if (!['pack', 'episode'].includes(kind) || !Number.isSafeInteger(current) || !Number.isSafeInteger(total)
+      || current < 0 || current > total || total <= 0) return null;
+  const unit = kind === 'pack' ? (total === 1 ? 'Staffel' : 'Staffeln') : (total === 1 ? 'Einzelfolge' : 'Einzelfolgen');
+  return { current, total, text: current.toLocaleString('de-DE') + ' / ' + total.toLocaleString('de-DE') + ' ' + unit };
+}
+
+// The first file of a season can own both a pack query and an episode query.
+// Split only for display. Keep candidate IDs and their original import references.
+function sonarrResultGroups(groups, episodeOnly) {
+  const result = [];
+  for (const { movie, candidates } of groups) {
+    const parts = new Map();
+    for (const candidate of candidates) {
+      let kind = candidate.search_kind;
+      if (kind !== 'pack' && kind !== 'episode') {
+        // Older jobs did not store the query type. A pack title alone cannot
+        // distinguish the results of two queries attached to the same file.
+        const videos = candidate.verification?.video_count;
+        if (Number.isSafeInteger(videos) && videos > 1) kind = 'pack';
+        else kind = videos === 1 || episodeOnly || !movie.pack_title ? 'episode' : 'unknown';
+      }
+      if (!parts.has(kind)) parts.set(kind, []);
+      parts.get(kind).push(candidate);
+    }
+    for (const [kind, items] of parts) {
+      const row = { ...movie, resultKind: kind, candidates: items };
+      if (kind === 'episode') row.pack_title = null;
+      if (parts.size > 1 && movie.complete) row.message = '';
+      result.push({ movie: row, candidates: items });
+    }
+  }
+  return result;
+}
+
+function sonarrResultSummary(groups, verify) {
+  const bucket = () => ({ groups: 0, candidates: 0, confirmed: 0, rows: new Map() });
+  const summary = { pack: bucket(), episode: bucket(), unknown: bucket(), total: bucket() };
+  for (const group of groups) {
+    const { movie, candidates } = group;
+    const kind = movie.resultKind, section = summary[kind];
+    const known = Number.isSafeInteger(movie.series_id) && Number.isInteger(movie.season) && !!movie.series_title;
+    const key = known ? movie.series_id + ':' + movie.season : movie.movie_id;
+    if (!section.rows.has(key)) section.rows.set(key, {
+      title: known ? movie.series_title : movie.pack_title || movie.title || 'Datei ' + movie.movie_id,
+      season: known ? movie.season : null, numbers: new Set(), entries: [], candidates: 0, confirmed: 0, pending: 0
+    });
+    const row = section.rows.get(key);
+    row.entries.push(group);
+    if (kind === 'episode' && Array.isArray(movie.episode_numbers)) {
+      for (const n of movie.episode_numbers) if (Number.isSafeInteger(n) && n >= 0) row.numbers.add(n);
+    }
+    section.groups++;
+    section.candidates += candidates.length;
+    row.candidates += candidates.length;
+    for (const candidate of candidates) {
+      const { status, packLabel } = verify(candidate);
+      if (status === 'pending' || status === 'checking') row.pending++;
+      if (status !== 'matched') continue;
+      section.confirmed++;
+      row.confirmed++;
+      // Different releases may cover the very same episodes. Show exact
+      // coverage only for a single verified pack instead of adding it up.
+      if (kind === 'pack' && row.confirmed === 1) {
+        row.packLabel = packLabel;
+        const count = candidate.episode_count;
+        if (Number.isSafeInteger(count) && count > 0) row.coverage = count;
+      }
+    }
+  }
+  for (const section of [summary.pack, summary.episode, summary.unknown]) {
+    for (const key of ['groups', 'candidates', 'confirmed']) summary.total[key] += section[key];
+  }
+  return summary;
+}
+
+function sonarrResultScope(row) {
+  if (row.season === null) return '';
+  if (!row.numbers.size) return row.season === 0 ? 'Specials' : 'Staffel ' + row.season;
+  const pad = n => String(n).padStart(2, '0');
+  const numbers = [...row.numbers].sort((a, b) => a - b);
+  const ranges = [];
+  for (let i = 0; i < numbers.length; i++) {
+    const first = numbers[i];
+    while (numbers[i + 1] === numbers[i] + 1) i++;
+    ranges.push('E' + pad(first) + (numbers[i] === first ? '' : '–E' + pad(numbers[i])));
+  }
+  return 'S' + pad(row.season) + ranges.join(', ');
+}
+
+function sonarrResultLabel(row, kind) {
+  if (!row.confirmed) {
+    if (row.pending) return 'Prüfung läuft';
+    return kind === 'pack' ? 'Kein Pack bestätigt' : kind === 'episode' ? 'Keine Folge bestätigt' : 'Nicht bestätigt';
+  }
+  if (kind !== 'pack') return row.confirmed.toLocaleString('de-DE') + ' bestätigt';
+  if (row.confirmed > 1) return row.confirmed.toLocaleString('de-DE') + ' Packs bestätigt';
+  const coverage = row.coverage ? ' · ' + row.coverage.toLocaleString('de-DE') + (row.coverage === 1 ? ' Folge' : ' Folgen') : '';
+  return (row.packLabel === 'Serienpack' ? '1 Serienpack' : '1 Pack') + ' bestätigt' + coverage;
+}
+
+function sonarrReleaseSummary(movie, candidate) {
+  const title = typeof candidate.title === 'string' ? candidate.title : '';
+  const group = ReleaseGroups.name({ torrent: title });
+  const resolution = title.match(/\b(?:2160|1080|720|576|480)[pi]\b|\b4k\b/i)?.[0];
+  const codec = title.match(/\b(?:[xh][. ]?26[45]|hevc|avc|av1|xvid)\b/i)?.[0];
+  const episode = movie.resultKind === 'episode' && Number.isInteger(movie.season) && Array.isArray(movie.episode_numbers) && movie.episode_numbers.length
+    ? sonarrResultScope({ season: movie.season, numbers: new Set(movie.episode_numbers) }) : '';
+  return {
+    name: [episode, group || title || 'Treffer ohne Titel'].filter(Boolean).join(' · '),
+    format: group ? [resolution, codec].filter(Boolean).join(' · ') : ''
+  };
+}
+
 function createSonarrBrowser({
   $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels, posterUrl = url => url,
   safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch, isBusy, phaseLabel,
@@ -69,7 +187,7 @@ function createSonarrBrowser({
   let data, trackers = [], signature = '', groups = [], filtered = [], expanded, season, onlyOpen = true;
   let activePanel = null, snapshotSignature = '';
   const canCheck = file => !file.noFile && !!file.path && Number(file.size) > 0;
-  let searchFiles = [];
+  let searchIds = [];
   const button = (label, className, handler) => {
     const node = el('button', className, label);
     node.type = 'button';
@@ -439,7 +557,7 @@ function createSonarrBrowser({
     }
     groups.sort((a, b) => String(a.info.series_title).localeCompare(String(b.info.series_title), 'de', { numeric: true }));
     filtered = groups.flatMap(group => group.matches);
-    searchFiles = filtered.filter(canCheck);
+    searchIds = filtered.filter(canCheck).map(file => file.id);
     if (expanded !== null && !groups.some(group => group.info.series_id === expanded)) {
       expanded = groups[0]?.info.series_id;
       season = null;
@@ -473,5 +591,5 @@ function createSonarrBrowser({
   let size = null;
   try { size = window.localStorage.getItem(storageKey); } catch { /* Browser storage disabled */ }
   applySize(size);
-  return { render, updateActions, selection: () => ({ ids: searchFiles.map(f => f.id), count: numberOfEpisodes(searchFiles) }) };
+  return { render, updateActions, selection: () => ({ ids: searchIds }) };
 }

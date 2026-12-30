@@ -4,9 +4,9 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**[Neu in 1.2.14](docs/releases/1.2.14.md)** · Der [Orbit-Ring](docs/handbuch.md#orbit-und-covergröße) zeigt beim Scrollen deine Position auf der Seite. Ein Klick bringt dich zurück nach oben. Unten links findest du den GitHub-Link, die Version und den Verbindungsstatus des Dashboards.
+**[Neu in 1.2.17](docs/releases/1.2.17.md)** · Die [Cross-Seed-Suche für Sonarr](#sonarr) zeigt zuerst den Fortschritt für Staffeln und danach für die noch fehlenden Einzelfolgen. Klappe einen Treffer direkt in der Übersicht bis zur Dateiprüfung auf.
 
-[Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [27 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
+[Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [32 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
 ## Funktionsübersicht
 
@@ -47,7 +47,7 @@ Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs
 docker pull ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.14` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
+Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.17` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
 
 Die Python- und JavaScript-Tests laufen beim Build auf unserem eigenen Rechner. Für die öffentliche Freigabe übernehmen wir das getestete Image unverändert. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
 
@@ -90,7 +90,7 @@ Unter **Settings → Automatik** wählst du pro Instanz eine feste Uhrzeit oder 
 
 Die **automatische Hardlink-Reparatur** arbeitet nach deiner Freigabe ohne weitere Einzelbestätigung. Sie lässt NFOs und Untertitel unverändert. Die **geplante Cross-Seed-Suche** zeigt die geprüften Treffer in der [History](docs/screenshots/history.png) und importiert keine Torrents.
 
-Für die **Cross-Seed-Reparatur** gibt es einen eigenen Zeitplan pro Instanz. Du bestimmst, ab welchem Fortschritt SeedPatrol fehlende NFOs oder Untertitel ergänzen darf. Die Automatik ist standardmäßig ausgeschaltet.
+Für die **Cross-Seed-Reparatur** gibt es einen [eigenen Zeitplan pro Instanz](docs/screenshots/cross-repair-settings.png). Du bestimmst, ab welchem Fortschritt SeedPatrol fehlende NFOs oder Untertitel ergänzen darf. Die Automatik ist standardmäßig ausgeschaltet.
 
 [Zeitpläne einrichten](docs/handbuch.md#automatische-scans) · [Voraussetzungen und Sicherheitsprüfungen](docs/handbuch.md#optionale-aktionen-nach-dem-scan)
 
@@ -114,7 +114,7 @@ Im Beispiel hat Radarr neun Filme gelistet. Zwei haben noch keine Filmdatei. Von
 
 - Bei **„Echo im Eis“** ist eine Torrent-Datei gleich groß. Die [Prüfdetails](docs/screenshots/movie-details.png) zeigen, dass der Hardlink bei Tracker 2 schon besteht. Für Tracker 1 kannst du mit **SHA-Scan starten** gezielt den Inhalt prüfen.
 - Bei **„Der letzte Hafen“** hat der Scan eine identische Kopie bestätigt. Über **Hardlink herstellen** prüfst du die [Vorschau für Film, NFO und Untertitel](docs/screenshots/hardlink-repair.png). Nach deiner Bestätigung ersetzt der Checker die Filmkopie durch einen Hardlink. Pfad und Dateiname in Radarr bleiben erhalten.
-- Bei **„Fernlicht“** fehlt der Link. Du kannst über Qui gezielt nach einem passenden Release suchen oder eine vorhandene `.torrent` importieren. Für mehrere Filme grenzt du die Auswahl über Status und Titelsuche ein und startest die Cross-Seed-Suche oben rechts.
+- Bei **„Fernlicht“** fehlt der Link. Du kannst über Qui gezielt nach einem passenden Release suchen oder eine vorhandene `.torrent` importieren. Für mehrere Filme grenzt du die Auswahl über Status, Titelsuche und [Release-Gruppe](docs/screenshots/release-filter.png) ein und klickst oben rechts auf **Cross-Seeds prüfen**.
 
 [Hardlink reparieren](docs/handbuch.md#hardlinks-am-einzelnen-film-herstellen) · [Gefilterte Filme prüfen](docs/handbuch.md#gefilterte-treffer-mit-qui-prüfen) · [Bestätigte Treffer automatisch hinzufügen](docs/handbuch.md#bestätigte-treffer-nach-abschluss-automatisch-hinzufügen)
 
@@ -124,7 +124,18 @@ Die Seitenleiste zeigt schon beim Laden die Zahl der Serien mit offenen Folgen a
 
 [![Sonarr mit vier Serien und geöffneter zweiter Staffel von Nordlicht](docs/screenshots/sonarr.png)](docs/screenshots/sonarr.png)
 
-Bei einer Cross-Seed-Suche für eine Serie oder Staffel prüft der Checker pro Tracker zuerst **Staffelpacks**. Für die verbleibenden Folgen sucht er einzeln weiter. Startest du die Suche direkt an einer Folge, bleibt sie auf diese Folge beschränkt.
+Weichen die Seriennamen in Sonarr und auf dem Tracker voneinander ab? SeedPatrol sucht über Qui mit der **TVDB-ID** aus Sonarr, sofern der Indexer das unterstützt. Bei der Titelsuche berücksichtigt es auch den deutschen Namen.
+
+Mit **Cross-Seeds prüfen** startest du die Suche für die gefilterte Auswahl. Der Fortschritt zeigt dir, welche Phase gerade läuft.
+
+| 1. Staffelpacks prüfen | 2. Verbleibende Folgen suchen |
+| --- | --- |
+| [![Zwei von vier Staffeln bearbeitet](docs/screenshots/sonarr-staffelsuche.png)](docs/screenshots/sonarr-staffelsuche.png) | [![Drei von neun Einzelfolgen bearbeitet](docs/screenshots/sonarr-einzelfolgen.png)](docs/screenshots/sonarr-einzelfolgen.png) |
+| Pro Staffel sucht SeedPatrol zuerst nach Paketen und prüft die Dateien. | Nur für Folgen, die auf einem Tracker noch fehlen, sucht SeedPatrol dort einzeln weiter. |
+
+Sind alle Folgen abgedeckt, entfällt der zweite Schritt. Startest du die Suche direkt an einer Folge, bleibt sie auf diese Folge beschränkt.
+
+Öffne im Ergebnis **Staffelpacks** oder **Episoden** und wähle die Staffel und das Release aus. In der [aufgeklappten Dateiprüfung](docs/screenshots/sonarr-dateipruefung.png) siehst du, welche Dateien zu den Torrent-Prüfsummen passen.
 
 [Sonarr einrichten](docs/handbuch.md#sonarr-einrichten) · [Automatischen Import einrichten](docs/handbuch.md#sonarr-treffer-automatisch-hinzufügen) · [NFOs ergänzen](docs/screenshots/README.md#nfos)
 

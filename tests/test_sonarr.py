@@ -123,6 +123,16 @@ class SonarrTests(unittest.TestCase):
         progress.assert_called_once_with(1, 1, 'Nordlicht')
         self.assertEqual(cancel.call_count, 2)
 
+    def test_refresh_reads_tvdb_id_and_german_search_title_from_sonarr(self):
+        series = dict(self.series, title='Beacon: The Lost Island (2024)', tvdbId=999991,
+                      translations=[None, dict(language=dict(name='French'), title='Autre titre'),
+                                    dict(language=dict(name='German'), title='Leuchtfeuer – Die verschollene Insel')])
+        self.session.request.side_effect = [response(series), response([self.episode])]
+        row, = self.client.series_files(19)
+        self.assertEqual(row['tvdb_id'], 999991)
+        self.assertEqual(row['series_title'], series['title'])
+        self.assertEqual(row['series_title_de'], 'Leuchtfeuer – Die verschollene Insel')
+
     def test_refresh_one_series_and_unsafe_paths_kept_as_uncheckable(self):
         for raw in (None, dict(id=23, relativePath='../other.mkv'),
                     dict(id=23, path=str(self.root / 'movies' / 'wrong.mkv')),

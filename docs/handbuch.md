@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.14 · Handbuch
+# SeedPatrol 1.2.17 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -26,7 +26,7 @@ Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [U
 ghcr.io/xelator23/seedpatrol:latest
 ```
 
-In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.14` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
+In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.17` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
 
 Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
@@ -397,12 +397,26 @@ Unter dem aufgeklappten Cover haben **Ganze Serie** und die ausgewählte **Staff
 | --- | --- |
 | Ganze Serie | Alle prüfbaren Dateien der Serie über alle Staffeln, einschließlich Specials und bereits verknüpfter Folgen. |
 | Staffel | Alle prüfbaren Dateien der ausgewählten Staffel. |
-| Sammelsuche oben auf der Sonarr-Seite | Die aktuell gefilterten offenen Folgen, auch wenn durch den Filter nur eine Datei übrig bleibt. |
+| Cross-Seeds prüfen oben auf der Sonarr-Seite | Alle prüfbaren offenen Folgen der gefilterten Auswahl. Auch bei einer einzelnen verbleibenden Datei sucht SeedPatrol zuerst nach Staffelpacks. |
 | Cross-Seed suchen an einer Folge | Nur die ausgewählte Folge. Bei einer Doppelfolge werden die Nummern dieser einen Datei abgefragt. Es gibt keine zusätzliche Paketsuche. |
 
 Bei der Serien-, Staffel- und Sammelsuche fragt der Checker Qui zuerst für jede betroffene Staffel nach Paketen. Er prüft deren Videodateien gegen die Torrent-Prüfsummen. Erst danach sucht er für jede noch offene Datei auf den Trackern weiter, für die kein bestätigtes Paket vorliegt. Ein Treffer auf Tracker A kann daher die Einzelsuche auf Tracker B nicht unterdrücken. Ein ausgelassener Indexer oder eine fehlgeschlagene Paketabfrage bleibt als unvollständig erkennbar.
 
+Der Fortschrittsbalken zählt zuerst **Staffeln**. Danach beginnt er für die **Einzelfolgen** neu, die auf mindestens einem ausgewählten Tracker noch fehlen. Eine Doppelfolge zählt dabei als zwei Folgen. Weitere Tracker und alternative Suchbegriffe erhöhen die Zahl nicht. Decken die Pakete alles ab, entfällt die Einzelsuche. Nach Abschluss zeigt SeedPatrol wieder die Gesamtzahl der bearbeiteten Episodendateien.
+
+Im [Bildbeispiel zur Staffelsuche](screenshots/sonarr-staffelsuche.png) sind zwei von vier Staffeln bearbeitet. In der [zweiten Phase](screenshots/sonarr-einzelfolgen.png) sind drei von neun verbliebenen Folgen geprüft.
+
+Wenn Sonarr eine **TVDB-ID** liefert und der Qui-Indexer die Suche damit unterstützt, bleibt das Titelfeld leer. So findet die Suche auch deutsch benannte Releases einer Serie mit englischem Sonarr-Titel. Die Staffelnummer bleibt gesetzt, bei Einzelfolgen auch die Episodennummer.
+
+Fehlt die ID oder die Unterstützung dafür, sucht SeedPatrol per Titel. Das gilt auch, wenn eine vollständige ID-Suche auf einem Indexer keine Kandidaten des angefragten Typs liefert und dieser Indexer die Titelsuche unterstützt. SeedPatrol versucht zuerst den deutschen Titel aus Sonarr, sofern vorhanden, und bei Bedarf den Serientitel. Bei einer einzelnen Serie zeigt **Seriensuche** im Suchdialog die verwendete ID und die tatsächlich angefragten Titel.
+
 **Staffelpack** kennzeichnet einen bestätigten Torrent mit mehreren Videodateien einer Staffel. **Serienpack** steht für mehrere Staffeln. Ein Paket kann auch nur einen Teil der Staffel enthalten. Eine Doppelfolge in einer Datei zählt als eine Videodatei. Der gemeinsame Pakettreffer steht einmal in der History.
+
+Im **Suchergebnis** zeigen die aufklappbaren Zeilen **Staffelpacks** und **Episoden**, wie viele Treffer die jeweilige Suche geliefert hat. Eine Gruppe umfasst die Kandidaten einer Staffelabfrage oder einer Episodendatei. Findet die Suche zum Beispiel sieben Releases für eine Staffel, zählt das als eine Gruppe mit sieben Kandidaten. Unter **Bestätigt** siehst du, wie viele davon die Inhaltsprüfung bestanden haben.
+
+Klappe die Serie mit der gewünschten Staffel auf und wähle ein Release. Unter [**Dateiprüfung**](screenshots/sonarr-dateipruefung.png) siehst du die Ergebnisse für die einzelnen Dateien. Die Filter über der Übersicht grenzen die sichtbaren Treffer und Zähler ein. Die laufende Suche und die Auswahl für den automatischen Import bleiben unverändert.
+
+Bei einem bestätigten Pack zählt SeedPatrol die abgedeckten Folgen einschließlich Doppelfolgen. Bei mehreren bestätigten Packs derselben Staffel können sich die Folgen überschneiden. Dann zeigt SeedPatrol die Zahl der bestätigten Packs. Ältere Suchergebnisse ohne eindeutige Zuordnung erscheinen unter **Unklar**. Eine neue Suche liefert die Aufteilung.
 
 ### Sonarr-Treffer automatisch hinzufügen
 
@@ -686,7 +700,7 @@ Die Einstellung für die **Torrent-Verbindung** bestimmt, wie der Checker Torren
 
 ### Gefilterte Treffer mit Qui prüfen
 
-Oben auf **Radarr** startet **N Treffer auf Cross-Seeds prüfen** die Suche für exakt die aktuell gefilterte Filmliste. Tracker-Auswahl, die Regel „mindestens einer“ / „alle“, Statusfilter und Suche werden gemeinsam berücksichtigt. Zeigt die Ansicht etwa **646 Treffer**, umfasst die neue Auswahl diese 646 Filme, auch wenn die Bibliothek insgesamt 2.569 enthält. Die Auswahl ist nicht auf gerade sichtbare Cover begrenzt. Ohne Treffer ist der Button deaktiviert; der **SHA-Tiefenscan** umfasst weiterhin die gesamte Bibliothek.
+Mit **Cross-Seeds prüfen** oben rechts auf der Radarr-Seite startest du die Suche für alle gefilterten Filme. Die Tracker-Auswahl, die Regel „mindestens einer“ oder „alle“, der Status, die Release-Gruppe und die Titelsuche bestimmen den Umfang. Im [Beispiel mit der Gruppe Atlas](screenshots/release-filter.png) bleiben zwei von sechs offenen Filmen übrig. SeedPatrol prüft beide, auch wenn gerade nur ein Cover sichtbar ist. Ohne Treffer ist die Schaltfläche deaktiviert. Der **SHA-Tiefenscan** umfasst weiterhin die gesamte Bibliothek.
 
 Filmkennungen, Tracker und Indexer werden beim Klick festgehalten und vor der Suche intern geprüft. Spätere Änderungen an Suche, Status oder Tracker-Auswahl erweitern den Auftrag nicht. Die Suche läuft Film für Film; Fortschritt und Ergebnisse stehen im Suchdialog, abgeschlossene Filmergebnisse zusätzlich in **History**. Die Ergebnisliste zeigt ausschließlich Filme mit mindestens einem Kandidaten. Der Fortschrittszähler berücksichtigt weiterhin alle ausgewählten Filme; eine laufende oder unvollständige Suche wird auch bei leerer Trefferliste entsprechend gekennzeichnet. Das Öffnen oder Aktualisieren eines gespeicherten Ergebnisses startet keine neue Suche. **Erneut suchen** ist eine ausdrückliche neue Suchaktion.
 
@@ -802,11 +816,11 @@ Auf unserem eigenen Build-Rechner laufen die Python- und JavaScript-Tests vor de
 
 Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der Commit-Tag und der Versions-Tag denselben Digest wie das getestete Image haben, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
 
-Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.14.
+Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.17.
 
 ```bash
 docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:latest
-docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.14
+docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.17
 docker buildx imagetools inspect "ghcr.io/xelator23/seedpatrol:sha-<Commit-ID>"
 ```
 

@@ -1515,6 +1515,10 @@
   function nfoLabel(conflict) {
     return conflict === 'confirmed' ? 'NFO-Konflikt bestätigt' : 'NFO-Konflikt wahrscheinlich';
   }
+  function seriesSearchLabel(library, queries) {
+    if (library !== 'sonarr' || !Array.isArray(queries)) return '';
+    return queries.filter(query => typeof query === 'string' && query.trim()).join(' · ');
+  }
   function searchResultGroups(groups, filter = 'all') {
     // Keep the search job and its import order untouched. Count matches per
     // candidate like the overview, and NFO conflicts per affected group.
@@ -1690,28 +1694,42 @@
     box.append(actions, output);
     return box;
   }
+  function candidateBadges(verification, conflict, nested = false) {
+    const badges = el('span', 'qui-candidate-badges');
+    badges.append(el('span', 'qui-takeover-status verification-' + (conflict || verification.status), conflict ? nfoLabel(conflict) : verification.label));
+    if (verification.packLabel && (!nested || verification.packLabel === 'Serienpack')) badges.append(el('span', 'qui-takeover-status season-pack', verification.packLabel));
+    return badges;
+  }
   function searchCandidateCard(candidate, movie = null, job = null, historyItem = null, position = -1) {
-    const card = el('article', 'qui-search-candidate');
+    const nested = job?.library === 'sonarr' && !historyItem && !!movie?.resultKind;
+    const card = el('article', nested ? 'series-release-info' : 'qui-search-candidate');
     const verification = candidateVerification(candidate);
     const conflict = nfoConflict(candidate);
     card.dataset.verificationStatus = verification.status;
-    const badges = el('div', 'qui-candidate-badges');
-    badges.append(el('span', 'qui-takeover-status verification-' + (conflict || verification.status), conflict ? nfoLabel(conflict) : verification.label));
-    if (verification.packLabel) badges.append(el('span', 'qui-takeover-status season-pack', verification.packLabel));
     const heading = el('h4', '', typeof candidate?.title === 'string' ? candidate.title : 'Treffer ohne Titel');
-    card.append(badges, heading);
+    if (!nested) card.append(candidateBadges(verification, conflict));
+    card.append(heading);
     if (conflict) card.append(el('p', 'qui-verification-reason', conflict === 'confirmed'
       ? 'Nur NFO-Dateien weichen ab. Alle anderen Dateien sind bestätigt.'
       : 'Video und NFO teilen sich einen ungeklärten Prüfblock. Die Abweichung kann auch im Video liegen.'));
-    const details = el('dl', 'qui-details'); addDetail(details, 'Such-Indexer', typeof candidate?.indexer_name === 'string' ? candidate.indexer_name : 'Nicht gemeldet');
-    addDetail(details, 'Torrent-Größe', formatBytes(candidate?.size)); addDetail(details, 'Seeder', Number.isFinite(candidate?.seeders) && candidate.seeders >= 0 ? candidate.seeders.toLocaleString('de-DE') : 'Nicht gemeldet');
+    const details = el('dl', 'qui-details');
+    const indexer = typeof candidate?.indexer_name === 'string' ? candidate.indexer_name : 'Nicht gemeldet';
+    const seeders = Number.isFinite(candidate?.seeders) && candidate.seeders >= 0 ? candidate.seeders.toLocaleString('de-DE') : null;
+    if (nested) {
+      const meta = [indexer, seeders && seeders + ' Seeder', formatDate(verification.checkedAt)];
+      card.append(el('p', 'series-release-meta', meta.filter(Boolean).join(' · ')));
+    } else {
+      addDetail(details, 'Such-Indexer', indexer);
+      addDetail(details, 'Torrent-Größe', formatBytes(candidate?.size));
+      addDetail(details, 'Seeder', seeders || 'Nicht gemeldet');
+    }
     const check = candidateFileCheck(candidate?.verification?.diagnostics, job?.library || historyItem?.library, verification.status);
     if (!check && candidate?.verification?.status === 'unverifiable') {
       const { missing_nfo_count: nfos, missing_subtitle_count: subtitles } = candidate.verification;
       if (Number.isSafeInteger(nfos) && nfos > 0) addDetail(details, 'Fehlende NFOs', nfos.toLocaleString('de-DE'));
       if (Number.isSafeInteger(subtitles) && subtitles > 0) addDetail(details, 'Fehlende Untertitel', subtitles.toLocaleString('de-DE'));
     }
-    card.append(details);
+    if (!nested || details.children.length) card.append(details);
     if (verification.reason && !conflict) card.append(el('p', 'qui-verification-reason', verification.reason));
     if (check) {
       if (job?.job_id && candidate.id) {
@@ -1726,7 +1744,7 @@
       }
       card.append(check);
     }
-    if (verification.checkedAt) card.append(el('p', 'small muted', `Inhaltsprüfung: ${formatDate(verification.checkedAt)}`));
+    if (!nested && verification.checkedAt) card.append(el('p', 'small muted', `Inhaltsprüfung: ${formatDate(verification.checkedAt)}`));
     if (conflict && typeof candidate.title === 'string' && candidate.title) {
       const ref = job?.job_id && candidate.id ? { job_id: job.job_id, candidate_id: candidate.id }
         : historyItem?.id && position >= 0 ? { history_id: historyItem.id, position } : null;
@@ -1824,16 +1842,113 @@
     if (Number.isFinite(result?.candidate_count) && result.candidate_count > candidates.length) container.append(el('p', 'small muted', `Gespeicherter Auszug: ${candidates.length} von ${result.candidate_count.toLocaleString('de-DE')} Kandidaten.`));
     else if (!context && result?.details_truncated) container.append(el('p', 'small muted', 'Die gespeicherten Prüfdetails wurden gekürzt.'));
   }
+  // Only build the next level when it is opened. A library search can contain
+  // thousands of releases, each with its own file checks and import controls.
+  function seriesDisclosure(view, key, className, summary, defaultOpen, build) {
+    const details = el('details', className);
+    details.append(summary);
+    let built = false;
+    const populate = () => {
+      if (!details.open || built) return;
+      built = true;
+      details.append(build());
+    };
+    details.open = view.seriesOpen.get(key) ?? defaultOpen;
+    populate();
+    details.addEventListener('toggle', () => {
+      if (!details.isConnected) return;
+      view.seriesOpen.set(key, details.open);
+      populate();
+    });
+    return details;
+  }
+  function seriesReleases(row, view, job, rowKey, singleRow) {
+    const list = el('div', 'series-release-list');
+    for (const { movie, candidates } of row.entries) {
+      const fileKey = rowKey + ':' + movie.movie_id;
+      if (movie.complete === false && ['partial', 'error', 'cancelled'].includes(movie.status) && movie.message) {
+        list.append(el('p', 'qui-search-film-message', movie.message));
+      }
+      for (const candidate of orderedSearchCandidates(candidates)) {
+        const verification = candidateVerification(candidate);
+        const label = sonarrReleaseSummary(movie, candidate);
+        const summary = el('summary'), name = el('span', 'series-result-name', label.name);
+        name.append(el('small', '', [label.format, formatBytes(candidate.size)].filter(Boolean).join(' · ')));
+        summary.append(name, candidateBadges(verification, nfoConflict(candidate), true));
+        const key = fileKey + ':release:' + (candidate.id || movie.candidates.indexOf(candidate));
+        const expand = singleRow && row.confirmed === 1 && verification.status === 'matched';
+        list.append(seriesDisclosure(view, key, 'qui-search-candidate series-release', summary, expand, () => {
+          const card = searchCandidateCard(candidate, movie, job);
+          if (movie.resultKind === 'episode') {
+            card.append(seriesDisclosure(view, key + ':file', 'series-local-file', el('summary', '', 'Mit deiner Datei vergleichen'),
+              false, () => localMovieComparison(movie.movie_id, 'sonarr')));
+          }
+          return card;
+        }));
+      }
+    }
+    return list;
+  }
+  function renderSeriesResults(groups, view, job) {
+    const root = $('qui-series-results');
+    root.hidden = !groups;
+    if (!groups) {
+      for (const list of root.querySelectorAll('.series-result-list')) list.replaceChildren();
+      return;
+    }
+    const summary = sonarrResultSummary(groups, candidateVerification);
+    const filtered = view.resultFilter !== 'all';
+    const firstKind = ['pack', 'episode', 'unknown'].find(kind => summary[kind].groups);
+    const number = n => n.toLocaleString('de-DE');
+    function counts(line, data) {
+      const [label, groupCount, candidates, verified] = line.children;
+      groupCount.textContent = number(data.groups);
+      candidates.textContent = number(data.candidates);
+      verified.textContent = (data.confirmed ? '✓ ' : '') + number(data.confirmed);
+      verified.classList.toggle('series-result-good', data.confirmed > 0);
+      line.setAttribute('aria-label', [label.textContent, groupCount.textContent + (data.groups === 1 ? ' Gruppe' : ' Gruppen'),
+        candidates.textContent + (data.candidates === 1 ? ' Kandidat' : ' Kandidaten'), number(data.confirmed) + ' bestätigt'].join(', '));
+    }
+    const total = root.querySelector('.series-result-total');
+    total.firstElementChild.textContent = filtered ? 'Angezeigt' : 'Gesamt';
+    counts(total, summary.total);
+    for (const button of root.querySelectorAll('button[data-kind]')) {
+      const kind = button.dataset.kind, section = summary[kind];
+      const list = $(button.getAttribute('aria-controls'));
+      button.hidden = !section.groups && (kind === 'unknown' || filtered);
+      button.disabled = !section.groups;
+      counts(button, section);
+      // More results arriving during polling must not hide an open release.
+      const defaultOpen = ((filtered || kind === firstKind) && section.rows.size <= 6)
+        || [...section.rows.keys()].some(id => view.seriesOpen.get(kind + ':' + id));
+      const expanded = !!section.groups && (view.seriesOpen.get(kind) ?? defaultOpen);
+      button.setAttribute('aria-expanded', String(expanded));
+      list.hidden = !expanded;
+      list.replaceChildren();
+      if (!expanded) continue;
+      const rows = [...section.rows].sort((a, b) => b[1].confirmed - a[1].confirmed);
+      for (const [id, row] of rows) {
+        const rowKey = kind + ':' + id;
+        const record = el('summary'), info = el('span', 'series-result-name', row.title);
+        const detail = [sonarrResultScope(row), number(row.candidates) + (row.candidates === 1 ? ' Kandidat' : ' Kandidaten')];
+        info.append(el('small', '', detail.filter(Boolean).join(' · ')));
+        record.append(info, el('span', row.confirmed ? 'series-result-confirmed' : 'series-result-status', sonarrResultLabel(row, kind)));
+        list.append(seriesDisclosure(view, rowKey, 'series-result-record', record, rows.length === 1,
+          () => seriesReleases(row, view, job, rowKey, rows.length === 1)));
+      }
+    }
+  }
   function renderQuiSearch() {
     const view = quiSearchView, job = view.data, preview = view.preview, shownJob = view.reviewing ? job : null;
     if (!view.openChecks || view.checkJob !== job?.job_id) {
       view.checkJob = job?.job_id;
       view.openChecks = new Set();
+      view.seriesOpen = new Map();
       view.resultFilter = 'all';
       view.filmsOpen.clear();
     }
     const series = state.page === 'sonarr';
-    const count = series ? seriesView.selection().count : movieList().searchable.length;
+    const count = series ? seriesView.selection().ids.length : movieList().searchable.length;
     const library = shownJob?.library || preview?.library || view.library || 'radarr';
     const title = library === 'sonarr' ? 'Episodendateien' : 'Filme';
     const scope = shownJob?.series_scope || preview?.series_scope || view.selection?.scope;
@@ -1844,13 +1959,12 @@
     $('qui-search-intro').textContent = library === 'sonarr'
       ? seriesIntro + ' Der Checker prüft die Treffer anhand der Torrent-Prüfsummen.'
       : 'Die Suche verwendet deine ausgewählten Tracker und prüft Kandidaten anhand deiner lokalen Dateien. Optional kannst du bestätigte Treffer nach Abschluss der gesamten Suche automatisch hinzufügen lassen.';
-    $('qui-batch-open').textContent = count.toLocaleString('de-DE') + (series ? (count === 1 ? ' Folge' : ' Folgen') : ' Treffer') + ' auf Cross-Seeds prüfen';
     $('qui-batch-open').disabled = !quiSearchAvailable(currentLibrary()) || !count || !selectedIds().length;
     $('qui-search-mapping-open').disabled = !quiConfigured() || trackerChangesBlocked();
     $('qui-search-summary').hidden = !job?.job_id || job.running !== true;
     const movies = Array.isArray(job?.movies) ? job.movies.filter(movie => movie && typeof movie === 'object') : [];
-    const resultMovies = movies.map(movie => ({ movie, candidates: Array.isArray(movie.candidates) ? movie.candidates.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [] })).filter(entry => entry.candidates.length > 0);
-    const candidateCount = resultMovies.reduce((count, entry) => count + entry.candidates.length, 0);
+    const rawResults = movies.map(movie => ({ movie, candidates: Array.isArray(movie.candidates) ? movie.candidates.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [] })).filter(entry => entry.candidates.length > 0);
+    const candidateCount = rawResults.reduce((count, entry) => count + entry.candidates.length, 0);
     const nfoAction = shownJob?.srrdb_action, nfoRunning = nfoAction?.status === 'running';
     const nfoResult = $('qui-srrdb-result');
     nfoResult.hidden = !nfoAction;
@@ -1859,9 +1973,13 @@
     if (nfoResult.textContent !== message) nfoResult.textContent = message;
     const jobSummary = job?.srrdb_action?.status === 'running' ? 'NFO-Prüfung läuft'
       : job?.auto_import?.status === 'running' ? 'Automatischer Import läuft' : quiSearchStatuses[job?.status] || (job?.running ? 'Suche läuft' : 'Suchergebnis');
-    $('qui-search-summary-text').textContent = job?.job_id ? jobSummary + ' · ' + batchNumber(job.current) + ' / ' + searchScopeCount(job) + ' · ' + candidateCount.toLocaleString('de-DE') + (candidateCount === 1 ? ' Kandidat' : ' Kandidaten') : '';
+    const phase = sonarrSearchProgress(job);
+    const progressText = job?.job_id ? phase?.text || batchNumber(job.current).toLocaleString('de-DE') + ' / ' + searchScopeCount(job) : '';
+    $('qui-search-summary-text').textContent = job?.job_id ? jobSummary + ' · ' + progressText + ' · ' + candidateCount.toLocaleString('de-DE') + (candidateCount === 1 ? ' Kandidat' : ' Kandidaten') : '';
+    const seriesResults = shownJob && library === 'sonarr';
+    $('qui-search-eyebrow').textContent = seriesResults ? 'SONARR · CROSS-SEED-PRÜFUNG' : 'AUSGEWÄHLTE TRACKER';
     $('qui-search-title').textContent = seriesScopeTitle(scope) || (episodeOnly ? shownJob?.movies?.[0]?.title : '') ||
-      (preview?.movies?.length === 1 && preview.movies[0].title) || (library === 'sonarr' ? 'Cross-Seed-Prüfung' : 'Cross-seed Prüfung');
+      (preview?.movies?.length === 1 && preview.movies[0].title) || (seriesResults ? 'Suchergebnis' : library === 'sonarr' ? 'Cross-Seed-Prüfung' : 'Cross-seed Prüfung');
     const errors = [view.error, view.reviewing ? view.pollError : '', typeof shownJob?.error === 'string' ? shownJob.error : ''].filter(Boolean);
     $('qui-search-error').hidden = !errors.length; $('qui-search-error').textContent = [...new Set(errors)].join(' ');
     $('qui-search-status').textContent = view.pending ? 'Anfrage wird verarbeitet …' : view.loading ? 'Die aktuelle Auswahl und gespeicherten Such-Tracker werden geprüft …' : shownJob ? quiSearchStatuses[shownJob.status] || (shownJob.running ? 'Suche läuft' : 'Suchergebnisse') : preview ? 'Suche wird gestartet. Es werden keine Torrents automatisch hinzugefügt.' : view.selectionLocked && !view.setupNeeded && !view.error ? 'Zuordnung gespeichert. „Jetzt suchen“ verwendet deine ursprüngliche Auswahl.' : '';
@@ -1879,11 +1997,14 @@
         const messages = Array.isArray(preview.warnings) ? preview.warnings.filter(value => typeof value === 'string' && value) : []; warnings.hidden = !messages.length; messages.forEach(message => warnings.append(el('li', '', message)));
       }
       const jobDetails = $('qui-search-job-details'), results = $('qui-search-results');
-      const restoreNfoFocus = rememberNfoFocus(results);
+      const restoreNfoFocus = rememberNfoFocus($('qui-search-job'));
       jobDetails.replaceChildren(); results.replaceChildren();
+      const resultMovies = seriesResults ? sonarrResultGroups(rawResults, shownJob.episode_only) : rawResults;
+      if (!seriesResults) renderSeriesResults(null, view);
       if (shownJob) {
         const { visibleMovies, verifiedCount, conflictCount, filter } = searchResultGroups(resultMovies, view.resultFilter);
         view.resultFilter = filter;
+        if (seriesResults) renderSeriesResults(visibleMovies, view, shownJob);
         $('qui-result-filters').hidden = !verifiedCount && !conflictCount;
         $('qui-verified-filter').hidden = !verifiedCount;
         $('qui-verified-only').checked = filter === 'verified';
@@ -1892,8 +2013,12 @@
         $('qui-nfo-only').checked = filter === 'nfo';
         $('qui-nfo-label').textContent = 'Nur NFO-Konflikte (' + conflictCount.toLocaleString('de-DE') + ')';
         addDetail(jobDetails, 'Gesuchte Tracker', searchNames(shownJob.trackers)); addDetail(jobDetails, 'Verwendete Qui-Indexer', searchNames(shownJob.indexers));
-        addDetail(jobDetails, library === 'sonarr' ? 'Treffergruppen' : title + ' mit Treffern', `${resultMovies.length.toLocaleString('de-DE')} · ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
-        addDetail(jobDetails, 'Inhalt bestätigt', `${verifiedCount.toLocaleString('de-DE')} / ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
+        const seriesSearch = seriesSearchLabel(library, shownJob.series_queries);
+        if (seriesSearch) addDetail(jobDetails, 'Seriensuche', seriesSearch);
+        if (library !== 'sonarr') {
+          addDetail(jobDetails, title + ' mit Treffern', `${resultMovies.length.toLocaleString('de-DE')} · ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
+          addDetail(jobDetails, 'Inhalt bestätigt', `${verifiedCount.toLocaleString('de-DE')} / ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
+        }
         const incomplete = movies.filter(movie => movie.complete === false && !['pending', 'running', 'searching', 'checking'].includes(movie.status));
         if (incomplete.length) {
           const note = el('div', 'qui-result-note');
@@ -1904,7 +2029,7 @@
           results.append(note);
         }
         if (!resultMovies.length) results.append(el('p', 'small muted', shownJob.running ? 'Bisher keine Treffer. Die Suche läuft weiter …' : shownJob.status === 'completed' && movies.length && movies.every(movie => movie.complete === true) ? 'Keine Treffer gefunden.' : 'Keine Treffer angezeigt. Die Suche ist unvollständig.'));
-        visibleMovies.forEach(({ movie, candidates, matches }) => {
+        if (!seriesResults) visibleMovies.forEach(({ movie, candidates, matches }) => {
           const film = el('details', 'qui-search-film'), summary = el('summary');
           const label = movie.pack_title || movie.title || 'Datei ' + movie.movie_id;
           summary.append(el('span', '', label));
@@ -1921,15 +2046,17 @@
             if (typeof movie.message === 'string' && movie.message) content.append(el('p', 'qui-search-film-message', movie.message));
             orderedSearchCandidates(candidates).forEach(candidate => content.append(searchCandidateCard(candidate, movie, shownJob)));
           };
-          film.open = view.filmsOpen.has(movie.movie_id) || visibleMovies.length === 1; if (film.open) populate();
-          film.addEventListener('toggle', () => { if (!film.isConnected) return; if (film.open) { view.filmsOpen.add(movie.movie_id); populate(); } else view.filmsOpen.delete(movie.movie_id); }); results.append(film);
+          const groupKey = movie.movie_id;
+          film.open = view.filmsOpen.has(groupKey) || visibleMovies.length === 1; if (film.open) populate();
+          film.addEventListener('toggle', () => { if (!film.isConnected) return; if (film.open) { view.filmsOpen.add(groupKey); populate(); } else view.filmsOpen.delete(groupKey); }); results.append(film);
         });
       }
       restoreNfoFocus?.();
     }
-    const total = batchNumber(shownJob?.total), current = batchNumber(shownJob?.current);
+    const progress = phase || shownJob;
+    const total = batchNumber(progress?.total), current = batchNumber(progress?.current);
     $('qui-search-progress').max = total || 1; $('qui-search-progress').value = Math.min(current, total);
-    $('qui-search-progress-detail').textContent = shownJob ? current.toLocaleString('de-DE') + ' / ' + searchScopeCount(shownJob) + ' bearbeitet' : '';
+    $('qui-search-progress-detail').textContent = shownJob ? progressText + ' bearbeitet' : '';
     if (nfoRunning) {
       $('qui-search-progress').max = nfoAction.bytes_total || 1;
       $('qui-search-progress').value = nfoAction.bytes_done || 0;
@@ -2531,7 +2658,8 @@
     $('scan-cancel').hidden = ['qui_scan', 'qui_preview', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(scan.kind);
     $('scan-cancel').textContent = scan.cancellable === false ? 'Wird abgeschlossen …' : scan.cancel_requested ? 'Wird beendet …' : 'Abbrechen';
     $('scan-detail').textContent = scan.detail || 'Dateien werden geprüft.';
-    const total = Number(scan.total) || 0, current = Number(scan.current) || 0;
+    const searchPhase = sonarrSearchProgress(scan);
+    const total = Number((searchPhase || scan).total) || 0, current = Number((searchPhase || scan).current) || 0;
     const bytesTotal = Number(scan.bytes_total) || 0, bytesDone = Number(scan.bytes_done) || 0;
     if (['hash', 'hashing', 'sha256', 'deep', 'import_verify', 'qui_verify', 'qui_auto_import'].includes(scan.phase)) {
       if (bytesTotal > 0) { $('scan-progress').max = bytesTotal; $('scan-progress').value = Math.max(0, Math.min(bytesDone, bytesTotal)); }
@@ -2540,7 +2668,8 @@
     else if (total > 0) { $('scan-progress').max = total; $('scan-progress').value = Math.max(0, Math.min(current, total)); }
     else if (bytesTotal > 0) { $('scan-progress').max = bytesTotal; $('scan-progress').value = Math.max(0, Math.min(bytesDone, bytesTotal)); }
     else $('scan-progress').removeAttribute('value');
-    $('scan-count').textContent = [total > 0 ? `${current.toLocaleString('de-DE')} / ${total.toLocaleString('de-DE')}` : '', bytesTotal > 0 ? `${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}` : ''].filter(Boolean).join(' · ');
+    const countText = searchPhase?.text || (total > 0 ? `${current.toLocaleString('de-DE')} / ${total.toLocaleString('de-DE')}` : '');
+    $('scan-count').textContent = [countText, bytesTotal > 0 ? `${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)}` : ''].filter(Boolean).join(' · ');
     const snapshot = state.page === 'sonarr' ? state.data?.sonarr_snapshot : state.data?.snapshot;
     const time = formatDate(snapshot?.scanned_at);
     let last = time ? `Letzte Auswertung: ${time}` : 'Noch kein Scan vorhanden.';
@@ -3303,7 +3432,14 @@
   $('qui-search-mapping-dialog').addEventListener('close', () => { quiMappingView.requestId += 1; quiMappingView.loading = false; if ($('qui-search-dialog').open) (quiSearchView.setupNeeded ? $('qui-search-map') : $('qui-search-preview-retry')).focus(); else returnFocus(quiMappingView.trigger); quiMappingView.trigger = null; });
   $('qui-search-mapping-reload').addEventListener('click', loadQuiMapping);
   $('qui-search-mapping-save').addEventListener('click', saveQuiMapping);
-  $('qui-batch-open').addEventListener('click', () => openQuiSearch($('qui-batch-open'), null, false, state.page === 'sonarr' ? { ids: seriesView.selection().ids } : null));
+  $('qui-batch-open').addEventListener('click', () => openQuiSearch($('qui-batch-open'), null, false, state.page === 'sonarr' ? seriesView.selection() : null));
+  $('qui-series-results').addEventListener('click', event => {
+    const button = event.target.closest('button[data-kind]');
+    if (!button || button.disabled) return;
+    quiSearchView.seriesOpen.set(button.dataset.kind, button.getAttribute('aria-expanded') !== 'true');
+    quiSearchView.signature = '';
+    renderQuiSearch();
+  });
   $('qui-batch-review').addEventListener('click', () => openQuiBatch($('qui-batch-review'), true));
   $('qui-batch-close').addEventListener('click', () => $('qui-batch-dialog').close());
   $('qui-batch-dialog').addEventListener('close', () => { quiBatchView.requestId += 1; quiBatchView.loading = false; returnFocus(quiBatchView.trigger); quiBatchView.trigger = null; });
