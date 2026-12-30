@@ -7,7 +7,7 @@
     if (text !== undefined) node.textContent = String(text);
     return node;
   };
-  const state = { data: null, view: 'all', page: 'movies', query: '', loading: false, refreshAgain: false, pending: false, pendingMovieId: null, scanGeneration: 0, timer: null, trackerSignature: '', movieSignature: '', wasRunning: false, lastAnnouncement: '', preferenceGeneration: 0, preferenceWrites: 0, preferenceQueue: Promise.resolve(), managerSignature: '', managerDrafts: new Map(), managerTarget: '', managerSources: new Set(), managerMessage: '' };
+  const state = { data: null, view: 'all', page: 'movies', query: '', loading: false, refreshAgain: false, pending: false, pendingScan: null, scanGeneration: 0, timer: null, trackerSignature: '', movieSignature: '', wasRunning: false, lastAnnouncement: '', preferenceGeneration: 0, preferenceWrites: 0, preferenceQueue: Promise.resolve(), managerSignature: '', managerDrafts: new Map(), managerTarget: '', managerSources: new Set(), managerMessage: '' };
   const historyView = { items: [], total: 0, offset: 0, limit: 50, kind: '', library: '', loading: false, pending: false, signature: '', requestId: 0, detailTrigger: null, detailItem: null, detailRequestId: 0, detailLoading: false, deleteTarget: null, deleteTrigger: null };
   const importRecoveryView = { historyId: null, journalId: null, movieId: null, pending: false, error: '', message: '' };
   const settingsView = { loaded: false, loading: false, dirty: false, busy: false, generation: 0 };
@@ -61,6 +61,7 @@
     search: (trigger, ids, scope) => openQuiSearch(trigger, null, false, { ids, scope, episodeOnly: !scope }),
     openImport: (file, trigger) => openTorrentImport(file, trigger, null, 'sonarr'),
     canImport: id => torrentImportAvailable(id, 'sonarr'),
+    singleScanButton,
     scan: (fileId, scope) => startScan(true, fileId, 'sonarr', scope),
     openNfo, openNfoRepair,
     repair: (file, copies, trigger) => openRepair(file, copies, trigger, 'sonarr'),
@@ -662,11 +663,35 @@
     file.querySelector('code').textContent = path;
     const actions = $('movie-details-actions');
     actions.replaceChildren();
+    if (movie.scanned_at) actions.append(el('span', '', 'Letzter Einzelscan · ' + formatDate(movie.scanned_at)));
     if (movie.sha_scanned_at) actions.append(el('span', '', 'Letzter SHA-Scan · ' + formatDate(movie.sha_scanned_at)));
     if (state.view !== 'linked' && Number.isSafeInteger(movie.id) && movie.id > 0) actions.append(movieNfoButton(movie, title));
     const dialog = $('movie-details-dialog');
     dialog.showModal();
     dialog.scrollTop = 0;
+  }
+  function singleScanButton(library, id, title) {
+    const button = el('button', 'button secondary compact single-scan-button', 'Jetzt scannen');
+    button.type = 'button';
+    button.dataset.library = library;
+    button.dataset.scanId = String(id);
+    const target = library === 'sonarr' ? title + ' · alle Staffeln' : title;
+    button.title = 'Hardlinks prüfen · ' + target;
+    button.setAttribute('aria-label', 'Jetzt scannen · ' + target);
+    button.addEventListener('click', () => startScan(false, id, library));
+    updateSingleScanButton(button);
+    return button;
+  }
+  function updateSingleScanButton(button) {
+    const { library, scanId } = button.dataset;
+    const scan = state.pendingScan || state.data?.scan;
+    const active = Boolean(scan?.running && scan.kind === 'scan' && scan.deep === false && scan.library === library
+      && (library === 'sonarr' ? scan.series_scope?.series_id : scan.movie_id) === Number(scanId));
+    button.disabled = trackerChangesBlocked() || !libraryReady(library);
+    if (button.getAttribute('aria-busy') !== String(active)) {
+      button.textContent = active ? 'Scan läuft …' : 'Jetzt scannen';
+      button.setAttribute('aria-busy', String(active));
+    }
   }
   function createMovieCard(movie, selected) {
     const article = el('article', 'movie-card');
@@ -696,6 +721,7 @@
     article.append(frame, el('h3', 'movie-title', title), el('p', 'movie-meta', meta.join(' · ')));
     const linkedView = state.view === 'linked';
     if (Number.isSafeInteger(movie.id) && movie.id > 0) {
+      article.append(singleScanButton('radarr', movie.id, title));
       if (linkedView) article.append(movieNfoButton(movie, title));
       if (movie.path && selected.length) {
         const replace = el('button', 'button secondary compact movie-release-button', 'Release ersetzen');
@@ -1393,26 +1419,45 @@
     const ids = review ? (view.data?.movies || []).map(movie => movie.movie_id) : seriesSelection?.ids || (movieId ? [movieId] : movieList().searchable.map(movie => movie.id));
     const scope = review ? view.data?.series_scope : seriesSelection?.scope;
     const episodeOnly = review ? view.data?.episode_only === true : seriesSelection?.episodeOnly === true;
+    const packsOnly = library === 'sonarr' && !episodeOnly && (review ? view.data?.packs_only === true : $('qui-packs-only').checked);
     if (!review && (!quiSearchAvailable(library) || !selectedIds().length || !ids.length)) return;
     if (view.library !== library) view.filmsOpen.clear();
     view.library = library;
     view.trigger = trigger; view.movieId = movieId; view.reviewing = review; view.preview = null;
-    view.selection = { movieIds: ids.slice(), trackerIds: selectedIds().slice(), scope, episodeOnly };
+    view.selection = { movieIds: ids.slice(), trackerIds: selectedIds().slice(), scope, episodeOnly, packsOnly };
     view.selectionLocked = false; view.setupNeeded = false; view.uncertainStart = false; view.error = ''; view.pollError = '';
     searchAutoView.requestId += 1; searchAutoView.loading = false;
     $('qui-search-dialog').showModal(); renderQuiSearch();
     if (review) loadQuiSearchState(true); else loadQuiSearchPreview();
   }
-  async function loadQuiSearchPreview() {
+  function incompleteSearchSelection(job) {
+    if (!job?.job_id || job.running !== false || !Array.isArray(job.movies) || !Array.isArray(job.trackers)) return null;
+    const movieIds = job.movies.filter(movie => movie?.complete === false).map(movie => movie.movie_id);
+    if (!movieIds.length || !job.trackers.length) return null;
+    return { movieIds, trackerIds: job.trackers.map(row => row.id), scope: job.series_scope,
+      episodeOnly: job.episode_only === true, packsOnly: job.packs_only === true };
+  }
+  function searchWaitLabel(job) {
+    if (!job?.running || !job.rate_limit || job.stop_requested || job.status === 'stopping') return '';
+    const limit = job.rate_limit;
+    const seconds = Math.ceil((Date.parse(limit.retry_at) - Date.now()) / 1000);
+    const resume = seconds > 0 ? 'Weiter in ' + seconds + ' s' : 'Anfrage wird wiederholt';
+    return 'Qui-Suchlimit erreicht · ' + resume + ' · Versuch ' + limit.attempt + ' von ' + (limit.maximum || 3);
+  }
+  async function loadQuiSearchPreview(incompleteOnly = false) {
     const view = quiSearchView;
     if (!quiSearchAvailable(view.library) || view.loading || view.pending || view.uncertainStart || !$('qui-search-dialog').open) return;
-    const selection = view.selection;
+    const selection = incompleteOnly ? incompleteSearchSelection(view.data) : view.selection;
+    if (!selection || (incompleteOnly && (!view.reviewing || view.data.library !== view.library ||
+        !sameIds(selection.trackerIds, selectedIds())))) return;
     const movieIds = selection.movieIds.slice(), trackerIds = selection.trackerIds.slice();
     if (!movieIds.length || !trackerIds.length) { view.error = 'Wähle mindestens einen Tracker und eine passende Datei aus.'; renderQuiSearch(); return; }
     const body = scopedBody({ movie_ids: movieIds, tracker_ids: trackerIds }, view.library);
+    if (incompleteOnly) body.retry_job_id = view.data.job_id;
     if (view.library === 'sonarr') {
       if (selection.scope) body.series_scope = selection.scope;
       else if (movieIds.length === 1) body.episode_only = selection.episodeOnly;
+      if (selection.packsOnly) body.packs_only = true;
     }
     const requestId = ++view.requestId, previousJobId = view.data?.job_id;
     let startSent = false;
@@ -1420,9 +1465,10 @@
     try {
       const preview = await api('/api/qui/search/preview', 'POST', body);
       if (requestId !== view.requestId || !$('qui-search-dialog').open) return;
+      if (preview.retry_job_id !== body.retry_job_id) throw new Error('Der ursprüngliche Suchauftrag hat sich geändert. Ergebnisse neu laden.');
       const movies = Array.isArray(preview.movies) ? preview.movies : [], trackers = Array.isArray(preview.trackers) ? preview.trackers : [], indexers = Array.isArray(preview.indexers) ? preview.indexers : [];
       if (view.library === 'sonarr' && (!sameSeriesScope(preview.series_scope, selection.scope) ||
-          (preview.episode_only === true) !== selection.episodeOnly)) {
+          (preview.episode_only === true) !== selection.episodeOnly || (preview.packs_only === true) !== selection.packsOnly)) {
         throw new Error('Der Suchumfang weicht von deiner Sonarr-Auswahl ab. Die Suche wurde nicht gestartet.');
       }
       if ((preview.library || 'radarr') !== view.library || !preview.preview_id || preview.mode !== 'search' || preview.total !== movieIds.length || !sameIds(preview.movie_ids, movieIds) || !sameIds(movies.map(movie => movie?.id), movieIds) || !sameIds(trackers.map(tracker => tracker?.id), trackerIds) || !indexers.length || indexers.some(indexer => !Number.isInteger(indexer?.id) || indexer.id <= 0) || new Set(indexers.map(indexer => indexer.id)).size !== indexers.length) throw new Error('Der Suchumfang stimmt nicht mit den gewählten Dateien und Trackern überein. Die Suche wurde nicht gestartet.');
@@ -1432,9 +1478,11 @@
       if (requestId !== view.requestId || !$('qui-search-dialog').open) return;
       startSent = true;
       const data = await api('/api/qui/search/start', 'POST', { preview_id: preview.preview_id });
+      view.selection = selection;
       view.generation += 1; state.scanGeneration += 1;
       state.data.scan = { running: true, library: view.library, kind: 'qui_search', phase: 'qui_search', detail: 'Gezielte Suche wird gestartet.', cancellable: false };
-      view.data = data?.job_id ? data : { job_id: null, library: view.library, running: true, status: 'running', total: preview.total, current: 0, trackers: preview.trackers, indexers: preview.indexers, movies: [] };
+      view.data = data?.job_id ? data : { job_id: null, library: view.library, running: true, status: 'running', total: preview.total, current: 0,
+        episode_only: selection.episodeOnly, packs_only: selection.packsOnly, trackers: preview.trackers, indexers: preview.indexers, movies: [] };
       view.preview = null; view.selectionLocked = false; view.reviewing = true; await loadQuiSearchState(true); await refresh();
     } catch (error) {
       if (requestId !== view.requestId && !startSent) return;
@@ -1445,7 +1493,8 @@
         await loadQuiSearchState(true); view.reviewing = !!view.data?.job_id && view.data.job_id !== previousJobId;
       } else {
         const message = errorText(error);
-        view.setupNeeded = /(?:Indexer.*zu(?:ordnen|geordnet)|zugeordneter Qui-Indexer.*(?:fehlt|deaktiviert))/i.test(message);
+        if (incompleteOnly) view.reviewing = true;
+        view.setupNeeded = !incompleteOnly && /(?:Indexer.*zu(?:ordnen|geordnet)|zugeordneter Qui-Indexer.*(?:fehlt|deaktiviert))/i.test(message);
         if (view.setupNeeded) view.selectionLocked = true;
         view.error = `Suche konnte nicht vorbereitet werden: ${message}${view.setupNeeded ? ' Die einmalige Zuordnung bleibt für künftige Suchen gespeichert.' : ''}`;
       }
@@ -1465,7 +1514,63 @@
     if (bytes > 0 && percent < 0.01) return 'unter 0,01 %';
     return percent.toLocaleString('de-DE', { maximumFractionDigits: 2 }) + ' %';
   }
-  function candidateFileCheck(report, library, status) {
+  function incompleteSearchNote(incomplete, job) {
+    const counts = new Map();
+    for (const { message } of incomplete) {
+      if (typeof message !== 'string') continue;
+      // The same file can report a failed pack and episode lookup. Keep its
+      // individual verification counts in the result and History only.
+      const causes = new Set();
+      const summary = message.split(' Dateiprüfung:', 1)[0].replace(/^Nur Staffelpacks geprüft\. /, '');
+      for (const part of summary.split(/(?:Staffelpack|Einzelfolge) · /)) {
+        let reason = part.trim().replace(/^Suche unvollständig oder Ergebnisgrenze erreicht\. /, '');
+        if (reason.includes('Qui: Suchlimit erreicht.')) {
+          causes.add('Qui-Suchlimit erreicht (HTTP 429)');
+          reason = reason.replace(/Qui: Suchlimit erreicht\.(?: (?:Später ausdrücklich|Bitte später) erneut suchen\.)?/g, '').trim();
+        }
+        if (reason) causes.add(reason);
+      }
+      for (const reason of causes) counts.set(reason, (counts.get(reason) || 0) + 1);
+    }
+    const note = el('div', 'qui-result-note');
+    const scope = job.library !== 'sonarr' && job.total > 1 ? batchNumber(job.total).toLocaleString('de-DE') + ' Filmen' : searchScopeCount(job);
+    note.append(el('strong', '', 'Suche unvollständig · ' + incomplete.length.toLocaleString('de-DE') + ' von ' + scope));
+    const reasons = [...counts].sort((a, b) => b[1] - a[1]);
+    for (const [reason, total] of reasons.slice(0, 3)) {
+      note.append(el('p', 'small', searchScopeCount({ library: job.library, total }) + ' · ' + reason));
+    }
+    note.append(el('p', 'small muted', reasons.length > 3 ? 'Weitere Gründe und Details findest du in der History.' : 'Details findest du in der History.'));
+    return note;
+  }
+  function seriesFileGrid(grid, key) {
+    // Keep at most one file expanded, including after a running search refreshes.
+    let active;
+    return (row, item, label, tone, status) => {
+      const symbol = tone === 'good' ? '✓' : tone === 'bad' ? '✕' : row.status === 'partial' ? '◐' : '?';
+      const button = el('button', tone, symbol + ' ' + label);
+      button.type = 'button';
+      button.title = label + ' · ' + status;
+      button.setAttribute('aria-label', button.title);
+      const tileKey = key && key + ':video:' + row.ordinal;
+      const show = open => {
+        item.hidden = !open;
+        button.setAttribute('aria-expanded', String(open));
+        if (open) active = show;
+        else if (active === show) active = null;
+        if (tileKey) {
+          if (open) quiSearchView.openChecks.add(tileKey);
+          else quiSearchView.openChecks.delete(tileKey);
+        }
+      };
+      show(!!tileKey && quiSearchView.openChecks.has(tileKey));
+      button.addEventListener('click', () => {
+        if (active && active !== show) active(false);
+        show(item.hidden);
+      });
+      grid.append(button);
+    };
+  }
+  function candidateFileCheck(report, library, verification, key) {
     if (!report || !Array.isArray(report.files) || !report.files.length) return null;
     const { total_bytes: total, checked_bytes: checked, files, truncated } = report;
     if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(checked) || checked < 0 || checked > total) return null;
@@ -1474,15 +1579,30 @@
     const sources = { library: 'Mediathek', renamed: 'Mediathek · anderer Dateiname', torrent: 'qBittorrent', none: '' };
     const states = { verified: 'Bestätigt', partial: 'Teilweise bestätigt', missing: 'Fehlt', ambiguous: 'Nicht eindeutig',
       size_mismatch: 'Größe weicht ab', mismatch: 'Prüfblock weicht ab', unchecked: 'Ungeprüft' };
-    const details = el('details', 'qui-file-check');
     const videos = files.filter(row => row?.kind === 'video');
-    const confirmed = videos.filter(row => row.status === 'verified').length;
-    let summary = 'Dateiprüfung · ' + confirmedShare(checked, total) + ' bestätigt';
-    if (!truncated && videos.length) {
-      if (series && videos.length > 1) summary += ' · ' + confirmed + ' von ' + videos.length + ' Episodendateien bestätigt';
-      else if (confirmed === videos.length && files.length > videos.length) summary += ' · ' + kinds.video + ' bestätigt';
-    }
+    const pack = series && videos.length > 1;
+    const details = el('details', pack ? 'qui-file-check series-file-check' : 'qui-file-check');
+    const percent = confirmedShare(checked, total);
     const list = el('ul');
+    let addTile, includeSeason;
+    if (pack) {
+      const verified = files.filter(row => row?.status === 'verified').length;
+      const count = truncated ? 'Auszug' : verified + ' von ' + files.length + ' Dateien';
+      const heading = el('summary');
+      heading.append(el('span', '', 'Dateiprüfung'), el('span', 'muted', count + ' · ' + percent));
+      details.append(heading);
+      if (verification.reason) details.append(el('p', 'qui-verification-reason', verification.reason));
+      const grid = el('div', 'series-file-grid');
+      addTile = seriesFileGrid(grid, key);
+      includeSeason = truncated || videos.some(row => row.season !== videos[0].season);
+      details.append(grid);
+    } else {
+      let summary = 'Dateiprüfung · ' + percent + ' bestätigt';
+      if (!truncated && videos.length && files.length > videos.length && videos.every(row => row.status === 'verified')) {
+        summary += ' · ' + kinds.video + ' bestätigt';
+      }
+      details.append(el('summary', '', summary));
+    }
     for (const row of files) {
       if (!row || !Object.hasOwn(kinds, row.kind) || !Object.hasOwn(sources, row.source) || !Object.hasOwn(states, row.status)
           || ![row.length, row.verified_bytes, row.candidates].every(n => Number.isSafeInteger(n) && n >= 0)
@@ -1490,22 +1610,26 @@
       const item = el('li');
       const multiple = truncated || files.some(other => other !== row && other?.kind === row.kind);
       const number = multiple && Number.isSafeInteger(row.ordinal) ? ' ' + row.ordinal : '';
-      const tone = row.status === 'verified' ? 'good' : row.status === 'mismatch' ? 'bad' : 'warn';
+      const tile = pack && row.kind === 'video';
+      const mismatch = row.status === 'mismatch' || (tile && row.status === 'size_mismatch');
+      const tone = row.status === 'verified' ? 'good' : mismatch ? 'bad' : 'warn';
       const share = row.verified_bytes && row.verified_bytes < row.length ? ' · ' + confirmedShare(row.verified_bytes, row.length) : '';
       const candidates = row.candidates.toLocaleString('de-DE') + (row.candidates === 1 ? ' Kandidat' : ' Kandidaten');
       const size = row.length.toLocaleString('de-DE') + ' Byte';
-      item.append(el('strong', '', kinds[row.kind] + number), el('span', tone, states[row.status] + share),
+      const episode = tile && sonarrFileLabel(row, includeSeason);
+      item.append(el('strong', '', episode || kinds[row.kind] + number), el('span', tone, states[row.status] + share),
         el('span', 'muted', row.length >= 1024 ? formatBytes(row.length) + ' (' + size + ')' : size),
         el('span', 'muted', [sources[row.source], candidates].filter(Boolean).join(' · ')));
+      if (tile) addTile(row, item, episode || 'Datei' + number, tone, states[row.status] + share);
       list.append(item);
     }
-    details.append(el('summary', '', summary), list);
+    details.append(list);
     if (truncated) details.append(el('p', 'muted', 'Auszug mit ' + files.length + ' Dateien. Der Anteil bezieht sich auf den gesamten Torrent.'));
     if (files.filter(row => row.status === 'mismatch').length > 1) {
       details.append(el('p', 'muted', 'Ein Prüfblock kann mehrere Dateien umfassen. Welche davon abweicht, bleibt dann offen.'));
     }
-    if (status === 'unverifiable') details.append(el('p', 'muted', 'Bestätigte Teile allein reichen für den Import nicht aus.'));
-    return details;
+    if (verification.status === 'unverifiable') details.append(el('p', 'muted', 'Bestätigte Teile allein reichen für den Import nicht aus.'));
+    return { details, pack };
   }
   function nfoConflict(candidate) {
     const check = candidate?.verification;
@@ -1723,17 +1847,17 @@
       addDetail(details, 'Torrent-Größe', formatBytes(candidate?.size));
       addDetail(details, 'Seeder', seeders || 'Nicht gemeldet');
     }
-    const check = candidateFileCheck(candidate?.verification?.diagnostics, job?.library || historyItem?.library, verification.status);
+    const key = job?.job_id && candidate.id ? (historyItem ? 'history-' : 'search-') + candidate.id : null;
+    const { details: check, pack } = candidateFileCheck(candidate?.verification?.diagnostics, job?.library || historyItem?.library, verification, key) || {};
     if (!check && candidate?.verification?.status === 'unverifiable') {
       const { missing_nfo_count: nfos, missing_subtitle_count: subtitles } = candidate.verification;
       if (Number.isSafeInteger(nfos) && nfos > 0) addDetail(details, 'Fehlende NFOs', nfos.toLocaleString('de-DE'));
       if (Number.isSafeInteger(subtitles) && subtitles > 0) addDetail(details, 'Fehlende Untertitel', subtitles.toLocaleString('de-DE'));
     }
     if (!nested || details.children.length) card.append(details);
-    if (verification.reason && !conflict) card.append(el('p', 'qui-verification-reason', verification.reason));
+    if (verification.reason && !conflict && !pack) card.append(el('p', 'qui-verification-reason', verification.reason));
     if (check) {
-      if (job?.job_id && candidate.id) {
-        const key = (historyItem ? 'history-' : 'search-') + candidate.id;
+      if (key) {
         const open = quiSearchView.openChecks;
         check.open = open.has(key);
         check.addEventListener('toggle', () => {
@@ -1808,8 +1932,9 @@
     const formats = [media.quality && media.quality !== 'Unbekannt' ? media.quality : media.resolution, media.range, media.video, media.audio].filter(Boolean);
     if (formats.length) addDetail(details, 'Format', formats.join(' · '));
     panel.append(details);
-    const date = formatDate(snapshot.scanned_at);
-    panel.append(el('p', 'small muted', `Dateiangaben aus dem letzten Bibliotheksscan${date ? ` · ${date}` : ''}.${Object.values(media.sources).includes('filename') ? ' Einzelne Formatangaben sind aus dem Dateinamen abgeleitet.' : ''}`));
+    const date = formatDate(movie.scanned_at || snapshot.scanned_at);
+    const source = movie.scanned_at ? 'Einzelscan' : 'Bibliotheksscan';
+    panel.append(el('p', 'small muted', `Dateiangaben aus dem letzten ${source}${date ? ` · ${date}` : ''}.${Object.values(media.sources).includes('filename') ? ' Einzelne Formatangaben sind aus dem Dateinamen abgeleitet.' : ''}`));
     panel.append(el('p', 'small muted', 'Die Torrent-Größe kann zusätzlich NFOs und Untertitel enthalten. Ein ähnlicher Dateiname oder dieselbe Größe bestätigt noch keine Inhaltsgleichheit.'));
     const url = safeUrl(library === 'sonarr' ? movie.sonarr_url : movie.radarr_url);
     if (url) { const link = el('a', 'qui-local-radarr', 'In ' + libraryName(library) + ' ansehen'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; panel.append(link); }
@@ -1915,7 +2040,7 @@
     for (const button of root.querySelectorAll('button[data-kind]')) {
       const kind = button.dataset.kind, section = summary[kind];
       const list = $(button.getAttribute('aria-controls'));
-      button.hidden = !section.groups && (kind === 'unknown' || filtered);
+      button.hidden = !section.groups && (kind === 'unknown' || filtered || (kind === 'episode' && job.packs_only));
       button.disabled = !section.groups;
       counts(button, section);
       // More results arriving during polling must not hide an open release.
@@ -1953,15 +2078,20 @@
     const title = library === 'sonarr' ? 'Episodendateien' : 'Filme';
     const scope = shownJob?.series_scope || preview?.series_scope || view.selection?.scope;
     const episodeOnly = shownJob?.episode_only ?? preview?.episode_only ?? view.selection?.episodeOnly;
-    const seriesIntro = episodeOnly
+    const packsOnly = shownJob ? shownJob.packs_only === true : view.selection?.packsOnly;
+    const seriesIntro = shownJob?.retry_episodes_only ? 'Qui wiederholt nur die offenen Einzelfolgensuchen.'
+      : episodeOnly
       ? 'Qui sucht nur nach der ausgewählten Episodendatei. Staffel- und Serienpacks bleiben außen vor.'
+      : packsOnly ? 'Qui sucht nur nach Staffelpacks. Die anschließende Suche nach Einzelfolgen entfällt.'
       : 'Qui prüft zuerst Staffelpacks. Nur für Folgen, die ein bestätigtes Paket auf dem jeweiligen Tracker nicht abdeckt, sucht Qui einzeln.';
     $('qui-search-intro').textContent = library === 'sonarr'
       ? seriesIntro + ' Der Checker prüft die Treffer anhand der Torrent-Prüfsummen.'
       : 'Die Suche verwendet deine ausgewählten Tracker und prüft Kandidaten anhand deiner lokalen Dateien. Optional kannst du bestätigte Treffer nach Abschluss der gesamten Suche automatisch hinzufügen lassen.';
+    $('qui-packs-option').hidden = !series;
     $('qui-batch-open').disabled = !quiSearchAvailable(currentLibrary()) || !count || !selectedIds().length;
     $('qui-search-mapping-open').disabled = !quiConfigured() || trackerChangesBlocked();
-    $('qui-search-summary').hidden = !job?.job_id || job.running !== true;
+    const retrySelection = incompleteSearchSelection(job);
+    $('qui-search-summary').hidden = !job?.job_id || (!job.running && !retrySelection);
     const movies = Array.isArray(job?.movies) ? job.movies.filter(movie => movie && typeof movie === 'object') : [];
     const rawResults = movies.map(movie => ({ movie, candidates: Array.isArray(movie.candidates) ? movie.candidates.filter(item => item && typeof item === 'object' && !Array.isArray(item)) : [] })).filter(entry => entry.candidates.length > 0);
     const candidateCount = rawResults.reduce((count, entry) => count + entry.candidates.length, 0);
@@ -1971,8 +2101,9 @@
     nfoResult.dataset.status = nfoAction?.status || '';
     const message = nfoActionText(nfoAction, movies);
     if (nfoResult.textContent !== message) nfoResult.textContent = message;
-    const jobSummary = job?.srrdb_action?.status === 'running' ? 'NFO-Prüfung läuft'
-      : job?.auto_import?.status === 'running' ? 'Automatischer Import läuft' : quiSearchStatuses[job?.status] || (job?.running ? 'Suche läuft' : 'Suchergebnis');
+    const waiting = searchWaitLabel(job);
+    const jobSummary = waiting || (job?.srrdb_action?.status === 'running' ? 'NFO-Prüfung läuft'
+      : job?.auto_import?.status === 'running' ? 'Automatischer Import läuft' : quiSearchStatuses[job?.status] || (job?.running ? 'Suche läuft' : 'Suchergebnis'));
     const phase = sonarrSearchProgress(job);
     const progressText = job?.job_id ? phase?.text || batchNumber(job.current).toLocaleString('de-DE') + ' / ' + searchScopeCount(job) : '';
     $('qui-search-summary-text').textContent = job?.job_id ? jobSummary + ' · ' + progressText + ' · ' + candidateCount.toLocaleString('de-DE') + (candidateCount === 1 ? ' Kandidat' : ' Kandidaten') : '';
@@ -1983,7 +2114,7 @@
     const errors = [view.error, view.reviewing ? view.pollError : '', typeof shownJob?.error === 'string' ? shownJob.error : ''].filter(Boolean);
     $('qui-search-error').hidden = !errors.length; $('qui-search-error').textContent = [...new Set(errors)].join(' ');
     $('qui-search-status').textContent = view.pending ? 'Anfrage wird verarbeitet …' : view.loading ? 'Die aktuelle Auswahl und gespeicherten Such-Tracker werden geprüft …' : shownJob ? quiSearchStatuses[shownJob.status] || (shownJob.running ? 'Suche läuft' : 'Suchergebnisse') : preview ? 'Suche wird gestartet. Es werden keine Torrents automatisch hinzugefügt.' : view.selectionLocked && !view.setupNeeded && !view.error ? 'Zuordnung gespeichert. „Jetzt suchen“ verwendet deine ursprüngliche Auswahl.' : '';
-    if (shownJob?.running && shownJob.series_phase && !shownJob.stop_requested) $('qui-search-status').textContent = shownJob.series_phase;
+    if (shownJob?.running && (waiting || shownJob.series_phase) && !shownJob.stop_requested && shownJob.status !== 'stopping') $('qui-search-status').textContent = waiting || shownJob.series_phase;
     if (shownJob?.auto_import?.status === 'running') $('qui-search-status').textContent = 'Suche abgeschlossen · bestätigte Treffer werden importiert';
     if (nfoRunning) $('qui-search-status').textContent = shownJob.stop_requested ? 'NFO-Prüfung wird gestoppt' : 'NFO-Prüfung läuft';
     $('qui-search-preview').hidden = !preview || view.reviewing; $('qui-search-job').hidden = !shownJob;
@@ -2019,15 +2150,11 @@
           addDetail(jobDetails, title + ' mit Treffern', `${resultMovies.length.toLocaleString('de-DE')} · ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
           addDetail(jobDetails, 'Inhalt bestätigt', `${verifiedCount.toLocaleString('de-DE')} / ${candidateCount.toLocaleString('de-DE')} ${candidateCount === 1 ? 'Kandidat' : 'Kandidaten'}`);
         }
-        const incomplete = movies.filter(movie => movie.complete === false && !['pending', 'running', 'searching', 'checking'].includes(movie.status));
-        if (incomplete.length) {
-          const note = el('div', 'qui-result-note');
-          note.append(el('strong', '', 'Suche unvollständig · ' + incomplete.length + ' von ' + batchNumber(shownJob.total)));
-          const reasons = [...new Set(incomplete.map(movie => movie.message).filter(Boolean))];
-          reasons.slice(0, 3).forEach(reason => note.append(el('p', 'small', reason)));
-          note.append(el('p', 'small muted', 'Für ausgelassene Indexer gibt es kein verlässliches Ergebnis. Details stehen in History.'));
-          results.append(note);
-        }
+        const incomplete = movies.filter(movie => movie.complete === false && (!shownJob.running || !['pending', 'running', 'searching', 'checking'].includes(movie.status)));
+        const note = $('qui-incomplete-summary');
+        note.hidden = !incomplete.length;
+        note.replaceChildren();
+        if (incomplete.length) note.append(incompleteSearchNote(incomplete, shownJob));
         if (!resultMovies.length) results.append(el('p', 'small muted', shownJob.running ? 'Bisher keine Treffer. Die Suche läuft weiter …' : shownJob.status === 'completed' && movies.length && movies.every(movie => movie.complete === true) ? 'Keine Treffer gefunden.' : 'Keine Treffer angezeigt. Die Suche ist unvollständig.'));
         if (!seriesResults) visibleMovies.forEach(({ movie, candidates, matches }) => {
           const film = el('details', 'qui-search-film'), summary = el('summary');
@@ -2069,6 +2196,15 @@
     renderSearchAutoImport(shownJob);
     $('qui-search-refresh').hidden = !view.reviewing && !view.uncertainStart; $('qui-search-refresh').disabled = view.pending || view.polling;
     const hasSelection = !!view.selection?.movieIds.length && !!view.selection?.trackerIds.length && sameIds(view.selection.trackerIds, selectedIds());
+    const retry = $('qui-search-incomplete-retry');
+    retry.hidden = $('qui-incomplete-actions').hidden = !shownJob || !retrySelection || view.loading || view.pending || view.uncertainStart;
+    if (!retry.hidden) {
+      const originalTrackers = sameIds(retrySelection.trackerIds, selectedIds());
+      retry.disabled = !originalTrackers || !quiSearchAvailable(view.library) || shownJob.library !== view.library;
+      $('qui-incomplete-hint').textContent = originalTrackers
+        ? 'Die Wiederholung startet eine eigene Suche. Bisherige Treffer bleiben in der History. Den automatischen Import musst du erneut aktivieren.'
+        : 'Wähle für die Wiederholung wieder diese Tracker aus — ' + searchNames(shownJob.trackers);
+    }
     $('qui-search-preview-retry').hidden = !!shownJob?.running || view.loading || view.pending || view.setupNeeded || view.uncertainStart;
     $('qui-search-preview-retry').disabled = !quiSearchAvailable(view.library) || !hasSelection;
     $('qui-search-preview-retry').textContent = view.selectionLocked ? 'Jetzt suchen' : 'Erneut suchen';
@@ -2107,6 +2243,7 @@
     const auto = job.auto_import, enabled = auto?.enabled === true, allowed = searchAutoAllowed(job);
     const priority = job.library !== 'sonarr' ? 'Pro Film und Tracker übernimmt der Checker höchstens einen bestätigten Treffer.'
       : job.episode_only ? 'Pro Tracker übernimmt der Checker höchstens einen bestätigten Treffer für die ausgewählte Episodendatei. Serien- und Staffelpacks bleiben ausgeschlossen.'
+      : job.packs_only ? 'Der Checker übernimmt nur bestätigte Staffelpacks. Jede Folge wird pro Tracker höchstens einmal übernommen.'
       : 'Je Tracker übernimmt der Checker zuerst bestätigte Staffelpacks, danach bestätigte Einzelfolgen, die noch fehlen. Jede Folge wird pro Tracker höchstens einmal übernommen.';
     $('qui-search-auto-rule').textContent = priority;
     const summary = [];
@@ -2130,7 +2267,7 @@
       else if (!manualImportSupported() || !libraryReady(job.library)) summary.push('Prüfe die Bibliothek und die Torrent-Verbindung in Settings.');
       else if (state.data?.scan?.running && state.data.scan.kind !== 'qui_search') summary.push('Warte, bis der laufende Vorgang beendet ist.');
       else summary.push('Für diese Suche liegen keine bestätigten Treffer mit gültiger Importfreigabe vor.');
-    } else summary.push('Nur für diese Suche (' + searchScopeCount(job) + '). Der Import startet erst nach vollständiger, erfolgreicher Suche und deiner Aktivierung.');
+    } else summary.push('Der Import startet erst nach vollständiger, erfolgreicher Suche und deiner Aktivierung.');
     $('qui-search-auto-state').textContent = summary.join(' · ');
     $('qui-search-auto-options').hidden = enabled || !!view.options;
     $('qui-search-auto-options').disabled = !allowed || view.loading || view.pending || view.uncertain;
@@ -2602,8 +2739,8 @@
     });
     $('movie-grid').querySelectorAll('.movie-sha-button').forEach(button => {
       const movieId = Number(button.dataset.movieId);
-      const starting = state.pending && state.pendingLibrary !== 'sonarr' && state.pendingMovieId === movieId;
-      const active = scan.running && scan.library !== 'sonarr' && scan.movie_id === movieId && !['nfo_repair_plan', 'nfo_repair_apply', 'repair_plan', 'repair_apply', 'release_preview', 'release_apply', 'import_plan', 'import_apply', 'qui_scan', 'qui_batch', 'qui_batch_preview', 'qui_search', 'qui_search_prepare'].includes(scan.kind);
+      const starting = state.pendingScan?.deep && state.pendingScan.library === 'radarr' && state.pendingScan.movie_id === movieId;
+      const active = scan.running && scan.kind === 'scan' && scan.deep !== false && scan.library !== 'sonarr' && scan.movie_id === movieId;
       button.disabled = Boolean(blocked);
       button.textContent = active ? 'Wird geprüft …' : starting ? 'Wird gestartet …' : 'SHA-Scan starten';
       button.setAttribute('aria-busy', String(Boolean(active || starting)));
@@ -2638,6 +2775,7 @@
     $('scan-fast').disabled = !enabled; $('scan-deep').disabled = !enabled;
     libraryTags.controls(enabled);
     $('cross-repair-open').disabled = !libraryReady(currentLibrary());
+    document.querySelectorAll('.single-scan-button').forEach(updateSingleScanButton);
     updateMovieScanActions();
     seriesView.updateActions();
     $('scan-panel').hidden = !running || (scan.kind === 'seedvault' && state.page === 'seedvault');
@@ -3326,20 +3464,29 @@
     } catch (error) { $('tracker-sync-feedback').textContent = `Qui-Tracker konnten nicht aktualisiert werden: ${errorText(error)}`; }
     finally { state.pending = false; render(); }
   }
-  async function startScan(deep, movieId = null, library = currentLibrary(), scope = null) {
-    if (state.pending || state.data?.scan?.running || !libraryReady(library)) return;
-    if (movieId !== null && (!deep || !Number.isInteger(movieId) || movieId <= 0)) return;
-    if (scope && (library !== 'sonarr' || !deep || movieId !== null)) return;
-    state.pending = true; state.pendingMovieId = movieId; state.pendingLibrary = library; showNotice(''); render();
+  async function startScan(deep, id = null, library = currentLibrary(), scope = null) {
+    if (trackerChangesBlocked() || !libraryReady(library)) return;
+    if (id !== null && (!Number.isSafeInteger(id) || id <= 0)) return;
+    if (scope && (library !== 'sonarr' || !deep || id !== null)) return;
+    const single = !deep && id !== null;
+    const series = single && library === 'sonarr';
+    const detail = single ? (series ? 'Alle Staffeln dieser Serie werden geprüft.' : 'Dieser Film wird geprüft.')
+      : id === null ? 'Scan wird gestartet.' : library === 'sonarr' ? 'SHA-Scan für diese Datei wird gestartet.' : 'SHA-Scan für diesen Film wird gestartet.';
+    state.pendingScan = { running: true, kind: 'scan', deep, library, movie_id: series ? null : id,
+      series_scope: series ? { series_id: id } : scope, phase: 'connect', current: 0, total: 0, detail, cancel_requested: false };
+    state.pending = true; showNotice(''); render();
     try {
-      const body = scope ? { deep, series_scope: scope } : movieId === null ? { deep } : { deep, movie_id: movieId };
-      await api('/api/scan', 'POST', scopedBody(body, library));
+      if (single) await api('/api/scan/single', 'POST', { library, id });
+      else {
+        const body = scope ? { deep, series_scope: scope } : id === null ? { deep } : { deep, movie_id: id };
+        await api('/api/scan', 'POST', scopedBody(body, library));
+      }
       state.scanGeneration += 1;
-      state.data.scan = { running: true, library, movie_id: movieId, series_scope: scope, phase: 'connect', current: 0, total: 0, detail: movieId === null ? 'Scan wird gestartet.' : library === 'sonarr' ? 'SHA-Scan für diese Datei wird gestartet.' : 'SHA-Scan für diesen Film wird gestartet.', cancel_requested: false };
+      state.data.scan = state.pendingScan;
       await refresh();
     }
     catch (error) { showNotice(`Scan konnte nicht gestartet werden: ${errorText(error)}`); }
-    finally { state.pending = false; state.pendingMovieId = null; state.pendingLibrary = null; render(); }
+    finally { state.pending = false; state.pendingScan = null; render(); }
   }
   async function cancelScan() {
     if (state.pending || state.data?.scan?.cancellable === false || state.data?.scan?.kind === 'qui_scan') return;
@@ -3414,7 +3561,8 @@
   $('qui-search-close').addEventListener('click', () => $('qui-search-dialog').close());
   $('qui-search-dialog').addEventListener('close', () => { quiSearchView.requestId += 1; quiSearchView.loading = false; searchAutoView.requestId += 1; searchAutoView.loading = false; returnFocus(quiSearchView.trigger); quiSearchView.trigger = null; });
   $('qui-search-review').addEventListener('click', () => openQuiSearch($('qui-search-review'), null, true));
-  $('qui-search-preview-retry').addEventListener('click', loadQuiSearchPreview);
+  $('qui-search-preview-retry').addEventListener('click', () => loadQuiSearchPreview());
+  $('qui-search-incomplete-retry').addEventListener('click', () => loadQuiSearchPreview(true));
   $('qui-search-stop').addEventListener('click', stopQuiSearch);
   $('qui-search-refresh').addEventListener('click', () => loadQuiSearchState(true));
   for (const filter of ['verified', 'nfo']) {

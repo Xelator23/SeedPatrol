@@ -4,6 +4,7 @@ from collections import defaultdict
 import re
 
 from .clients import ClientError
+from .qui_search_client import QuiRateLimitError
 from .scanner import _check_cancel
 
 
@@ -17,7 +18,8 @@ class SeriesSearch:
         self.groups = selection['groups']
         self.mappings = selection['mappings']
         self.series_scope = selection['series_scope']
-        self.episode_only = selection['episode_only']
+        self.episode_only = selection['episode_only'] or selection.get('retry_episodes_only', False)
+        self.packs_only = selection['packs_only']
         self.indexers = list(proof['indexers'])
         self.tvdb_indexers = {i for i, row in proof['indexers'].items() if row.get('tvdb_search')}
         self.title_indexers = {i for i, row in proof['indexers'].items() if row.get('tv_title_search', True)}
@@ -26,6 +28,7 @@ class SeriesSearch:
         self.packs = defaultdict(list)
         self.notices = defaultdict(list)
         self.searched = set()
+        self.skip_packs = set(selection.get('skip_pack_seasons', ()))
         for planned in proof['movies']:
             row = planned['raw']
             self.by_season[row['series_id'], row['season']].add(row['id'])
@@ -36,16 +39,13 @@ class SeriesSearch:
         if not self.episode_only:
             for index, planned in enumerate(planned_files):
                 pack = self.pack_request(planned['raw'])
-                if pack:
+                # Pack-only jobs finish each file during this pass. A missing
+                # request means its season is already accounted for.
+                if pack or self.packs_only:
                     yield index, planned, pack
-            # Two overlapping packs cannot both be imported. Apply the same
-            # largest-first order as the queue so that gaps get a single lookup.
-            for tracker, packs in self.packs.items():
-                covered = set()
-                for ids in sorted(packs, key=len, reverse=True):
-                    if covered.isdisjoint(ids):
-                        covered.update(ids)
-                self.covered[tracker] = covered
+            if self.packs_only:
+                return
+            self.resolve_coverage()
         # A file is searched once per distinct episode number, even when
         # multiple trackers still need it or we fall back to another title.
         self.episode_counts = {planned['raw']['id']: len(episode_numbers(planned['raw']))
@@ -53,9 +53,19 @@ class SeriesSearch:
         for index, planned in enumerate(planned_files):
             yield index, planned, None
 
+    def resolve_coverage(self):
+        # Two overlapping packs cannot both be imported. Apply the same
+        # largest-first order as the queue so that gaps get a single lookup.
+        for tracker, packs in self.packs.items():
+            covered = set()
+            for ids in sorted(packs, key=len, reverse=True):
+                if covered.isdisjoint(ids):
+                    covered.update(ids)
+            self.covered[tracker] = covered
+
     def pack_request(self, row):
         key = row['series_id'], row['season']
-        if self.episode_only or key in self.searched:
+        if self.episode_only or key in self.skip_packs or key in self.searched:
             return None
         self.searched.add(key)
         selected = self.by_season[key]
@@ -102,6 +112,8 @@ class SeriesSearch:
             _check_cancel(cancel)
             try:
                 reply = client.search_tv(show, indexers, row['season'], number)
+            except QuiRateLimitError:
+                raise
             except ClientError as error:
                 # A failed pack lookup cannot prove an episode is unavailable.
                 notices.append(str(error) or 'Seriensuche fehlgeschlagen.')

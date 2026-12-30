@@ -418,12 +418,12 @@ def _series_selection(known, live, scope):
 
 
 def scan(config, store, progress, cancel, deep=False, movie_id=None, library='radarr', series_scope=None,
-         *, release=None, repair_evidence=None):
+         *, release=None, repair_evidence=None, single=False):
     """Return a snapshot; never replace the caller's prior result on global failure.
 
     Missing means no corresponding file was found in the checked local torrents.
     A release refresh is limited to known candidates for the affected media.
-    A movie_id or Sonarr series_scope restricts SHA to the selected files.
+    Targeted scans default to SHA. single=True requests a normal title refresh.
     A release refresh supplies fresh Arr records and the relevant torrent hashes.
     It must not depend on the old episode file IDs or start a deep scan.
     Callers must merge a successful partial result rather than replace a library.
@@ -432,17 +432,23 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
         raise ClientError('Unbekannte Bibliothek.')
     series = library == 'sonarr'
     service = 'Sonarr' if series else 'Radarr'
+    if single and (deep or release is not None
+                   or series and (series_scope is None or movie_id is not None)
+                   or not series and (movie_id is None or series_scope is not None)):
+        raise ClientError('Für den Einzelscan einen Film oder eine vollständige Serie auswählen.')
     if release is not None and (deep or movie_id is not None or series_scope is not None
                                 or not release.files or not release.hashes):
         raise ClientError('Ungültige Auswahl für den Nachscan.')
     if series_scope is not None:
-        if not series or movie_id is not None or deep is not True:
+        if not series or movie_id is not None or not single and deep is not True:
             raise ClientError('Eine Serienprüfung benötigt Sonarr, SHA und genau eine Serien- oder Staffelauswahl.')
         series_scope = validate_series_scope(series_scope)
+        if single and 'season' in series_scope:
+            raise ClientError('Der Einzelscan prüft alle Staffeln einer Serie.')
     if movie_id is not None:
         if isinstance(movie_id, bool) or not isinstance(movie_id, int) or movie_id <= 0:
-            raise ClientError("Für die SHA-Einzelprüfung ist eine positive Film-ID erforderlich.")
-        deep = True
+            raise ClientError("Für die Einzelprüfung ist eine positive Film-ID erforderlich.")
+        deep = not single
     movies = []
     warnings = []
     result = {"movies": movies, "warnings": warnings, "scanned_at": None,
@@ -482,10 +488,19 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
             result['library'] = 'sonarr'
             if series_scope is not None:
                 known = (store.snapshot('sonarr') or {}).get('movies', [])
-                live = radarr.series_files(series_scope['series_id'])
+                if single:
+                    library, missing = radarr.series_inventory(series_scope['series_id'])
+                    saved = [row for row in known if in_scope(row, series_scope)]
+                    if (not saved or not library or any(not in_scope(row, series_scope) for row in library)
+                            or {row.get('tvdb_id') for row in saved} != {row.get('tvdb_id') for row in library}):
+                        raise ClientError('Die gewählte Serie hat keine Dateien oder wurde geändert. Bitte Sonarr erneut scannen.')
+                    result.update(no_file_episodes=missing, excluded_no_file=len(missing))
+                else:
+                    live = radarr.series_files(series_scope['series_id'])
+                    library = _series_selection(known, live, series_scope)
                 _check_cancel(cancel)
-                library = _series_selection(known, live, series_scope)
-                result.update(series_count=1, episode_count=sum(len(row['episodes']) for row in library))
+                result.update(series_count=1, episode_count=result['excluded_no_file'] + sum(
+                    len(row['episodes']) for row in library))
             elif movie_id is None:
                 listing = radarr.library(check_cancel=lambda: _check_cancel(cancel),
                                          progress=lambda i, n, title: emit("series", i, n, title))
@@ -507,7 +522,7 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     raise ClientError('Folgendatei wurde geändert. Bitte Sonarr erneut scannen.')
         else:
             radarr = RadarrClient(config)
-            library = radarr.movies()
+            library = [radarr.movie(movie_id)] if single else radarr.movies()
         _check_cancel(cancel)
         if movie_id is not None:
             selected = [raw for raw in library if raw.get("id") == movie_id]
@@ -537,7 +552,7 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                         raise _FileError("Die Folgendatei ist leer." if series else "Die Filmdatei ist leer.")
                 except _FileError as exc:
                     if movie_id is not None:
-                        raise ClientError(f"SHA-Einzelprüfung nicht möglich: {exc}") from None
+                        raise ClientError(f"Einzelprüfung nicht möglich: {exc}") from None
                     # The normal per-file pass below will mark this episode unknown.
                     continue
                 target_signatures[raw['id']] = target_file.signature
@@ -630,7 +645,7 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     if size < 0:
                         for domain in domains:
                             uncertain[domain].add(None)
-                        warn("Eine Torrent-Dateigröße fehlt. Die SHA-Prüfung bleibt teilweise unklar.")
+                        warn("Eine Torrent-Dateigröße fehlt. Die Prüfung bleibt teilweise unklar.")
                         continue
                     if size not in target_sizes:
                         continue
@@ -645,7 +660,7 @@ def scan(config, store, progress, cancel, deep=False, movie_id=None, library='ra
                     torrent_path = _torrent_path(torrent.get("save_path", ""), item.get("name", ""))
                     # A client may use a Sonarr file in place, even a file
                     # absent from the last snapshot. Keep the scope boundary.
-                    if (((series_scope is not None or release is not None) and _under(torrent_path, movie_root)
+                    if (((single or series_scope is not None or release is not None) and _under(torrent_path, movie_root)
                          and _path_key(torrent_path) not in selected_paths)
                             or other_movie_paths and _path_key(torrent_path) in other_movie_paths):
                         for domain in domains:

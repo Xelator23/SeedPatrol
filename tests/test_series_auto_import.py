@@ -81,6 +81,33 @@ class SeriesAutoImportTests(unittest.TestCase):
         old.rename(new)
         first['movieFile']['path'] = str(new)
 
+    def test_packs_only_counts_both_seasons_when_one_release_already_covers_them(self):
+        self.move_first_to_season_one()
+        self.offer(1, None, 'both', fixtures.season_torrent(
+            self.content, [b'Original.S01E01.mkv', b'Original.S02E05E06.mkv'], name=b'Nordlicht.TV'))
+        job = self.start_search([1, 2], series_scope=dict(series_id=88), packs_only=True)
+        self.search.search_tv.assert_called_once_with({'title': 'Nordlicht'}, [11], 1, None)
+        self.assertEqual(job['series_progress'], dict(kind='pack', current=2, total=2))
+        self.assertEqual(job['movies'][0]['pack_title'], 'Nordlicht · Serie')
+        self.assertEqual(self.client.get('/api/history?kind=qui&library=sonarr').json['total'], 1)
+
+    def test_packs_only_imports_only_the_verified_pack_and_leaves_the_gap(self):
+        pack = self.offer(2, None, 'pack', self.add_seventh())
+        self.offer(2, 3, 'single', fixtures.season_torrent(self.content[:1]))
+        self.offer(2, None, 'mismatch', fixtures.season_torrent([b'!' * len(self.content[0]), self.content[1]]))
+        execute = self.executor()
+        scope = dict(series_id=88)
+        job = self.start_search([1, 2, 3], series_scope=scope, packs_only=True)
+        self.search.search_tv.assert_called_once_with({'title': 'Nordlicht'}, [11], 2, None)
+        candidates = job['movies'][0]['candidates']
+        self.assertEqual([row['search_kind'] for row in candidates], ['pack', 'pack'])
+        self.assertEqual([row['verification']['status'] for row in candidates], ['matched', 'mismatch'])
+        self.assertFalse(candidates[1]['import_available'])
+        result = self.arm(job)
+        self.assertEqual(result['auto_import']['added'], 1, result)
+        execute.assert_called_once()
+        self.assert_import(execute.call_args, pack, [2, 3], scope)
+
     def test_partial_pack_and_single_share_a_result_row_but_cover_different_files(self):
         pack = self.offer(2, None, 'pack', self.add_seventh())
         self.offer(2, None, 'alternative', pack.replace(b'Original', b'VersionB'))

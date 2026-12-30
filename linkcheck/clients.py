@@ -135,6 +135,17 @@ class RadarrClient(_Client):
     def movies(self):
         return self._list("api/v3/movie")
 
+    def movie(self, movie_id):
+        if type(movie_id) is not int or movie_id <= 0:
+            raise ClientError("Radarr: ungültige Film-ID.")
+        try:
+            row = self._request("GET", f"api/v3/movie/{movie_id}").json()
+        except ValueError:
+            raise ClientError("Radarr: ungültige Filmantwort.") from None
+        if not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] != movie_id:
+            raise ClientError("Radarr: angeforderter Film konnte nicht bestätigt werden.")
+        return row
+
     def poster(self, movie_id):
         try:
             movie_id = int(movie_id)

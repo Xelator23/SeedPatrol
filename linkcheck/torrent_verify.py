@@ -78,6 +78,18 @@ def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, p
             from .series_match import match_series_sources
             match_sources = match_series_sources if series else _match_sources
             files, missing = match_sources(paths, metadata, raw_movie, library, expected_path, cancel)
+        if series:
+            # Use only the paired Sonarr sources, never torrent numbering or
+            # the file that triggered a pack search. Paths stay private.
+            episodes = matched if series_scope is not None else (
+                row for row in library if row['season'] == raw_movie['season'])
+            by_source = {_radarr_file(row)[1]: row for row in episodes}
+            for row, source in zip(evidence.rows, evidence.sources):
+                if row['kind'] == 'video' and source is not None:
+                    episode = by_source.get(str(source.path))
+                    if episode is not None:
+                        row.update(season=episode['season'],
+                                   episode_numbers=sorted(ep['number'] for ep in episode['episodes']))
         result.update(missing_nfo_count=sum(item['kind'] == 'nfo' for item in missing),
                       missing_subtitle_count=sum(item['kind'] == 'subtitle' for item in missing))
         proof = dict(torrent_bytes=torrent_bytes, infohash=metadata['infohash'], torrent_name=metadata['name'],

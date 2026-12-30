@@ -12,7 +12,7 @@ from linkcheck.app import create_app
 from linkcheck.clients import ClientError
 from linkcheck.config import Config
 from linkcheck.import_journal import new_import_journal, plan_conflicts
-from linkcheck.qui_search_client import QuiSearchClient
+from linkcheck.qui_search_client import QuiRateLimitError, QuiSearchClient
 from linkcheck.torrent_meta import parse_torrent
 from tests.test_qui_search_client import Response, Session, candidate, indexer
 from tests.test_qui_search_manager import bencode, SearchClient
@@ -182,11 +182,20 @@ class SeriesFlowTests(unittest.TestCase):
         preview = self.post('/api/qui/search/preview', dict(library='sonarr', movie_ids=ids,
                             tracker_ids=list(mappings), **options), 200)
         self.assertEqual(preview['library'], 'sonarr')
+        self.assertEqual(preview.get('packs_only', False), options.get('packs_only', False))
         self.started_search = self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']))
         result = self.client.get('/api/qui/search').json
         self.assertEqual(result['library'], 'sonarr')
         self.assertNotIn('secret-passkey', str(result))
-        self.assertNotIn('series_progress', result)
+        self.assertEqual(result.get('packs_only', False), options.get('packs_only', False))
+        if options.get('packs_only') and result['status'] in {'completed', 'partial'}:
+            initial = self.started_search['series_progress']
+            if result.get('rate_limit_exhausted'):
+                self.assertLess(result['series_progress']['current'], initial['total'])
+            else:
+                self.assertEqual(result['series_progress'], dict(initial, current=initial['total']))
+        else:
+            self.assertNotIn('series_progress', result)
         return result
 
     def test_progress_counts_seasons_then_unique_episode_numbers_without_counting_trackers(self):
@@ -318,6 +327,61 @@ class SeriesFlowTests(unittest.TestCase):
         self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']), 409)
         self.search.search_tv.assert_not_called()
 
+    def test_episode_retry_skips_completed_pack_and_files(self):
+        def answer(show, ids, season, number):
+            if number == 5:
+                raise QuiRateLimitError()
+            return dict(complete=True, candidates=[])
+        self.search.search_tv.side_effect = answer
+        job = self.start_search([1, 2])
+        self.assertEqual([call.args[-1] for call in self.search.search_tv.call_args_list], [None, 3, 5])
+        self.assertEqual(job['status'], 'partial')
+        self.assertEqual(job['movies'][1]['incomplete_kinds'], ['episode'])
+        data = dict(library='sonarr', movie_ids=[2], tracker_ids=['tracker.example'], episode_only=False,
+                    retry_job_id=job['job_id'])
+        for change in (dict(episode_only=True), dict(packs_only=True), dict(series_scope=dict(series_id=88))):
+            self.post('/api/qui/search/preview', dict(data, **change), 409)
+        for invalid in (None, '', True, 'x' * 129):
+            self.post('/api/qui/search/preview', dict(data, retry_job_id=invalid), 400)
+        self.search.search_tv.side_effect = lambda *args: dict(candidates=[], complete=True)
+        preview = self.post('/api/qui/search/preview', data, 200)
+        started = self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']))
+        self.assertTrue(started['retry_episodes_only'])
+        self.assertEqual(started['series_progress'], dict(kind='episode', current=0, total=2))
+        self.assertEqual([call.args[-1] for call in self.search.search_tv.call_args_list], [None, 3, 5, 5, 6])
+        self.assertEqual(self.client.get('/api/qui/search').json['status'], 'completed')
+
+    def test_pack_limit_keeps_earlier_verified_season_out_of_retry(self):
+        extra = deepcopy(self.files[0])
+        video = Path(extra['movieFile']['path']).with_name('next.mkv')
+        video.write_bytes(b'next season')
+        extra.update(id=3, season=3, episodes=[dict(id=8, number=1, title='Next', season=3)],
+                     movieFile=dict(id=3, path=str(video), size=video.stat().st_size))
+        self.files.append(extra)
+        self.search.search_tv.side_effect = [deepcopy(self.search.response), QuiRateLimitError()]
+        job = self.start_search([1, 2, 3])
+        self.assertEqual([row['complete'] for row in job['movies']], [True, True, False])
+        first = self.store.get_history(job['movies'][0]['history_id'])
+        self.assertEqual(first['details']['qui_search_result']['candidates'][0]['verification']['status'], 'matched')
+        preview = self.post('/api/qui/search/preview', dict(library='sonarr', tracker_ids=['tracker.example'],
+                            movie_ids=[3], episode_only=False, retry_job_id=job['job_id']), 200)
+        self.search.search_tv.side_effect = lambda *args: dict(candidates=[], complete=True)
+        self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']))
+        self.assertEqual([call.args[2:] for call in self.search.search_tv.call_args_list],
+                         [(2, None), (3, None), (3, None), (3, 1)])
+
+    def test_pack_retry_never_adds_episode_search(self):
+        self.search.search_tv.side_effect = QuiRateLimitError()
+        job = self.start_search([1, 2], packs_only=True)
+        self.assertEqual(job['status'], 'partial')
+        self.assertEqual(self.search.search_tv.call_count, 1)
+        data = dict(library='sonarr', movie_ids=[1, 2], tracker_ids=['tracker.example'], packs_only=True,
+                    retry_job_id=job['job_id'])
+        self.search.search_tv.side_effect = lambda *args: dict(candidates=[], complete=True)
+        preview = self.post('/api/qui/search/preview', data, 200)
+        self.post('/api/qui/search/start', dict(preview_id=preview['preview_id']))
+        self.assertEqual([call.args[-1] for call in self.search.search_tv.call_args_list], [None, None])
+
     def test_incomplete_indexer_is_not_successful_zero(self):
         self.search.response = dict(candidates=[], complete=False, message='Keine Serienkategorie')
         job = self.start_search([1, 2])
@@ -336,6 +400,8 @@ class SeriesFlowTests(unittest.TestCase):
         rows = candidate['verification']['diagnostics']['files']
         self.assertEqual([(r['kind'], r['status']) for r in rows], [('video', 'partial'), ('sample', 'missing')])
         self.assertEqual(rows[0]['verified_bytes'], 8)
+        self.assertEqual((rows[0]['season'], rows[0]['episode_numbers']), (2, [3]))
+        self.assertNotIn('episode_numbers', rows[1])
         self.assertEqual([call.args[2:] for call in self.search.search_tv.call_args_list], [(2, 3)])
 
     def test_explicit_episode_never_queries_or_hashes_pack(self):
@@ -422,6 +488,9 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertEqual([c['verification']['video_count'] for c in job['movies'][0]['candidates']], [2,1])
         self.assertEqual([(c['search_kind'], c['episode_count']) for c in job['movies'][0]['candidates']],
                          [('pack', 3), ('episode', 1)])
+        pack, single = job['movies'][0]['candidates']
+        self.assertEqual([r['episode_numbers'] for r in pack['verification']['diagnostics']['files']], [[5, 6], [7]])
+        self.assertEqual(single['verification']['diagnostics']['files'][0]['episode_numbers'], [3])
         self.assertTrue(all(m['complete'] for m in job['movies']))
 
     def test_whole_series_pack_covers_separate_seasons_and_allows_scoped_plan(self):
@@ -446,6 +515,8 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertEqual(job['series_scope'], {'series_id':88})
         candidate = job['movies'][0]['candidates'][0]
         self.assertEqual(candidate['verification'].get('season_count'), 2, candidate)
+        rows = candidate['verification']['diagnostics']['files']
+        self.assertEqual([(r['season'], r['episode_numbers']) for r in rows], [(1, [1]), (2, [5, 6])])
         self.assertEqual(candidate['episode_count'], 3)
         self.assertEqual([c.args[2:] for c in self.search.search_tv.call_args_list], [(1,None)])
         self.qbit.torrent_by_hash.return_value = None
@@ -463,6 +534,68 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertEqual(job['status'], 'completed')
         self.assertEqual([c.args[2:] for c in self.search.search_tv.call_args_list],
                          [(1, None), (2, None), (1, 3), (2, 5), (2, 6)])
+
+    def test_packs_only_empty_season_counts_once_and_persists_without_episode_requests(self):
+        self.search.response = dict(candidates=[], complete=True)
+        job = self.start_search([1, 2], packs_only=True, series_scope=dict(series_id=88, season=2))
+        self.assertEqual(job['status'], 'completed')
+        self.assertEqual(job['series_progress'], dict(kind='pack', current=1, total=1))
+        self.assertEqual((job['current'], job['total']), (2, 2))
+        self.assertTrue(all(m['complete'] and not m['candidates'] for m in job['movies']))
+        self.assertFalse(any('abgedeckt' in m['message'] for m in job['movies']))
+        self.assertNotIn('series_progress', self.worker.state)
+        events = self.client.get('/api/history?kind=qui&library=sonarr').json
+        self.assertEqual(events['total'], 1)
+        self.assertEqual(events['items'][0]['details']['qui_search_result']['pack_title'], 'Nordlicht · Staffel 2')
+        self.assertIn('Nur Staffelpacks', events['items'][0]['summary'])
+        self.app.extensions['linkcheck_qui_search'].reconfigure(self.cfg)
+        self.assertEqual(self.client.get('/api/qui/search').json, job)
+        self.search.search_tv.assert_called_once_with({'title': 'Nordlicht'}, [11], 2, None)
+
+    def test_packs_only_batch_keeps_failed_season_partial_and_never_switches_progress_to_episodes(self):
+        self.files[0]['season'] = self.files[0]['episodes'][0]['season'] = 0
+        progress = []
+        def replies(show, indexers, season, episode):
+            progress.append(self.worker.state.get('series_progress'))
+            if season == 0:
+                raise ClientError('Suchlimit erreicht')
+            return dict(complete=True, candidates=[])
+        self.search.search_tv.side_effect = replies
+        job = self.start_search([1, 2], packs_only=True, mappings={'tracker.example': [11], 'other.example': [22]})
+        self.assertEqual(job['status'], 'partial')
+        self.assertIn('Suchlimit erreicht', job['movies'][0]['message'])
+        self.assertEqual(progress, [dict(kind='pack', current=n, total=2) for n in range(2)])
+        self.assertEqual([c.args[1:] for c in self.search.search_tv.call_args_list],
+                         [([11, 22], 0, None), ([11, 22], 2, None)])
+
+    def test_packs_only_filtered_file_drops_single_video_and_can_retry_normal_search(self):
+        self.search.data = season_torrent(self.content[:1])
+        job = self.start_search([1], packs_only=True, episode_only=False)
+        self.assertEqual(job['movies'][0]['candidates'], [])
+        self.assertEqual(job['status'], 'completed')
+        self.search.search_tv.assert_called_once_with({'title': 'Nordlicht'}, [11], 2, None)
+        regular = self.start_search([1], packs_only=False, episode_only=False)
+        self.assertEqual(regular['movies'][0]['candidates'][0]['search_kind'], 'episode')
+        self.assertEqual([c.args[2:] for c in self.search.search_tv.call_args_list], [(2,None), (2,None), (2,3)])
+
+    def test_packs_only_rejects_non_boolean_movie_and_episode_requests(self):
+        data = dict(library='sonarr', movie_ids=[1, 2], tracker_ids=['tracker.example'], packs_only=True)
+        for overrides in [dict(library='radarr'), dict(movie_ids=[1]), dict(movie_ids=[1], episode_only=True),
+                          dict(packs_only=1), dict(packs_only='false'), dict(packs_only=None)]:
+            with self.subTest(**overrides):
+                self.post('/api/qui/search/preview', dict(data, **overrides), 400)
+        self.search.search_tv.assert_not_called()
+
+    def test_packs_only_is_bound_to_the_preview(self):
+        self.scan()
+        manager = self.app.extensions['linkcheck_qui_search']
+        manager.save_mappings({'tracker.example': [11]})
+        preview = manager.preview([1, 2], ['tracker.example'], 'sonarr', packs_only=True)
+        self.post('/api/qui/search/start', dict(preview_id=preview['preview_id'], packs_only=False), 400)
+        manager._preview['public'].pop('packs_only')
+        with self.assertRaises(ClientError):
+            manager.start(preview['preview_id'])
+        self.search.search_tv.assert_not_called()
 
     def test_pack_is_recorded_once_for_all_covered_files(self):
         job = self.start_search([1, 2], series_scope={'series_id':88, 'season':2})
@@ -504,6 +637,19 @@ class SeriesFlowTests(unittest.TestCase):
             self.assertFalse(candidate['import_available'])
             self.assertFalse(self.qbit.add_torrent_stopped.called)
 
+    def test_pack_diagnostics_keep_torrent_order_and_specials_even_on_piece_mismatch(self):
+        first = self.files[0]
+        first['season'] = first['episodes'][0]['season'] = 0
+        self.search.data = season_torrent([self.content[1], b'!' * len(self.content[0])],
+                                         [b'Original.S02E05E06.mkv', b'Original.S00E03.mkv'], name=b'Nordlicht.TV')
+        job = self.start_search([1, 2], series_scope={'series_id': 88})
+        candidate = job['movies'][0]['candidates'][0]
+        self.assertEqual(candidate['verification']['status'], 'mismatch')
+        self.assertFalse(candidate['import_available'])
+        rows = candidate['verification']['diagnostics']['files']
+        self.assertEqual([(r['season'], r['episode_numbers']) for r in rows], [(2, [5, 6]), (0, [3])])
+        self.assertEqual(rows[-1]['status'], 'mismatch')
+
     def test_double_episode_is_one_video_even_in_a_season_directory(self):
         self.search.data = season_torrent(self.content[1:], [b'Original.S02E05E06.mkv'])
         job = self.start_search([2])
@@ -512,6 +658,7 @@ class SeriesFlowTests(unittest.TestCase):
         verification = job['movies'][0]['candidates'][0]['verification']
         self.assertEqual(verification['status'], 'matched', verification)
         self.assertEqual(verification['video_count'], 1)
+        self.assertEqual(verification['diagnostics']['files'][0]['episode_numbers'], [5, 6])
         self.assertEqual(job['movies'][0]['episode_numbers'], [5, 6])
         self.assertEqual(job['movies'][0]['candidates'][0]['episode_count'], 2)
         self.assertNotIn('Staffelpack', verification['reason'])
@@ -527,6 +674,10 @@ class SeriesFlowTests(unittest.TestCase):
         event = self.client.get('/api/history?kind=qui&library=sonarr').json['items'][0]
         archived = event['details']['qui_search_result']['candidates'][0]
         self.assertEqual(archived['verification']['video_count'], 2)
+        rows = archived['verification']['diagnostics']['files']
+        self.assertEqual(rows, candidate['verification']['diagnostics']['files'])
+        self.assertEqual([(r['season'], r['episode_numbers']) for r in rows], [(2, [3]), (2, [5, 6])])
+        self.assertNotIn('Local File', str(rows))
         self.assertEqual(candidate['verification']['verified_bytes'], sum(map(len, self.content)))
         self.assertTrue(candidate['import_available'])
         self.assertFalse(self.qbit.add_torrent_stopped.called)

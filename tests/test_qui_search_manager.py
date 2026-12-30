@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from linkcheck.clients import ClientError
 from linkcheck.config import Config
+from linkcheck.qui_search_client import QuiRateLimitError
 from linkcheck.qui_search_manager import QuiSearchManager, run_scheduled_search
 from linkcheck.scanner import _Cancelled
 from linkcheck.store import Store
@@ -129,6 +130,100 @@ class QuiSearchManagerTests(unittest.TestCase):
         self.manager.thread.join(3)
         self.assertFalse(self.manager.thread.is_alive())
         return self.manager.status()
+
+    def test_wait_uses_server_delay_or_backoff_and_keeps_same_job(self):
+        states = []
+        def capture(delay):
+            job = self.manager.status()
+            states.append((delay, job['rate_limit'], job['job_id'], self.worker.state['detail']))
+        def pause(movie):
+            for attempt in range(1, 4):
+                self.client.on_rate_limit(None, attempt)
+            self.client.on_rate_limit(67, 1)
+        self.client.search_hook = pause
+        with patch.object(self.manager._stop, 'wait', side_effect=capture):
+            job = self.start()
+        self.assertEqual(job['status'], 'completed')
+        self.assertNotIn('rate_limit', job)
+        self.assertEqual([delay for delay, *_ in states], [30, 60, 120, 67])
+        for delay, limit, job_id, detail in states:
+            self.assertEqual(limit['delay'], delay)
+            self.assertEqual(limit['maximum'], 3)
+            self.assertEqual(job_id, job['job_id'])
+            self.assertIn('Suchlimit', detail)
+            self.assertIn('retry_at', limit)
+
+    def test_stop_interrupts_real_wait_and_never_issues_next_search(self):
+        waiting = threading.Event()
+        def pause(movie):
+            waiting.set()
+            self.client.on_rate_limit(900, 1)
+        self.client.search_hook = pause
+        preview = self.preview([1, 2])
+        started = self.manager.start(preview['preview_id'])
+        self.assertTrue(waiting.wait(2))
+        deadline = time.monotonic() + 2
+        while 'rate_limit' not in self.manager.status() and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertIn('rate_limit', self.manager.status())
+        self.manager.stop(started['job_id'])
+        self.manager.thread.join(2)
+        self.assertFalse(self.manager.thread.is_alive())
+        self.assertEqual(self.manager.status()['status'], 'stopped')
+        self.assertNotIn('rate_limit', self.manager.status())
+        self.assertEqual(len(self.client.searches), 1)
+        self.assertFalse(self.client.auto_downloads)
+
+    def test_persistent_limit_stops_queue_and_retry_revalidates_subset_including_after_restart(self):
+        def throttle(movie):
+            if movie['id'] == 2:
+                raise QuiRateLimitError(1000)
+        self.client.data = torrent(content=b'local film')
+        self.client.search_hook = throttle
+        job = self.start(self.preview([1, 2, 3]))
+        self.assertEqual(job['status'], 'partial')
+        self.assertTrue(job['rate_limit_exhausted'])
+        self.assertEqual([m['complete'] for m in job['movies']], [True, False, False])
+        self.assertEqual(len(self.client.searches), 2)
+        first = job['movies'][0]
+        self.assertEqual(first['candidates'][0]['verification']['status'], 'matched')
+        self.client.search_hook = None
+        self.manager = QuiSearchManager(self.config, self.store, self.worker)
+        for ids, trackers, key in [([1, 2, 3], ['rocket.example'], job['job_id']),
+                                   ([2], ['rocket.example'], job['job_id']),
+                                   ([2, 3], ['other.example'], job['job_id']),
+                                   ([2, 3], ['rocket.example'], 'stale')]:
+            with self.assertRaises(ClientError):
+                self.manager.preview(ids, trackers, retry_job_id=key)
+        preview = self.manager.preview([2, 3], ['rocket.example'], retry_job_id=job['job_id'])
+        self.assertEqual(preview['retry_job_id'], job['job_id'])
+        result = self.start(preview)
+        self.assertEqual(result['status'], 'completed')
+        self.assertNotEqual(result['job_id'], job['job_id'])
+        self.assertEqual([m['id'] for m, _ in self.client.searches], [1, 2, 2, 3])
+        self.assertNotIn('auto_import', result)
+        self.assertNotIn(first['candidates'][0]['id'], self.manager._refs)
+        self.assertEqual(self.store.get_history(first['history_id'])['status'], 'success')
+
+    def test_retry_rejects_replaced_receipt_and_changed_mapping(self):
+        self.client.response = dict(candidates=[], complete=False)
+        job = self.start()
+        retry = self.manager.preview([1], ['rocket.example'], retry_job_id=job['job_id'])
+        with patch.dict(self.manager._job, job_id='new-job'), self.assertRaises(ClientError):
+            self.manager.start(retry['preview_id'])
+        self.manager.save_mappings({'rocket.example': [22]})
+        with self.assertRaises(ClientError):
+            self.manager.preview([1], ['rocket.example'], retry_job_id=job['job_id'])
+        self.assertEqual(len(self.client.searches), 1)
+
+    def test_scheduled_limit_stops_later_batches(self):
+        self.worker.cancel = threading.Event()
+        self.worker.progress = lambda data: self.worker.state.update(data)
+        self.client.search_hook = MagicMock(side_effect=QuiRateLimitError())
+        with patch('linkcheck.qui_search_manager.MAX_JOB_CANDIDATES', 100), self.assertRaises(QuiRateLimitError):
+            run_scheduled_search(self.config, self.store, self.worker, 'radarr', [1, 2, 3], ['rocket.example'])
+        self.assertEqual(len(self.client.searches), 1)
+        self.assertFalse(self.client.auto_downloads)
 
     def test_automatic_verification_uses_real_pieces_readonly_and_archives_the_verdict(self):
         self.client.data = torrent(content=b'local film')

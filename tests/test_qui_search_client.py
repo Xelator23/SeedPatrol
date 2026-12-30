@@ -8,7 +8,7 @@ from unittest.mock import patch
 import requests
 
 from linkcheck.clients import ClientError
-from linkcheck.qui_search_client import QuiSearchClient
+from linkcheck.qui_search_client import QuiRateLimitError, QuiSearchClient
 from linkcheck.scanner import _Cancelled
 from linkcheck.torrent_meta import parse_torrent
 
@@ -323,6 +323,7 @@ class QuiSearchClientTests(unittest.TestCase):
                          Response({'jobId': 12}, status=202),
                          Response({'results': [candidate()], 'total': 1}, status=202)):
             client, api, _ = self.client([Response([indexer()]), response])
+            client.on_rate_limit = lambda *_: self.fail('Accepted searches must not be repeated')
             with self.subTest(response=response):
                 result = client.search(movie(), [7])
             self.assertFalse(result['complete'])
@@ -342,6 +343,60 @@ class QuiSearchClientTests(unittest.TestCase):
                 client.search(movie(), [7])
             self.assertEqual(len(api.calls), 2)
 
+    def test_only_the_limited_request_repeats_and_releases_its_connection_before_waiting(self):
+        limited = [Response(status=429, headers={'Retry-After': value}) for value in
+                   (' 900 ', 'Thu, 01 Jan 1970 00:01:00 GMT', 'not a date')]
+        client, api, downloads = self.client([limited[0], Response([indexer()]), limited[1], limited[2],
+                                               Response({'results': [candidate()], 'total': 1})])
+        waits = []
+
+        def wait(delay, attempt):
+            self.assertTrue(limited[len(waits)].closed)
+            waits.append((delay, attempt))
+
+        client.on_rate_limit = wait
+        with patch('linkcheck.qui_search_client.time.time', return_value=11.2):
+            result = client.search_tv({'title': 'Serie'}, [7], 2, 4)
+        self.assertTrue(result['complete'])
+        self.assertEqual(len(result['candidates']), 1)
+        self.assertEqual(waits, [(900, 1), (49, 1), (None, 2)])
+        self.assertEqual([call['method'] for call in api.calls], ['GET', 'GET', 'POST', 'POST', 'POST'])
+        self.assertEqual(api.calls[0], api.calls[1])
+        self.assertEqual(api.calls[2:], [api.calls[2]] * 3)
+        self.assertEqual(downloads.calls, [])
+
+    def test_rate_limit_has_a_retry_budget_and_never_shortens_excessive_waits(self):
+        for value, expected in [('901', []), ('9' * 5000, []), ('Thu, 01 Jan 1970 00:16:00 GMT', []),
+                                (None, [None] * 3), ('-2', [None] * 3), ('0', [0] * 3)]:
+            with self.subTest(value=str(value)[:32]), patch('linkcheck.qui_search_client.time.time', return_value=0):
+                limits = [Response(status=429, headers={'Retry-After': value}) for _ in range(1 + len(expected))]
+                client, api, _ = self.client(limits)
+                waits = []
+                client.on_rate_limit = lambda delay, attempt: waits.append((delay, attempt))
+                with self.assertRaisesRegex(QuiRateLimitError, '^Qui: Suchlimit erreicht'):
+                    client.indexers()
+                self.assertEqual(waits, list(zip(expected, range(1, 4))))
+                self.assertEqual(len(api.calls), len(limits))
+                self.assertTrue(all(response.closed for response in limits))
+
+    def test_cancel_during_rate_limit_wait_never_resends_the_query(self):
+        client, api, _ = self.client([Response([indexer()]), Response(status=429)])
+
+        def stop(delay, attempt):
+            raise _Cancelled()
+
+        client.on_rate_limit = stop
+        with self.assertRaises(_Cancelled):
+            client.search(movie(), [7])
+        self.assertEqual(len(api.calls), 2)
+
+    def test_download_never_uses_search_rate_limit_retry(self):
+        client, _, download = self.client(downloads=[Response(status=429)])
+        client.on_rate_limit = lambda *_: self.fail('Do not retry torrent downloads')
+        with self.assertRaises(ClientError):
+            client.download(candidate(), indexer())
+        self.assertEqual(len(download.calls), 1)
+
     def test_search_transport_is_bounded_redacted_and_does_not_retry(self):
         for response in (Response(status=403), Response(status=429), Response(status=500),
                          Response(status=302, headers={'Location': 'https://private-indexer-key.example'}),
@@ -349,6 +404,8 @@ class QuiSearchClientTests(unittest.TestCase):
                          Response({}, headers={'Content-Length': str(5 * 1024 * 1024)}),
                          requests.Timeout('private-qui-key private-indexer-key')):
             client, api, _ = self.client([Response([indexer()]), response])
+            if getattr(response, 'status_code', None) != 429:
+                client.on_rate_limit = lambda *_: self.fail('Only explicit HTTP 429 responses are retryable')
             with self.subTest(response=response), self.assertRaises(ClientError) as caught:
                 client.search(movie(), [7])
             self.assertNotIn('private-', str(caught.exception))

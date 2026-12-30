@@ -53,8 +53,9 @@ function seriesForRelease(group, releaseGroup) {
 // The job totals describe selected files. Only the search knows which episodes
 // still need a query after resolving overlapping packs on each tracker.
 function sonarrSearchProgress(job) {
-  if (job?.library !== 'sonarr' || !job.running || !job.series_progress) return null;
+  if (job?.library !== 'sonarr' || !job.series_progress) return null;
   const { kind, current, total } = job.series_progress;
+  if (!job.running && !(job.packs_only && kind === 'pack' && ['completed', 'partial'].includes(job.status))) return null;
   if (!['pack', 'episode'].includes(kind) || !Number.isSafeInteger(current) || !Number.isSafeInteger(total)
       || current < 0 || current > total || total <= 0) return null;
   const unit = kind === 'pack' ? (total === 1 ? 'Staffel' : 'Staffeln') : (total === 1 ? 'Einzelfolge' : 'Einzelfolgen');
@@ -130,7 +131,7 @@ function sonarrResultSummary(groups, verify) {
   return summary;
 }
 
-function sonarrResultScope(row) {
+function sonarrResultScope(row, includeSeason = true) {
   if (row.season === null) return '';
   if (!row.numbers.size) return row.season === 0 ? 'Specials' : 'Staffel ' + row.season;
   const pad = n => String(n).padStart(2, '0');
@@ -141,7 +142,16 @@ function sonarrResultScope(row) {
     while (numbers[i + 1] === numbers[i] + 1) i++;
     ranges.push('E' + pad(first) + (numbers[i] === first ? '' : '–E' + pad(numbers[i])));
   }
-  return 'S' + pad(row.season) + ranges.join(', ');
+  return (includeSeason ? 'S' + pad(row.season) : '') + ranges.join(', ');
+}
+
+function sonarrFileLabel(row, includeSeason) {
+  const { season, episode_numbers: numbers } = row;
+  // An ordinal is a position in the torrent, never proof of an episode number.
+  if (!Number.isInteger(season) || season < 0 || season > 9999 || !Array.isArray(numbers)
+      || !numbers.length || numbers.length > 256 || !numbers.every((n, i) =>
+        Number.isInteger(n) && n >= 0 && n <= 999999 && (!i || numbers[i - 1] < n))) return '';
+  return sonarrResultScope({ season, numbers: new Set(numbers) }, includeSeason);
 }
 
 function sonarrResultLabel(row, kind) {
@@ -171,7 +181,7 @@ function sonarrReleaseSummary(movie, candidate) {
 function createSonarrBrowser({
   $, el, classify, statusFor, labels, coverLabels, coverPriority, trackerName, mediaLabels, posterUrl = url => url,
   safeUrl, formatBytes, formatDate, coverSizes, validCoverSize, canSearch, isBusy, phaseLabel,
-  search, scan, repair, release, openImport, canImport, openNfo, openNfoRepair, selectionChanged
+  search, scan, singleScanButton, repair, release, openImport, canImport, openNfo, openNfoRepair, selectionChanged
 }) {
 
   const grid = $('series-grid');
@@ -277,8 +287,12 @@ function createSonarrBrowser({
     const name = el('span', 'movie-title', title);
     const total = numberOfEpisodes(files);
     tile.append(poster, name, el('span', 'movie-meta', count(seasons.length, 'Staffel', 'Staffeln') + ' · ' + count(total, 'Folge', 'Folgen')));
+    const card = el('article', 'series-card');
+    card.append(tile);
+    if (info.series_id > 0) card.append(singleScanButton('sonarr', info.series_id, title));
     group.tile = tile;
-    return tile;
+    group.card = card;
+    return card;
   }
   function episodeRow(file, selected) {
     const row = el('div', 'episode-row');
@@ -312,6 +326,7 @@ function createSonarrBrowser({
     const format = [quality, resolution, media.range, media.video, media.audio, file.size && formatBytes(file.size)].filter(Boolean);
     if (format.length) info.append(el('dt', '', 'Format'), el('dd', '', format.join(' · ')));
     info.append(el('dt', '', 'Release-Gruppe'), el('dd', '', ReleaseGroups.name(file) || 'Unbekannt'));
+    if (file.scanned_at) info.append(el('dt', '', 'Einzelscan'), el('dd', '', formatDate(file.scanned_at)));
     if (file.sha_scanned_at) info.append(el('dt', '', 'SHA-Scan'), el('dd', '', formatDate(file.sha_scanned_at)));
     if (file.path) info.append(el('dt', '', 'Sonarr-Datei'), el('dd', '', file.path));
     const actions = el('div', 'episode-actions'), extra = el('div', 'episode-actions');
@@ -352,7 +367,7 @@ function createSonarrBrowser({
     const index = groups.findIndex(group => group.info.series_id === expanded);
     if (index < 0) return;
     const columns = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(' ').length);
-    const last = groups[Math.min(groups.length, Math.ceil((index + 1) / columns) * columns) - 1].tile;
+    const last = groups[Math.min(groups.length, Math.ceil((index + 1) / columns) * columns) - 1].card;
     if (last.nextElementSibling !== activePanel) last.after(activePanel);
   }
   function scopeActions({ info, files, scopeFiles = files }, seasonNumber) {

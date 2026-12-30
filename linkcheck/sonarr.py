@@ -175,17 +175,21 @@ class SonarrClient(_Client):
         files = sorted(groups.values(), key=lambda item: (item['season'], item['episodes'][0]['number'], item['id']))
         return files, missing
 
-    def series_files(self, series_id):
-        """Refresh one series for targeted inspection and revalidation."""
+    def series_inventory(self, series_id):
+        """Read all seasons of one series, including episodes without files."""
         series = self._object(f'api/v3/series/{_integer(series_id)}')
         if _integer(series.get('id')) != series_id:
             raise ClientError('Sonarr: angeforderte Serie konnte nicht bestätigt werden.')
-        files = self._episodes(series)[0]
+        files, missing = self._episodes(series)
         translated = _german_title(series)
         if translated:
             for row in files:
                 row['series_title_de'] = translated
-        return files
+        return files, missing
+
+    def series_files(self, series_id):
+        """Refresh one series for targeted inspection and revalidation."""
+        return self.series_inventory(series_id)[0]
 
     def library(self, check_cancel=None, progress=None):
         if check_cancel:

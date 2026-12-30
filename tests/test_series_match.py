@@ -205,7 +205,9 @@ class SeriesMatchTests(unittest.TestCase):
         self.assertEqual(self.verify(self.pack)['verified_bytes'], 11)
         bad = [(self.pack[0][0], b'wrong!'), self.pack[1]]
         self.assertEqual(self.verify(bad)['status'], 'mismatch')
-        self.assertEqual(self.verify([('Show.S02E03.mkv', b'wrong!')])['status'], 'mismatch')
+        wrong_size = self.verify([('Show.S02E03.mkv', b'wrong!')])
+        self.assertEqual(wrong_size['status'], 'mismatch')
+        self.assertNotIn('episode_numbers', wrong_size['diagnostics']['files'][0])
 
     def test_wrong_numbers_seasons_duplicates_samples_and_unrelated_files_block(self):
         for files in ([self.pack[0]], [('Show.S01E03.mkv', b'first')], [('S01/new.mkv', b'first')],
@@ -244,7 +246,10 @@ class SeriesMatchTests(unittest.TestCase):
         (self.folder / 'Subs' / 'Eisbruch.de.forced.srt').write_bytes(b'german')
         torrent = [self.pack[0], ('Release.S02E05-E06.nfo', b'222'), self.pack[1],
                    ('Release.S02E03.nfo', b'111'), ('Subs/Release.S02E03.de.forced.srt', b'german')]
-        self.assertEqual(self.verify(torrent)['status'], 'matched')
+        result = self.verify(torrent)
+        self.assertEqual(result['status'], 'matched')
+        self.assertEqual([row.get('episode_numbers') for row in result['diagnostics']['files']],
+                         [[5, 6], None, [3], None, None])
         entries, missing = self.match(torrent)
         self.assertEqual(missing, [])
         self.assertEqual([Path(f['source']).name for f in entries],

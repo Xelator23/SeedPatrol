@@ -10,7 +10,8 @@ const section = (start, end) => source.slice(source.indexOf('function ' + start)
 const requests = [];
 const view = { openChecks: new Set(), generation: 0 };
 const state = { scanGeneration: 0, allowWrites: true };
-const { render, seriesSearchLabel, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText } = vm.runInNewContext(section('formatBytes(', 'formatDate(')
+const sonarr = readFileSync(join(__dirname, '../linkcheck/static/sonarr.js'), 'utf8');
+const { render, seriesSearchLabel, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText } = vm.runInNewContext(sonarr + '\n' + section('formatBytes(', 'formatDate(')
   + section('confirmedShare(', 'orderedSearchCandidates(') + '\n({ render: searchCandidateCard, seriesSearchLabel, searchResultGroups, confirmedGroupLabel, showNfoListing, nfoActionText })', {
   el(tag, className, text) {
     return { tag, className, text, children: [], dataset: {}, append(...nodes) { this.children.push(...nodes); },
@@ -54,7 +55,7 @@ test('Sonarr shows the TVDB search and any subsequent titles only when available
 const { sonarrResultGroups, sonarrResultSummary, sonarrResultScope, sonarrResultLabel, candidateVerification,
   sonarrSearchProgress, sonarrReleaseSummary } =
   vm.runInNewContext(readFileSync(join(__dirname, '../linkcheck/static/release-groups.js'), 'utf8') +
-    '\n' + readFileSync(join(__dirname, '../linkcheck/static/sonarr.js'), 'utf8') +
+    '\n' + sonarr +
     '\n' + section('candidateVerification(', 'orderedSearchCandidates(') +
     '\n({ sonarrResultGroups, sonarrResultSummary, sonarrResultScope, sonarrResultLabel, candidateVerification, sonarrSearchProgress, sonarrReleaseSummary })');
 
@@ -63,6 +64,10 @@ test('Sonarr progress follows the current search phase without changing the sele
   assert.equal(sonarrSearchProgress(job), null);
   job.series_progress = { kind: 'pack', current: 3, total: 27 };
   assert.deepEqual({ ...sonarrSearchProgress(job) }, { current: 3, total: 27, text: '3 / 27 Staffeln' });
+  const packs = { ...job, running: false, status: 'completed', packs_only: true, series_progress: { kind: 'pack', current: 27, total: 27 } };
+  assert.equal(sonarrSearchProgress(packs).text, '27 / 27 Staffeln');
+  assert.equal(sonarrSearchProgress({ ...packs, packs_only: false }), null);
+  assert.equal(sonarrSearchProgress({ ...packs, status: 'cancelled' }), null);
   job.series_progress = { kind: 'episode', current: 35, total: 1042 };
   assert.equal(sonarrSearchProgress(job).text, '35 / 1.042 Einzelfolgen');
   assert.equal(job.total, 5719);
@@ -339,13 +344,45 @@ test('Radarr shows the confirmed share and distinguishes video, extras and impor
   assert.match(text(card), /Treffer prüfen/);
 });
 
+test('Sonarr file tiles use actual episode numbers, keep double episodes together and reveal file details', () => {
+  const result = candidate(...[3, 5, 9].map((n, i) => ({ ...video, ordinal: i + 1, season: 2, episode_numbers: i === 1 ? [5, 6] : [n] })));
+  Object.assign(result.verification, { status: 'matched', film_complete: true, reason: 'Alle 3 Videodateien stimmen überein.' });
+  result.id = 'scope';
+  const live = () => render(result, { movie_id: 1 }, { job_id: 'pack', library: 'sonarr' });
+  const card = live();
+  const check = card.children.find(n => n.tag === 'details');
+  assert.equal(text(check.children[0]), 'Dateiprüfung 3 von 3 Dateien · 100 %');
+  assert.equal(text(check.children[1]), result.verification.reason);
+  const buttons = check.children.find(n => n.className === 'series-file-grid').children;
+  assert.deepEqual(buttons.map(text), ['✓ E03', '✓ E05–E06', '✓ E09']);
+  const rows = tree => descendants(tree).filter(n => n.tag === 'li' && !n.hidden).map(text);
+  assert.deepEqual(rows(card), []);
+  buttons[1].click();
+  assert.match(rows(card)[0], /^E05–E06 Bestätigt .*Mediathek/);
+  assert.deepEqual(rows(live()), rows(card));
+  buttons[2].click();
+  assert.equal(rows(card).length, 1);
+  assert.match(rows(card)[0], /^E09 /);
+  buttons[2].click();
+  assert.deepEqual(rows(card), []);
+  const archived = () => render(result, null, null, { library: 'sonarr' });
+  result.verification.diagnostics.files[2].season = 0;
+  assert.match(text(archived()), /✓ S02E03 ✓ S02E05–E06 ✓ S00E09/);
+  result.verification.diagnostics.truncated = true;
+  result.verification.diagnostics.files[0].episode_numbers = ['private'];
+  assert.match(text(archived()), /Auszug · 100 % .*✓ Datei 1/);
+  assert.doesNotMatch(text(archived()), /private|3 von 3/);
+  assert.doesNotMatch(text(render(result, null, null, { library: 'radarr' })), /✓|S02E/);
+});
+
 test('Sonarr keeps imports blocked on a partial pack, including an archived result', () => {
   const result = candidate(video, row('video', 'partial', 500, 300, 'library', 1, 2),
     row('sample', 'ambiguous', 100, 0, 'none', 2));
   const live = render(result, { movie_id: 1 }, { job_id: 'b', library: 'sonarr' });
   const archived = render(result, null, null, { library: 'sonarr' });
   for (const card of [live, archived]) {
-    assert.match(text(card), /1 von 2 Episodendateien bestätigt/);
+    assert.match(text(card), /1 von 3 Dateien · /);
+    assert.match(text(card), /✓ Datei 1 ◐ Datei 2/);
     assert.match(text(card), /Episodendatei 2 Teilweise bestätigt · 60 %/);
     assert.match(text(card), /Sample Nicht eindeutig 100 Byte 2 Kandidaten/);
   }
@@ -368,4 +405,39 @@ test('confirmed companion sources and mismatches are labelled without exposing p
   const old = render({ verification: { status: 'unverifiable' } });
   const invalid = render(candidate(row('nfo', 'unchecked', 10, 0, '/private/secret')));
   assert.doesNotMatch(text(old) + text(invalid), /Dateiprüfung|private/);
+});
+
+const incompleteSearchNote = vm.runInNewContext(section('batchNumber(', 'openQuiBatch(')
+  + section('searchScopeCount(', 'searchAutoAllowed(')
+  + section('incompleteSearchNote(', 'seriesFileGrid(') + '\nincompleteSearchNote', {
+  el(tag, className, text) {
+    return { tag, className, text, children: [], append(child) { this.children.push(child); } };
+  }
+});
+
+test('Sonarr groups rate limits per affected file despite different phases and verification counts', () => {
+  const limit = 'Suche unvollständig oder Ergebnisgrenze erreicht. Qui: Suchlimit erreicht.';
+  const old = 'Einzelfolge · ' + limit + ' Später ausdrücklich erneut suchen.';
+  const pack = 'Staffelpack · ' + limit + ' Bitte später erneut suchen.';
+  const files = Array.from({ length: 135 }, (_, i) => Object.freeze({ message:
+    (i === 0 ? pack + ' ' + old : i === 1 ? 'Nur Staffelpacks geprüft. ' + pack : old)
+    + ' Dateiprüfung: 0 passend, ' + i + ' abweichend, 1 nicht prüfbar.' }));
+  const note = incompleteSearchNote(files, { library: 'sonarr', total: 5719 });
+  assert.deepEqual(note.children.map(n => n.text), [
+    'Suche unvollständig · 135 von 5.719 Episodendateien',
+    '135 Episodendateien · Qui-Suchlimit erreicht (HTTP 429)',
+    'Details findest du in der History.'
+  ]);
+});
+
+test('Radarr groups matching warnings by frequency without merging unrelated failures', () => {
+  const files = ['Andere Meldung.', 'Suche unvollständig oder Ergebnisgrenze erreicht. Indexer fehlt.',
+    'Indexer fehlt. Dateiprüfung: 0 passend, 2 abweichend, 0 nicht prüfbar.', 'Qui: Suchlimit erreicht. Bitte später erneut suchen.']
+    .map(message => ({ message }));
+  const note = incompleteSearchNote(files, { library: 'radarr', total: 12 });
+  assert.deepEqual(note.children.map(n => n.text), [
+    'Suche unvollständig · 4 von 12 Filmen', '2 Filme · Indexer fehlt.',
+    '1 Film · Andere Meldung.', '1 Film · Qui-Suchlimit erreicht (HTTP 429)',
+    'Details findest du in der History.'
+  ]);
 });

@@ -102,8 +102,15 @@ def sanitize_candidate_diagnostics(value):
         if type(ordinal) is not int or not previous < ordinal <= MAX_FILES:
             return None
         ordinals[kind] = ordinal
-        files.append(dict(kind=kind, ordinal=ordinal, length=length, verified_bytes=verified,
-                          status=status, candidates=candidates, source=source))
+        item = dict(kind=kind, ordinal=ordinal, length=length, verified_bytes=verified,
+                    status=status, candidates=candidates, source=source)
+        season, numbers = row.get('season'), row.get('episode_numbers')
+        if (kind == 'video' and type(season) is int and 0 <= season <= 9999
+                and isinstance(numbers, list) and 1 <= len(numbers) <= MAX_FILES
+                and all(type(n) is int and 0 <= n <= 999999 for n in numbers)
+                and len(set(numbers)) == len(numbers)):
+            item.update(season=season, episode_numbers=sorted(numbers))
+        files.append(item)
     omitted = total - sum(row['length'] for row in files)
     remaining = checked - sum(row['verified_bytes'] for row in files)
     if not 0 <= remaining <= omitted or (omitted and not truncated):

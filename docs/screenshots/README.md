@@ -2,13 +2,13 @@
 
 [Zur Projektübersicht](../../README.md) · [Bibliotheken](#bibliotheken) · [Automatik](#automatik) · [Instanzen](#instanzen) · [SeedVault](#seedvault) · [Reparaturen](#reparaturen) · [NFOs](#nfos) · [Cross-Seeding](#cross-seeding) · [Torrent-Import](#torrent-import) · [Tracker und Verlauf](#tracker-und-verlauf)
 
-Die 32 Aufnahmen zeigen SeedPatrol 1.2.17 mit fiktiven Bibliotheken, Beispieladressen und eigens gestalteten Covern. Klicke auf ein Bild, um es in voller Größe zu öffnen.
+Die 32 Aufnahmen zeigen SeedPatrol mit fiktiven Bibliotheken, Beispieladressen und eigens gestalteten Covern. Klicke auf ein Bild, um es in voller Größe zu öffnen.
 
 ## Bibliotheken
 
 ### Radarr
 
-Sechs offene Filme in der 1080p-Bibliothek. Auf jedem Cover siehst du den Status pro Tracker. Bei „Echo im Eis“ steht die Inhaltsprüfung noch aus, bei „Der letzte Hafen“ ist die Kopie schon bestätigt.
+Mit **Jetzt scannen** prüfst du einen der sechs offenen Filme einzeln. Auf jedem Cover siehst du den Status pro Tracker. Bei „Echo im Eis“ steht die Inhaltsprüfung noch aus, bei „Der letzte Hafen“ ist die Kopie schon bestätigt.
 
 [![Radarr](dashboard.png)](dashboard.png)
 
@@ -26,7 +26,7 @@ Bei „Echo im Eis“ ist die Verbindung mit Tracker 2 bestätigt. Für Tracker 
 
 ### Sonarr
 
-Wähle die Serie und dann die Staffel. Bei „Nordlicht“ ist Staffel 2 geöffnet. Die Aktionszeilen trennen die ganze Serie, die Staffel und die einzelne Folge.
+Wähle die Serie und dann die Staffel. Bei „Echo im Eis“ ist Staffel 2 geöffnet. Mit **Jetzt scannen** prüfst du die Hardlinks beider Staffeln. Oben rechts kannst du die Cross-Seed-Suche auf **Nur Staffelpacks** beschränken. Die Aktionszeilen trennen die ganze Serie, die Staffel und die einzelne Folge.
 
 [![Sonarr](sonarr.png)](sonarr.png)
 
@@ -150,9 +150,9 @@ Nach der Paketsuche bleiben neun Folgen offen. Drei davon sind inzwischen geprü
 
 ### Vom Staffelpack zur Dateiprüfung
 
-Von 23 Kandidaten sind zwei bestätigt, ein Staffelpack und eine Einzelfolge. Öffne unter **Staffelpacks** die erste Staffel von „Nordlicht am Kai“ und dann das Release von LichtKai. Die Dateiprüfung bestätigt alle drei Episodendateien.
+Von 23 Kandidaten sind zwei bestätigt, ein Staffelpack und eine Einzelfolge. Öffne unter **Staffelpacks** die erste Staffel von „Nordlicht am Kai“ und dann das Release von LichtKai. Die zwölf grünen Kacheln zeigen, dass jede Folge die Dateiprüfung bestanden hat.
 
-[![Aufgeklappte Dateiprüfung mit drei bestätigten Episodendateien](sonarr-dateipruefung.png)](sonarr-dateipruefung.png)
+[![Aufgeklappte Dateiprüfung mit zwölf bestätigten Episodendateien](sonarr-dateipruefung.png)](sonarr-dateipruefung.png)
 
 ### Mehrere Filme prüfen
 

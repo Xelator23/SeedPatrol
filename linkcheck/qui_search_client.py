@@ -5,7 +5,10 @@ result may therefore be downloaded only from its configured Prowlarr/Jackett
 download route, using a separate session that never carries the Qui API key.
 """
 
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 import json
+import math
 import re
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -21,10 +24,38 @@ from .torrent_meta import MAX_TORRENT_BYTES, parse_torrent
 MAX_INDEXERS = 1000
 MAX_RESULTS = 1000
 SEARCH_LIMIT = 100
+MAX_RATE_RETRIES = 3
+MAX_RETRY_AFTER = 900
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_URL_LENGTH = 16384
 MOVIES = 2000
 TV = 5000
+
+
+class QuiRateLimitError(QuiError):
+    def __init__(self, retry_after=None):
+        super().__init__('Qui: Suchlimit erreicht. Bitte später erneut suchen.')
+        self.retry_after = retry_after
+
+
+def _retry_after(value):
+    """Return seconds, or None for a missing or invalid Retry-After header."""
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    value = value.strip(' \t')
+    if value.isdigit():
+        digits = value.lstrip('0')
+        # Refuse oversized delays instead of retrying before the server allows.
+        return int(digits or '0') if len(digits) <= 9 else MAX_RETRY_AFTER + 1
+    if not value or len(value) > 80 or not value.isprintable():
+        return None
+    try:
+        deadline = parsedate_to_datetime(value)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        return max(0, math.ceil(deadline.timestamp() - time.time()))
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 def _search_exclusion(row, request):
@@ -129,6 +160,7 @@ class QuiSearchClient(QuiClient):
         if session is not None and session is download_session:
             raise QuiError('Qui: Suche und Torrentdownload benötigen getrennte Verbindungen.')
         super().__init__(config, session=session)
+        self.on_rate_limit = None
         self.download_session = download_session or requests.Session()
         self._reset_download_session()
 
@@ -149,6 +181,21 @@ class QuiSearchClient(QuiClient):
             self.download_session.close()
 
     def _json(self, method, route, payload=None):
+        # Only the search worker opts in. A rejected request is safe to repeat,
+        # unlike a timeout or an accepted, queued search.
+        retries = 0
+        while True:
+            try:
+                return self._json_once(method, route, payload)
+            except QuiRateLimitError as error:
+                delay = error.retry_after
+                if (self.on_rate_limit is None or retries >= MAX_RATE_RETRIES
+                        or delay is not None and delay > MAX_RETRY_AFTER):
+                    raise
+            retries += 1
+            self.on_rate_limit(delay, retries)
+
+    def _json_once(self, method, route, payload):
         response = None
         # The pinned search handler can wait five minutes for queued indexers.
         read_timeout = max(self.timeout, 300) if method == 'POST' else self.timeout
@@ -160,7 +207,7 @@ class QuiSearchClient(QuiClient):
             if status in (401, 403):
                 raise QuiError('Qui: API-Schlüssel benötigt Indexers Read; für Torrent-Downloadlinks zusätzlich Torrents Write.')
             if status == 429:
-                raise QuiError('Qui: Suchlimit erreicht. Später ausdrücklich erneut suchen.')
+                raise QuiRateLimitError(_retry_after(response.headers.get('Retry-After')))
             if 300 <= status < 400:
                 raise QuiError('Qui: Weiterleitung abgelehnt. Server-Adresse und Basispfad prüfen.')
             if status not in ((200, 202) if method == 'POST' else (200,)):

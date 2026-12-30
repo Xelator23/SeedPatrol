@@ -4,7 +4,7 @@
 
 Liegt ein Film zweimal auf der Festplatte oder zeigen zwei Dateinamen auf dieselben Daten? **SeedPatrol** vergleicht Filme aus Radarr und Folgen aus Sonarr mit den Dateien in qBittorrent. Du siehst pro Tracker, wo ein Hardlink fehlt, wo sich eine Inhaltsprüfung lohnt und welche Kopien du verlinken kannst.
 
-**[Neu in 1.2.17](docs/releases/1.2.17.md)** · Die [Cross-Seed-Suche für Sonarr](#sonarr) zeigt zuerst den Fortschritt für Staffeln und danach für die noch fehlenden Einzelfolgen. Klappe einen Treffer direkt in der Übersicht bis zur Dateiprüfung auf.
+**[Neu in 1.2.18](docs/releases/1.2.18.md)** · Scanne gezielt einen Film oder eine Serie. Suche in Sonarr auf Wunsch nur nach Staffelpacks. Bei einem Qui-Suchlimit pausiert SeedPatrol und wiederholt die abgewiesene Anfrage automatisch.
 
 [Funktionsübersicht](#funktionsübersicht) · [Installation](#installation) · [Erster Scan](#erster-scan) · [Automatik](#automatik) · [Instanzen](#instanzen) · [Radarr](#radarr) · [Sonarr](#sonarr) · [SeedVault](#seedvault) · [32 Screenshots](docs/screenshots/README.md) · [Handbuch](docs/handbuch.md)
 
@@ -15,6 +15,7 @@ Beim ersten Scan bleiben deine Dateien unverändert. Für Reparaturen und Import
 | Funktion | Was du damit machen kannst |
 | --- | --- |
 | **[Dateiabgleich](docs/handbuch.md#scan-und-auswertung)** | Prüfe pro Tracker, ob Bibliothek und Torrent auf dieselbe Datei zeigen. Das funktioniert auch bei unterschiedlichen Dateinamen. |
+| **[Einzelscan](docs/handbuch.md#einzelnen-film-oder-eine-serie-scannen)** | Prüfe die Hardlinks eines Films oder einer ganzen Serie direkt von der Karte aus. |
 | **[SHA-Prüfung](#erster-scan)** | Vergleiche gleich große Dateien per SHA-256. Prüfe gezielt einen Film, eine [Staffel oder Serie](docs/handbuch.md#sha-scan-und-hardlinks-für-serien-und-staffeln) oder die ganze Bibliothek. |
 | **[Radarr](#radarr)** | Erkenne fehlende Hardlinks am Filmcover. Die Prüfdetails zeigen Dateipfade, Qualität, Video- und Audioformat. Ein Klick aufs Cover öffnet den Film in Radarr. |
 | **[Sonarr](#sonarr)** | Auf dem Seriencover siehst du die Zahl der offenen Folgen. Suche Cross-Seeds für Folgen, Staffeln oder Serien und [importiere passende Torrents](docs/handbuch.md#serie-oder-staffel-importieren). |
@@ -47,7 +48,7 @@ Das [Docker-Image für Linux/amd64](https://github.com/Xelator23/SeedPatrol/pkgs
 docker pull ghcr.io/xelator23/seedpatrol:latest
 ```
 
-Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.17` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
+Der Tag `:latest` liefert beim nächsten Abruf die aktuelle Freigabe. Mit `:1.2.18` bleibst du bei dieser Version. Für einen bestimmten veröffentlichten Commit verwendest du `:sha-<öffentliche Commit-ID>`.
 
 Die Python- und JavaScript-Tests laufen beim Build auf unserem eigenen Rechner. Für die öffentliche Freigabe übernehmen wir das getestete Image unverändert. Im Handbuch siehst du, wie du [das Image mit einem veröffentlichten Commit vergleichst](docs/handbuch.md#image-prüfen).
 
@@ -106,7 +107,7 @@ Jede Instanz behält ihre eigene Auswertung und History. Die Auswahl in der Seit
 
 ## Radarr
 
-Unter **Offene Filme** siehst du auf jedem Cover, für welchen Tracker ein Hardlink fehlt oder noch geprüft werden muss. Ein Klick auf das Cover öffnet den Film in Radarr. Unter **Prüfdetails** findest du die Dateipfade und den Grund für den angezeigten Status.
+Unter **Offene Filme** siehst du auf jedem Cover, für welchen Tracker ein Hardlink fehlt oder noch geprüft werden muss. Mit **Jetzt scannen** aktualisierst du genau diesen Film. Ein Klick auf das Cover öffnet den Film in Radarr. Unter **Prüfdetails** findest du die Dateipfade und den Grund für den angezeigten Status.
 
 [![Radarr zeigt sechs offene Filme mit Trackerstatus, Auflösung und den jeweils verfügbaren Aktionen](docs/screenshots/dashboard.png)](docs/screenshots/dashboard.png)
 
@@ -120,13 +121,13 @@ Im Beispiel hat Radarr neun Filme gelistet. Zwei haben noch keine Filmdatei. Von
 
 ## Sonarr
 
-Die Seitenleiste zeigt schon beim Laden die Zahl der Serien mit offenen Folgen aus dem letzten Scan. Im Beispiel verteilen sich fünf offene Folgen auf vier Serien. Bei „Nordlicht“ sind zwei Folgen der zweiten Staffel offen. Du kannst diese Staffel oder die ganze Serie per SHA prüfen und bestätigte Kopien anschließend [gemeinsam verlinken](docs/screenshots/sonarr-repair.png).
+Die Seitenleiste zeigt schon beim Laden die Zahl der Serien mit offenen Folgen aus dem letzten Scan. Im Beispiel verteilen sich zwölf offene Folgen auf fünf Serien. Bei „Echo im Eis“ sind vier Folgen der zweiten Staffel offen. **Jetzt scannen** prüft beide Staffeln der Serie. Du kannst diese Staffel oder die ganze Serie per SHA prüfen und bestätigte Kopien anschließend [gemeinsam verlinken](docs/screenshots/sonarr-repair.png).
 
-[![Sonarr mit vier Serien und geöffneter zweiter Staffel von Nordlicht](docs/screenshots/sonarr.png)](docs/screenshots/sonarr.png)
+[![Sonarr mit fünf Serien und geöffneter zweiter Staffel von Echo im Eis](docs/screenshots/sonarr.png)](docs/screenshots/sonarr.png)
 
 Weichen die Seriennamen in Sonarr und auf dem Tracker voneinander ab? SeedPatrol sucht über Qui mit der **TVDB-ID** aus Sonarr, sofern der Indexer das unterstützt. Bei der Titelsuche berücksichtigt es auch den deutschen Namen.
 
-Mit **Cross-Seeds prüfen** startest du die Suche für die gefilterte Auswahl. Der Fortschritt zeigt dir, welche Phase gerade läuft.
+Mit **Cross-Seeds prüfen** startest du die Suche für die gefilterte Auswahl. Aktiviere **Nur Staffelpacks**, wenn du dir die anschließende Suche nach Einzelfolgen sparen möchtest. Bei einem Suchlimit kannst du nach der automatischen Pause [gezielt die offenen Dateien erneut suchen](docs/handbuch.md#unvollständige-cross-seed-suchen).
 
 | 1. Staffelpacks prüfen | 2. Verbleibende Folgen suchen |
 | --- | --- |
@@ -135,7 +136,7 @@ Mit **Cross-Seeds prüfen** startest du die Suche für die gefilterte Auswahl. D
 
 Sind alle Folgen abgedeckt, entfällt der zweite Schritt. Startest du die Suche direkt an einer Folge, bleibt sie auf diese Folge beschränkt.
 
-Öffne im Ergebnis **Staffelpacks** oder **Episoden** und wähle die Staffel und das Release aus. In der [aufgeklappten Dateiprüfung](docs/screenshots/sonarr-dateipruefung.png) siehst du, welche Dateien zu den Torrent-Prüfsummen passen.
+Öffne im Ergebnis **Staffelpacks** oder **Episoden** und wähle die Staffel und das Release aus. In der [aufgeklappten Dateiprüfung](docs/screenshots/sonarr-dateipruefung.png) siehst du für jede Datei eine Kachel. Klicke auf eine Folge, um Größe, Quelle und Prüfstatus zu sehen.
 
 [Sonarr einrichten](docs/handbuch.md#sonarr-einrichten) · [Automatischen Import einrichten](docs/handbuch.md#sonarr-treffer-automatisch-hinzufügen) · [NFOs ergänzen](docs/screenshots/README.md#nfos)
 

@@ -73,6 +73,22 @@ class CandidateDiagnosticsHistoryTests(unittest.TestCase):
         self.assertEqual(sanitize_candidate_verification(clean), clean)
         self.assertNotIn('diagnostics', sanitize_candidate_verification(dict(raw, status='checking')))
 
+    def test_only_bounded_numeric_episode_labels_survive_on_videos(self):
+        raw = report()
+        baseline = sanitize_candidate_diagnostics(raw)
+        for season, numbers in ((None, [1]), (False, [1]), (-1, [1]), (10000, [1]), (2, []), (2, 1),
+                                (2, [1, True]), (2, [1, 1]), (2, [-1]), (2, [1000000]),
+                                (2, ['private']), (2, [{}]), (2, list(range(257)))):
+            with self.subTest(season=season, numbers=numbers):
+                raw['files'][0].update(season=season, episode_numbers=numbers)
+                self.assertEqual(sanitize_candidate_diagnostics(raw), baseline)
+        for row in raw['files']:
+            row.update(season=0, episode_numbers=[3, 0])
+        clean = sanitize_candidate_diagnostics(raw)
+        self.assertEqual(clean['files'][0], dict(baseline['files'][0], season=0, episode_numbers=[0, 3]))
+        self.assertEqual(clean['files'][1], baseline['files'][1])
+        self.assertEqual(sanitize_candidate_diagnostics(clean), clean)
+
     def test_rejects_unknown_labels_invalid_counts_and_inconsistent_totals(self):
         for key, value in (('kind', '/data/example'), ('status', ['verified']), ('source', 'secret'),
                            ('candidates', True), ('length', -1), ('verified_bytes', 998)):
@@ -87,13 +103,14 @@ class CandidateDiagnosticsHistoryTests(unittest.TestCase):
 
     def test_truncated_pack_keeps_totals_and_problem_after_limit(self):
         raw = report(80)
-        raw['files'][73].update(status='partial', verified_bytes=998)
+        raw['files'][73].update(status='partial', verified_bytes=998, season=2, episode_numbers=[80])
         raw['checked_bytes'] -= 1
         clean = sanitize_candidate_diagnostics(raw)
         self.assertTrue(clean['truncated'])
         self.assertEqual(len(clean['files']), 32)
         self.assertEqual(clean['files'][-1]['kind'], 'nfo')
         self.assertEqual(clean['files'][-2]['ordinal'], 74)
+        self.assertEqual(clean['files'][-2]['episode_numbers'], [80])
         self.assertEqual(clean['total_bytes'], raw['total_bytes'])
         self.assertEqual(clean['checked_bytes'], raw['checked_bytes'])
         self.assertEqual(sanitize_candidate_diagnostics(clean), clean)
