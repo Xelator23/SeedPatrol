@@ -70,7 +70,7 @@
   });
   const seedVault = createSeedVault({ $, el, api, errorText, state, settingsView, formatBytes, formatDate, libraryName, returnFocus, refresh, coverSizes, validCoverSize });
   const automation = createAutomationSettings({
-    $, el, api, errorText, state, currentLibrary, refreshApp: refresh, formatDate, returnFocus, addDetail,
+    $, el, api, errorText, state, revision: () => instanceRevision, currentLibrary, refreshApp: refresh, formatDate, returnFocus, addDetail,
     isBusy: trackerChangesBlocked, expired: repairPlanExpired
   });
   const instanceTags = createInstanceTagEditors({ $, el, api, errorText, markSettingsChanged, updateSettingsControls });
@@ -1542,16 +1542,27 @@
     note.append(el('p', 'small muted', reasons.length > 3 ? 'Weitere Gründe und Details findest du in der History.' : 'Details findest du in der History.'));
     return note;
   }
-  function seriesFileGrid(grid, key) {
-    // Keep at most one file expanded, including after a running search refreshes.
+  function seriesFileGrid(details, key, hasNfos) {
+    const groups = new Map();
+    for (const kind of hasNfos ? ['video', 'nfo'] : ['video']) {
+      const grid = el('div', 'series-file-grid');
+      grid.dataset.kind = kind;
+      grid.setAttribute('role', 'group');
+      grid.setAttribute('aria-label', kind === 'video' ? 'Episodendateien' : 'NFO-Dateien');
+      const rows = el('ul');
+      groups.set(kind, { grid, rows });
+      details.append(grid, rows);
+    }
+    // Both groups share one expanded file, including across search refreshes.
     let active;
     return (row, item, label, tone, status) => {
+      const { grid, rows } = groups.get(row.kind);
       const symbol = tone === 'good' ? '✓' : tone === 'bad' ? '✕' : row.status === 'partial' ? '◐' : '?';
       const button = el('button', tone, symbol + ' ' + label);
       button.type = 'button';
       button.title = label + ' · ' + status;
       button.setAttribute('aria-label', button.title);
-      const tileKey = key && key + ':video:' + row.ordinal;
+      const tileKey = key && key + ':' + row.kind + ':' + row.ordinal;
       const show = open => {
         item.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
@@ -1568,6 +1579,7 @@
         show(item.hidden);
       });
       grid.append(button);
+      rows.append(item);
     };
   }
   function candidateFileCheck(report, library, verification, key) {
@@ -1592,10 +1604,8 @@
       heading.append(el('span', '', 'Dateiprüfung'), el('span', 'muted', count + ' · ' + percent));
       details.append(heading);
       if (verification.reason) details.append(el('p', 'qui-verification-reason', verification.reason));
-      const grid = el('div', 'series-file-grid');
-      addTile = seriesFileGrid(grid, key);
+      addTile = seriesFileGrid(details, key, files.some(row => row?.kind === 'nfo'));
       includeSeason = truncated || videos.some(row => row.season !== videos[0].season);
-      details.append(grid);
     } else {
       let summary = 'Dateiprüfung · ' + percent + ' bestätigt';
       if (!truncated && videos.length && files.length > videos.length && videos.every(row => row.status === 'verified')) {
@@ -1610,20 +1620,23 @@
       const item = el('li');
       const multiple = truncated || files.some(other => other !== row && other?.kind === row.kind);
       const number = multiple && Number.isSafeInteger(row.ordinal) ? ' ' + row.ordinal : '';
-      const tile = pack && row.kind === 'video';
+      const tile = pack && (row.kind === 'video' || row.kind === 'nfo');
       const mismatch = row.status === 'mismatch' || (tile && row.status === 'size_mismatch');
       const tone = row.status === 'verified' ? 'good' : mismatch ? 'bad' : 'warn';
       const share = row.verified_bytes && row.verified_bytes < row.length ? ' · ' + confirmedShare(row.verified_bytes, row.length) : '';
       const candidates = row.candidates.toLocaleString('de-DE') + (row.candidates === 1 ? ' Kandidat' : ' Kandidaten');
       const size = row.length.toLocaleString('de-DE') + ' Byte';
-      const episode = tile && sonarrFileLabel(row, includeSeason);
+      const episode = pack && row.kind === 'video' && sonarrFileLabel(row, includeSeason);
       item.append(el('strong', '', episode || kinds[row.kind] + number), el('span', tone, states[row.status] + share),
         el('span', 'muted', row.length >= 1024 ? formatBytes(row.length) + ' (' + size + ')' : size),
         el('span', 'muted', [sources[row.source], candidates].filter(Boolean).join(' · ')));
-      if (tile) addTile(row, item, episode || 'Datei' + number, tone, states[row.status] + share);
-      list.append(item);
+      if (tile) {
+        // NFO ordinals describe torrent order, not an episode assignment.
+        const label = row.kind === 'nfo' ? kinds.nfo + number : episode || 'Datei' + number;
+        addTile(row, item, label, tone, states[row.status] + share);
+      } else list.append(item);
     }
-    details.append(list);
+    if (list.children.length) details.append(list);
     if (truncated) details.append(el('p', 'muted', 'Auszug mit ' + files.length + ' Dateien. Der Anteil bezieht sich auf den gesamten Torrent.'));
     if (files.filter(row => row.status === 'mismatch').length > 1) {
       details.append(el('p', 'muted', 'Ein Prüfblock kann mehrere Dateien umfassen. Welche davon abweicht, bleibt dann offen.'));

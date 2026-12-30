@@ -75,6 +75,89 @@ class AutomationTests(unittest.TestCase):
         self.scheduler.tick(due)
         return self.scheduler.public()['schedules'][0]
 
+    def test_auto_import_is_opt_in_per_instance_and_bound_to_the_torrent_connection(self):
+        draft = self.actions_setup(auto_search=True)
+        default = self.client.get('/api/automation').json['schedules'][0]
+        self.assertFalse(default['auto_import'])
+        self.assertEqual(default['import_category'], '')
+        self.assertEqual(default['import_tags'], [])
+        self.assertEqual(default['tag_rules'], {'add_tags': [], 'remove_tags': []})
+        draft['schedules'][0].update(auto_import=True, import_category='cross-seed',
+                                     import_tags=['SeedPatrol', '1080p'])
+        draft['schedules'][1].update(enabled=True, mode='interval', hours=12)
+        self.scheduler.configure(draft, self.now)
+        draft['schedules'][1].update(auto_search=True, auto_import=True, import_category='series', import_tags=[])
+        result = self.client.put('/api/automation', headers=self.headers, json=draft)
+        self.assertEqual(result.status_code, 200, result.json)
+        self.launch()
+        movies, tv, vault = self.client.get('/api/automation').json['schedules']
+        self.assertTrue(movies['auto_import'] and tv['auto_import'])
+        self.assertEqual((movies['import_category'], movies['import_tags']), ('cross-seed', ['SeedPatrol', '1080p']))
+        self.assertEqual((tv['import_category'], tv['import_tags']), ('series', []))
+        self.assertEqual(movies['next_run'], default['next_run'])
+        self.assertFalse(vault['auto_import'])
+        self.assertNotIn('import_connection', movies)
+        self.config = replace(self.config, qbit_url='http://other')
+        self.launch()
+        movies, tv, _ = self.scheduler.public()['schedules']
+        self.assertFalse(movies['auto_import'] or tv['auto_import'])
+        self.assertEqual(movies['import_tags'], ['SeedPatrol', '1080p'])
+        self.assertEqual(movies['import_category'], 'cross-seed')
+        with patch.object(self.scheduler.actions, 'prepare', return_value=None) as prepare:
+            self.run_due()
+            self.assertFalse(prepare.call_args.args[3]['auto_import'])
+        self.scheduler.configure(draft, self.now)
+        self.assertTrue(self.scheduler.public()['schedules'][0]['auto_import'])
+        # A previous version of the settings form cannot authorize unattended imports.
+        self.scheduler.configure(self.draft(), self.now)
+        movies = self.scheduler.public()['schedules'][0]
+        self.assertFalse(movies['auto_import'])
+        self.assertEqual(movies['import_category'], 'cross-seed')
+
+    def test_auto_import_rejects_bad_options_and_missing_permissions_atomically(self):
+        draft = self.actions_setup(auto_search=True)
+        before = self.scheduler.public()
+        valid = dict(draft['schedules'][0], auto_import=True, import_category='cross-seed', import_tags=['Films'])
+        for field, value in [
+                ('enabled', False), ('auto_search', False), ('auto_import', 1), ('import_connection', 'fake'),
+                ('import_category', None), ('import_category', ''), ('import_category', '    '),
+                ('import_category', 'bad\nname'), ('import_category', 'x' * 201),
+                ('import_tags', 'tag'), ('import_tags', [1]), ('import_tags', ['a', 'a']),
+                ('import_tags', ['a,b']), ('import_tags', [' x ']), ('import_tags', ['x' * 129]),
+                ('import_tags', [str(i) for i in range(101)]),
+                ('import_tags', ['x' * 100 + str(i) for i in range(90)])]:
+            with self.subTest(field=field, value=value):
+                draft['schedules'][0] = {**valid, field: value}
+                self.assertEqual(self.client.put('/api/automation', headers=self.headers, json=draft).status_code, 400)
+        self.assertEqual(self.scheduler.public(), before)
+        draft['schedules'][0] = valid
+        self.config = replace(self.config, repair_enabled=False)
+        self.launch()
+        self.assertTrue(self.scheduler.public()['schedules'][0]['import_hint'])
+        self.assertEqual(self.client.put('/api/automation', headers=self.headers, json=draft).status_code, 400)
+        valid['auto_import'] = False
+        self.assertEqual(self.client.put('/api/automation', headers=self.headers, json=draft).status_code, 200)
+
+    def test_scheduled_import_permission_can_only_narrow_during_a_run(self):
+        draft = self.actions_setup(auto_search=True, auto_import=True, import_category='films', import_tags=['HD'])
+        for hour, edit in enumerate([dict(auto_import=False), dict(import_tags=['4K']), dict(import_category='new')], 1):
+            with self.subTest(edit=edit), patch.object(self.scheduler.actions, 'prepare', return_value=None) as prepare:
+                due = self.now + timedelta(hours=hour)
+                self.scheduler.tick(due)
+                self.join()
+                enabled = prepare.call_args.args[-1]
+                self.assertTrue(enabled('auto_import'))
+                draft['schedules'][1].update(import_category='tv')
+                self.scheduler.configure(draft, due)
+                self.assertTrue(enabled('auto_import'))
+                changes = [dict(draft['schedules'][0], **edit), *draft['schedules'][1:]]
+                self.scheduler.configure(dict(draft, schedules=changes), due)
+                self.assertFalse(enabled('auto_import'))
+                self.assertTrue(enabled('auto_search'))
+                self.scheduler.configure(draft, due)
+                self.assertFalse(enabled('auto_import'))
+                self.scheduler.tick(due)
+
     def test_followups_require_explicit_permission_and_can_always_be_disabled(self):
         draft = self.draft()
         for flag in ('auto_repair', 'auto_search'):
@@ -244,7 +327,8 @@ class AutomationTests(unittest.TestCase):
         for field, value in [('hours', True), ('hours', 0), ('hours', 169), ('time', '24:00'),
                              ('time', '7:30'), ('id', 'radarr:default'), ('deep', True),
                              ('enabled', 1), ('mode', 'weekly'), ('action', 'apply'),
-                             ('auto_search', True), ('auto_repair', True), ('auto_repair', 'false')]:
+                             ('auto_search', True), ('auto_repair', True), ('auto_repair', 'false'),
+                             ('auto_import', True), ('import_category', 'films'), ('import_tags', ['Test'])]:
             with self.subTest(field=field, value=value):
                 draft = self.draft()
                 draft['schedules'][-1][field] = value
@@ -361,13 +445,16 @@ class AutomationTests(unittest.TestCase):
 
     def test_due_jobs_use_configured_instance_instead_of_current_view(self):
         extra = dict(name='4K', radarr_url='http://films4k', radarr_public_url='',
-                     radarr_api_key='4k-secret', movie_root=self.config.movie_root)
+                     radarr_api_key='4k-secret', movie_root=self.config.movie_root, add_tags=['4K'])
         payload = dict(instances={'radarr': [dict(id='default', name='HD'), extra]})
         saved = self.client.put('/api/settings', headers=self.headers, json=payload)
         self.assertEqual(saved.status_code, 200, saved.json.get('error'))
         draft = self.draft()
         extra_id = saved.json['instances']['radarr'][1]['id']
         row = next(item for item in draft['schedules'] if item['id'] == 'radarr:' + extra_id)
+        rules = {s['id']: s['tag_rules'] for s in self.scheduler.public()['schedules'] if s['library'] == 'radarr'}
+        self.assertEqual(rules[row['id']]['add_tags'], ['4K'])
+        self.assertEqual(rules['radarr:default']['add_tags'], [])
         row.update(enabled=True, mode='interval', hours=1)
         self.assertEqual(self.client.put('/api/automation', headers=self.headers, json=draft).status_code, 409)
         self.headers['X-SeedPatrol-Revision'] = saved.json['instance_revision']

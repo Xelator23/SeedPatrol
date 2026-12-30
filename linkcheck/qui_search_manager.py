@@ -46,6 +46,7 @@ def _digest(value):
 class QuiSearchManager:
     PREVIEW_SECONDS = 300
     DOWNLOAD_SECONDS = 24 * 60 * 60
+    _pin_movie_hash = False
     _history_title = 'Cross-Seed-Suche'
     _history_failure = 'Das Suchergebnis bleibt gespeichert. Die History konnte nicht geschrieben werden. Die Suche wurde angehalten.'
 
@@ -546,6 +547,35 @@ class QuiSearchManager:
     def _auto_outcome(self, status, reason=''):
         return dict(status=status, reason=self._safe(reason, 600), checked_at=_now())
 
+    def _auto_rules(self, proof, category, tags, connection_id):
+        options = self.imports.options()
+        if (options.get('import_preferences', {}).get('connection_id') != connection_id
+                or category not in {row['name'] for row in options.get('categories', [])}
+                or set(tags) - set(options.get('tags', []))):
+            raise ClientError('Kategorie, Tags oder Torrent-Verbindung sind nicht mehr aktuell. Optionen neu laden.')
+        client = QuiSearchClient(self.config)
+        try:
+            self._unchanged_indexers(proof, client)
+            rules = {}
+            for group in proof['selection']['groups']:
+                try:
+                    rule = self.imports.path_suggestion(category, connection_id, groups=[group])
+                    rules[group['id']] = self._path_claim(rule)
+                except ClientError:
+                    rules[group['id']] = None
+        finally:
+            client.close()
+        return rules
+
+    def _arm_imports(self, requested, rules, binding):
+        self._job.update(auto_import=dict(enabled=True, status='armed', **requested,
+            current=0, total=0, added=0, already_exists=0, skipped=0, failed=0, needs_review=0,
+            reason=('Nach der vollständigen Suche werden bestätigte Pakete zuerst übernommen, dann noch fehlende Einzelfolgen.'
+                    if self._job['library'] == 'sonarr' and not self._job.get('episode_only') and not self._job.get('packs_only')
+                    else 'Nach vollständigem Suchabschluss werden ausschließlich bestätigte Kandidaten übernommen.'),
+            unresolved_trackers=sum(rule is None for rule in rules.values())),
+            _auto_rules=rules, _auto_binding=binding, _auto_attempts={}, _auto_successes=[], _auto_blocked_movies={})
+
     def configure_auto_import(self, job_id, category, tags, connection_id):
         if (not isinstance(job_id, str) or not job_id or not isinstance(category, str) or not 1 <= len(category) <= 255
                 or any(ord(char) < 32 or ord(char) == 127 for char in category)
@@ -583,23 +613,7 @@ class QuiSearchManager:
                     for movie in self._job['movies'] for candidate in movie['candidates']):
                 raise ClientError('Keine bestätigten Kandidaten mit aktueller Downloadfreigabe vorhanden. Eine neue Suche starten.')
             binding = self.imports._binding()
-        options = self.imports.options()
-        if (options.get('import_preferences', {}).get('connection_id') != connection_id
-                or category not in {row['name'] for row in options.get('categories', [])}
-                or set(tags) - set(options.get('tags', []))):
-            raise ClientError('Kategorie, Tags oder Torrent-Verbindung sind nicht mehr aktuell. Optionen neu laden.')
-        client = QuiSearchClient(config)
-        try:
-            self._unchanged_indexers(proof, client)
-            rules = {}
-            for group in proof['selection']['groups']:
-                try:
-                    rule = self.imports.path_suggestion(category, connection_id, groups=[group])
-                    rules[group['id']] = self._path_claim(rule)
-                except ClientError:
-                    rules[group['id']] = None
-        finally:
-            client.close()
+        rules = self._auto_rules(proof, category, tags, connection_id)
         with self.worker.lock:
             if (self.config is not config or self._active_proof is not proof or not self._job
                     or self._job['job_id'] != job_id or self._job.get('_binding') != self._binding()
@@ -617,13 +631,7 @@ class QuiSearchManager:
                 raise ClientError('Die Suche ist nicht mehr für diese Freigabe verfügbar.')
             self.store.set_import_preferences(connection_id, category)
             previous = deepcopy(self._job)
-            self._job.update(auto_import=dict(enabled=True, status='armed', **requested,
-                current=0, total=0, added=0, already_exists=0, skipped=0, failed=0, needs_review=0,
-                reason=('Nach der vollständigen Suche werden bestätigte Pakete zuerst übernommen, dann noch fehlende Einzelfolgen.'
-                        if self._job['library'] == 'sonarr' and not self._job.get('episode_only') and not self._job.get('packs_only')
-                        else 'Nach vollständigem Suchabschluss werden ausschließlich bestätigte Kandidaten übernommen.'),
-                unresolved_trackers=sum(rule is None for rule in rules.values())),
-                _auto_rules=rules, _auto_binding=binding, _auto_attempts={}, _auto_successes=[], _auto_blocked_movies={})
+            self._arm_imports(requested, rules, binding)
             try:
                 self._save()
             except Exception:
@@ -709,6 +717,11 @@ class QuiSearchManager:
             raise ClientError('Alle enthaltenen Folgen sind für diesen Tracker bereits verknüpft.')
         return ref, group, rule, ids
 
+    @staticmethod
+    def _eligible(candidate):
+        verification = candidate.get('verification', {})
+        return verification.get('status') == 'matched' and verification.get('film_complete') is True
+
     def _run_auto_queue(self, proof, client):
         with self.worker.lock:
             auto = self._job.get('auto_import')
@@ -721,8 +734,7 @@ class QuiSearchManager:
                 return
             job_id = self._job['job_id']
             queue = [(movie, candidate) for movie in self._job['movies'] for candidate in movie['candidates']
-                     if candidate.get('verification', {}).get('status') == 'matched'
-                     and candidate['verification'].get('film_complete') is True]
+                     if self._eligible(candidate)]
             series = proof['selection']['library'] == 'sonarr'
             covered, linked = defaultdict(set), {}
             if series:
@@ -758,12 +770,15 @@ class QuiSearchManager:
                     current = self.imports.path_suggestion(auto['category'], auto['connection_id'], groups=[group])
                     if self._path_claim(current) != rule:
                         raise ClientError('Der freigegebene Zielpfad oder seine Tracker-Regel wurde geändert. Automatische Übernahme angehalten.')
+                    # The schedule may have been revoked during the remote path lookup.
+                    self._assert_auto(job_id, proof)
                 guard()
                 try:
                     data, metadata = self._download_reference(client, job_id, candidate['id'], ref, cancel=self._stop)
                     identity = metadata['infohash']
-                    if series and identity != ref['verified_hash']:
-                        raise ClientError('Der Sonarr-Torrent wurde seit der Inhaltsprüfung geändert. Bitte erneut suchen.')
+                    if ref.get('verified_hash') and identity != ref['verified_hash']:
+                        raise ClientError('Der Sonarr-Torrent wurde seit der Inhaltsprüfung geändert. Bitte erneut suchen.'
+                                          if series else 'Der Torrent wurde seit der Inhaltsprüfung geändert. Bitte erneut suchen.')
                 except _Cancelled:
                     raise
                 except ClientError as error:
@@ -778,7 +793,7 @@ class QuiSearchManager:
                     title = movie.get('pack_title') if len(ids) > 1 else movie['title']
                     auto.update(movie_id=ids[0], movie_title=title or movie['title'], candidate_id=candidate['id'],
                                 reason=candidate['auto_import']['reason'], cancellable=True, bytes_done=0, bytes_total=0)
-                    self._save()  # Durable attempt precedes every possible write.
+                    self._save()  # Manual receipts persist attempts. Scheduled runs never resume.
                     self._worker_state()
                 try:
                     options = dict(library='sonarr', series_scope=ref.get('series_scope'),
@@ -1124,6 +1139,8 @@ class QuiSearchManager:
                 verification = self._verification('unverifiable', reason)
             with self.worker.lock:
                 candidate['verification'] = verification
+                if ref and verification['status'] == 'matched' and (series or self._pin_movie_hash):
+                    ref['verified_hash'] = metadata['infohash']
                 if (ref and proof['selection']['library'] == 'radarr'
                         and (verification.get('nfo_conflict') or verification['status'] == 'matched')
                         and verdict.get('_nfo_signature')):
@@ -1134,7 +1151,6 @@ class QuiSearchManager:
                     if verification['status'] != 'matched':
                         self._refs.pop(candidate['id'], None)
                     elif ref:
-                        ref['verified_hash'] = metadata['infohash']
                         ref['episode_files'] = ids
                         if all(episode_counts.get(i) for i in ids):
                             candidate['episode_count'] = sum(episode_counts[i] for i in ids)
@@ -1602,6 +1618,7 @@ class _ScheduledSearch(QuiSearchManager):
     """Run on the scan worker. Only History survives, never a resumable import."""
 
     _history_title = 'Automatik · Cross-Seed-Suche'
+    _pin_movie_hash = True
     _history_failure = 'Die automatische Cross-Seed-Suche wurde angehalten. Die History konnte nicht gespeichert werden.'
 
     def _load(self):
@@ -1645,7 +1662,7 @@ class _ScheduledSearch(QuiSearchManager):
             for start in range(0, len(movies), size):
                 yield movies[start:start + size]
 
-    def execute(self, library, movie_ids, tracker_ids, offset, total):
+    def execute(self, library, movie_ids, tracker_ids, offset, total, pending=None):
         _check_cancel(self._stop)
         self._configured()
         if library not in ('radarr', 'sonarr'):
@@ -1667,6 +1684,8 @@ class _ScheduledSearch(QuiSearchManager):
             batch = dict(proof, movies=rows)
             self._job = self._new_job(batch)
             self._run(batch)
+            if pending is not None and self._job['status'] == 'completed':
+                pending.collect(batch, self._job, self._refs)
             self._refs.clear()
             _check_cancel(self._stop)
             if self._job.get('rate_limit_exhausted'):
@@ -1682,7 +1701,7 @@ class _ScheduledSearch(QuiSearchManager):
         return dict(searched=self.offset - offset, matches=matches, failed=failed)
 
 
-def run_scheduled_search(config, store, scans, library, movie_ids, tracker_ids, *, offset=0, total=None):
+def run_scheduled_search(config, store, scans, library, movie_ids, tracker_ids, *, offset=0, total=None, pending=None):
     """The caller owns the worker reservation, cancellation and scoped store."""
     return _ScheduledSearch(config, store, scans).execute(library, movie_ids, tracker_ids,
-                                                         offset, total or len(movie_ids))
+                                                         offset, total or len(movie_ids), pending)

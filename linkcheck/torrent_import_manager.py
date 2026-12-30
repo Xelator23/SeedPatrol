@@ -1,5 +1,6 @@
 """Reviewed, one-shot torrent imports using the common scan worker."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 import hmac
@@ -14,7 +15,7 @@ from . import library_tags
 from .clients import ClientError, create_torrent_client as QbitClient
 from .history import _text, record_history, worker_event
 from .import_path import category_suggestion, tracker_suggestion
-from .import_journal import read_pending_imports, plan_conflicts, journal_identity
+from .import_journal import JournalRootMismatch, read_pending_imports, plan_conflicts, journal_identity
 from .import_recovery import RECOVERABLE_PHASES, recover_import
 from .series_scope import in_scope, validate_series_scope
 from .torrent_import_plan import _ContentMismatch, prepare_import, series_scope_title
@@ -55,7 +56,9 @@ class TorrentImportManager:
         self._plan = self._result = self._error = None
         self._expires = 0
         self._blocked = False
+        self._foreign_journal = None
         self._executing = False
+        self._scheduled_instance = None
         self._pending_imports = []
         if config.repair_enabled:
             self._check_journals()
@@ -67,9 +70,50 @@ class TorrentImportManager:
             return
         try:
             self._pending_imports = read_pending_imports(self.config)
+            self._foreign_journal = None
+        except JournalRootMismatch as error:
+            # Keep foreign receipts separate from sticky infrastructure failures.
+            self._pending_imports = []
+            self._foreign_journal = str(error)
         except ClientError as error:
             self._blocked = True
             self._error = str(error)
+
+    def can_switch(self, config, library):
+        """Under the scan lock, allow switching *to* the owner of isolated receipts."""
+        self._check_journals()
+        if self._executing or self._blocked:
+            return False
+        if not self._foreign_journal:
+            return not any(row.get('library', 'radarr') == library for row in self._pending_imports)
+        try:
+            # Re-read the entire directory against the proposed roots. A mismatch alone
+            # is never evidence that the files, paths or torrent connection are safe.
+            pending = read_pending_imports(config)
+            connection = journal_identity(config, library)['connection_id']
+        except ClientError:
+            return False
+        return bool(pending) and all(row.get('library', 'radarr') == library
+                                     and row['connection_id'] == connection for row in pending)
+
+    @contextmanager
+    def scheduled(self, config, store):
+        """Use the scan's Arr instance without changing the open dashboard or import preview."""
+        with self.scans.lock:
+            self._check_enabled()
+            if self._executing or self._pending_imports or self._plan:
+                raise ClientError('Zuerst offene Importe oder Vorschauen abschließen.')
+            scoped = TorrentImportManager(config, store, self.scans, self.repairs)
+            scoped._scheduled_instance = store.instance
+            # Only the scoped executor may inspect the journal during this queue.
+            self._executing = True
+        try:
+            yield scoped
+        finally:
+            with self.scans.lock:
+                self._executing = False
+                if scoped._blocked:
+                    self._blocked, self._error = True, scoped._error
 
     def reconfigure(self, config):
         with self.scans.lock:
@@ -80,7 +124,7 @@ class TorrentImportManager:
             self._expires = 0
             if not self._blocked:
                 self._error = None
-            if config.repair_enabled:
+            if config.repair_enabled or self._foreign_journal:
                 self._check_journals()
 
     def _check_enabled(self, movie_id=None, plan=None):
@@ -91,6 +135,8 @@ class TorrentImportManager:
         self._check_journals()
         if self._blocked:
             raise ClientError(self._error or 'Ein früherer Torrent-Import muss zuerst geklärt werden.')
+        if self._foreign_journal:
+            raise ClientError(self._foreign_journal)
         conflicts = plan_conflicts(plan or dict(movie_id=movie_id), self._pending_imports)
         if not conflicts and plan and plan.get('library') == 'sonarr' and plan.get('episode_files'):
             # A pack can include a pending episode even when its primary ID differs.
@@ -107,7 +153,7 @@ class TorrentImportManager:
                 or getattr(error, 'blocked', False)):
             return False
         self._check_journals()
-        if self._blocked:
+        if self._blocked or self._foreign_journal:
             return False
         if isinstance(error, PendingMovieImport):
             return any(row['id'] == error.journal_id for row in self._pending_imports)
@@ -129,7 +175,7 @@ class TorrentImportManager:
         # Keep the original binding for installations without tag rules. A
         # reviewed or armed import must not silently adopt new tag settings.
         for library in ('radarr', 'sonarr'):
-            policy = library_tags.binding(self.scans, library)
+            policy = library_tags.binding(self, library)
             if policy:
                 values.append([library, policy])
         return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
@@ -260,9 +306,11 @@ class TorrentImportManager:
                             library=row.get('library', 'radarr'),
                             reason=_text(row.get('reason'), 600, secrets_to_hide), phase=row.get('phase', ''))
                        for row in self._pending_imports]
-            return dict(plan=plan, result=deepcopy(self._result), error=self._error, blocked=self._blocked,
+            blocked = self._blocked or bool(self._foreign_journal)
+            error = self._error if self._blocked else self._foreign_journal or self._error
+            return dict(plan=plan, result=deepcopy(self._result), error=error, blocked=blocked,
                         pending_imports=pending,
-                        recovery_warnings=[self._error] if self._blocked and self._error else [])
+                        recovery_warnings=[error] if blocked and error else [])
 
     def _begin(self, kind, movie_id, title, worker, *args, library='radarr'):
         self.scans.cancel.clear()
@@ -527,8 +575,12 @@ class TorrentImportManager:
                 if (self.config is not config or not isinstance(expected_binding, str)
                         or expected_binding != self._binding()):
                     raise ClientError('Die freigegebene Importverbindung wurde geändert. Autoimport wurde angehalten.')
-                if (not self.scans.state.get('running') or self.scans.state.get('kind') != 'qui_search'
-                        or self.scans.state.get('library', library) != library):
+                state = self.scans.state
+                reserved = (state.get('kind') == 'qui_search' if self._scheduled_instance is None else
+                            state.get('kind') == 'scan' and state.get('phase') == 'qui_auto_import'
+                            and state.get('scheduled_instance') == self._scheduled_instance
+                            and self.store.library == library)
+                if not state.get('running') or not reserved or state.get('library', library) != library:
                     raise ClientError('Autoimport benötigt den reservierten Suchvorgang.')
 
         def report(update):
@@ -564,7 +616,7 @@ class TorrentImportManager:
             metadata = parse_torrent(torrent_bytes)
             if library == 'sonarr' and (verified_hash != metadata['infohash'] or not metadata['tracker_domains']):
                 raise ClientError('Der Torrent entspricht nicht dem bestätigten Sonarr-Treffer.')
-            tags = library_tags.import_tags(self.scans, library, tags)
+            tags = library_tags.import_tags(self, library, tags)
             selection.update(category=category, tags=tags, infohash=metadata['infohash'])
             guarded_binding()
             existing = self._validate_qbit(selection, allow_existing=True)
@@ -577,6 +629,8 @@ class TorrentImportManager:
                 plan = prepare_import(config, self.store, movie_id, torrent_bytes, save_path, category,
                                       list(tags), report, cancel, **options)
                 _check_cancel(cancel)
+                if self._scheduled_instance is not None and plan.get('missing_files'):
+                    raise ClientError('Beim Auto-Import müssen auch alle Begleitdateien bestätigt sein.')
                 if library == 'sonarr':
                     sources = sorted(f['source'] for f in plan['files'] if f['kind'] == 'video')
                     if (plan.get('library') != library or plan.get('series_scope') != series_scope

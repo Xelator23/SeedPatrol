@@ -375,6 +375,56 @@ test('Sonarr file tiles use actual episode numbers, keep double episodes togethe
   assert.doesNotMatch(text(render(result, null, null, { library: 'radarr' })), /✓|S02E/);
 });
 
+test('Sonarr groups NFOs below the videos and remembers only the selected file across refreshes', () => {
+  const files = Array.from({ length: 8 }, (_, i) => {
+    const bytes = i === 6 ? 514 : i === 7 ? 507 : 498;
+    return [row('nfo', 'verified', bytes, bytes, 'renamed', 1, i + 1),
+      { ...video, ordinal: i + 1, season: 2, episode_numbers: [i + 1] }];
+  }).flat();
+  const result = candidate(...files);
+  Object.assign(result.verification, { status: 'matched', film_complete: true });
+  result.id = 'nfo-tiles';
+  const live = () => render(result, { movie_id: 1 }, { job_id: 'pack', library: 'sonarr' });
+  const groups = card => descendants(card).filter(n => n.className === 'series-file-grid');
+  const visible = card => descendants(card).filter(n => n.tag === 'li' && !n.hidden).map(text);
+  const card = live();
+  assert.match(text(card), /16 von 16 Dateien · 100 %/);
+  const [episodes, nfos] = groups(card);
+  assert.equal(episodes.children.length, 8);
+  assert.deepEqual(nfos.children.map(text), Array.from({ length: 8 }, (_, i) => '✓ NFO ' + (i + 1)));
+  assert.deepEqual(visible(card), []);
+  episodes.children[0].click();
+  assert.match(visible(card)[0], /^E01 Bestätigt/);
+  nfos.children[0].click();
+  assert.deepEqual(visible(card), ['NFO 1 Bestätigt 498 Byte Mediathek · anderer Dateiname · 1 Kandidat']);
+  const refreshed = live();
+  assert.deepEqual(visible(refreshed), visible(card));
+  const seventh = groups(refreshed)[1].children[6];
+  seventh.click();
+  assert.deepEqual(visible(refreshed), ['NFO 7 Bestätigt 514 Byte Mediathek · anderer Dateiname · 1 Kandidat']);
+  seventh.click();
+  assert.deepEqual(visible(refreshed), []);
+  assert.equal(groups(render(result, null, null, { library: 'radarr' })).length, 0);
+});
+
+test('Archived NFO tiles keep their own numbering, warn about missing files and leave subtitles visible', () => {
+  const result = candidate({ ...video, season: 3, episode_numbers: [7] },
+    row('nfo', 'size_mismatch', 41, 0, 'none'), row('nfo', 'missing', 48, 0, 'none', 0, 2),
+    { ...video, ordinal: 2, season: 3, episode_numbers: [11] }, row('subtitle', 'verified', 20, 20, 'library'));
+  const card = render(result, null, null, { library: 'sonarr' });
+  const [episodes, nfos] = descendants(card).filter(n => n.className === 'series-file-grid');
+  assert.deepEqual(episodes.children.map(text), ['✓ E07', '✓ E11']);
+  assert.deepEqual(nfos.children.map(text), ['✕ NFO 1', '? NFO 2']);
+  assert.equal(nfos.children[0].title, 'NFO 1 · Größe weicht ab');
+  assert.equal(nfos.children[1].title, 'NFO 2 · Fehlt');
+  nfos.children[1].click();
+  assert.deepEqual(descendants(card).filter(n => n.tag === 'li' && !n.hidden).map(text),
+    ['NFO 2 Fehlt 48 Byte 0 Kandidaten', 'Untertitel Bestätigt 20 Byte Mediathek · 1 Kandidat']);
+  const single = render(candidate(video, row('nfo', 'missing', 48, 0, 'none', 0)), null, null, { library: 'sonarr' });
+  assert.match(text(single), /NFO Fehlt 48 Byte/);
+  assert.equal(descendants(single).some(n => n.className === 'series-file-grid'), false);
+});
+
 test('Sonarr keeps imports blocked on a partial pack, including an archived result', () => {
   const result = candidate(video, row('video', 'partial', 500, 300, 'library', 1, 2),
     row('sample', 'ambiguous', 100, 0, 'none', 2));

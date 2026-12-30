@@ -457,11 +457,8 @@ def create_app(config=None, store=None, scanner=None):
                 library = proof['title']['library']
                 if not any(r['id'] == proof['targets'][library] for r in next_registry['instances'][library]):
                     return jsonify(error='Diese Instanz hat noch offene SeedVault-Übernahmen. Bitte zuerst abschließen.'), 409
-            if switching:
-                imports._check_journals()
-                if (imports._blocked or repairs.public().get('blocked')
-                        or any(row.get('library', 'radarr') == data['library'] for row in imports._pending_imports)):
-                    return jsonify(error='Bitte zuerst die offene Reparatur oder den Import dieser Instanz klären.'), 409
+            if switching and (repairs.public().get('blocked') or not imports.can_switch(updated, data['library'])):
+                return jsonify(error='Bitte zuerst die offene Reparatur oder den Import dieser Instanz klären.'), 409
             try:
                 store.set_settings(settings_values(updated), instance_registry=next_registry,
                                    discard_instances=discard)

@@ -30,6 +30,10 @@ class JournalError(ClientError):
         self.movie_blocked = self.safe_to_continue = False
 
 
+class JournalRootMismatch(JournalError):
+    """The active Arr root cannot validate this receipt. Another instance may own it."""
+
+
 def _digest(value):
     return hashlib.sha256(json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
 
@@ -136,9 +140,13 @@ def _validate(config, value, name):
     if value['state'] != 'uncertain' and value['global_blocked'] is not True:
         raise JournalError('Ein aktives Importjournal wurde nicht abschließend eingeordnet; weitere Importe bleiben gesperrt.')
     library = value.get('library', 'radarr')
-    _, movie_root, torrent_root = _roots(config, library)
-    if value['roots_id'] != journal_identity(config, library)['roots_id']:
+    if ((library == 'sonarr' and not config.series_root)
+            or value['roots_id'] != journal_identity(config, library)['roots_id']):
+        if not value['global_blocked']:
+            raise JournalRootMismatch('Offenes Importjournal für einen anderen Medienordner. '
+                                      f'Zur passenden {library.capitalize()}-Instanz wechseln und den Import prüfen.')
         raise JournalError('Die freigegebenen Ordner stimmen nicht mit einem offenen Importjournal überein.')
+    _, movie_root, torrent_root = _roots(config, library)
     save = _path(value.get('save_path'))
     if save != torrent_root:
         _path(str(save), torrent_root)

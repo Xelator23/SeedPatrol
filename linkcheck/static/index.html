@@ -421,12 +421,15 @@
               <div class="automation-intro">
                 <div>
                   <h2>Automatische Scans</h2>
-                  <p class="small muted">SeedPatrol prüft die Quellen nacheinander, auch bei geschlossenem Browser. Die gewählten Aktionen laufen nur nach einem geplanten Scan der jeweiligen Instanz.</p>
+                  <p class="small muted">SeedPatrol prüft die Instanzen nacheinander, auch bei geschlossenem Browser. Die gewählten Aktionen laufen nur nach einem vollständigen geplanten Scan.</p>
                 </div>
                 <label>Zeitzone für alle Zeitpläne
                   <input id="automation-timezone" list="automation-zones" required maxlength="100" placeholder="Europe/Berlin" spellcheck="false">
                   <datalist id="automation-zones"></datalist>
                 </label>
+              </div>
+              <div class="automation-line automation-columns" aria-hidden="true">
+                <span>Instanz</span><span>Zeitplan</span><span>Cross-Seed-Suche</span><span>Auto-Import</span>
               </div>
               <div id="automation-rows"></div>
               <p class="automation-note small muted" id="automation-interval-note" hidden>Ein neues Intervall beginnt beim Speichern. Nach einer Pause holt SeedPatrol einen verpassten Scan einmal nach.</p>
@@ -439,50 +442,80 @@
             <div id="automation-error" class="notice" role="alert" hidden></div>
           </form>
           <template id="automation-template">
-            <div class="automation-row" role="group">
-              <label class="settings-checkbox">
-                <input type="checkbox" role="switch" data-field="enabled">
-                <strong></strong>
-              </label>
-              <label>Prüfung
-                <select data-field="deep">
-                  <option value="false">Normaler Scan</option>
-                  <option value="true">SHA-Tiefenscan</option>
-                </select>
-              </label>
-              <label>Rhythmus
-                <select data-field="mode">
-                  <option value="daily">Täglich</option>
-                  <option value="interval">Intervall</option>
-                </select>
-              </label>
-              <label>Uhrzeit
-                <input type="time" data-field="time" required>
-              </label>
-              <label hidden>Stunden (1–168)
-                <input type="number" data-field="hours" min="1" max="168" step="1" required>
-              </label>
-              <div class="automation-status small muted">
-                <span class="automation-availability" hidden></span>
-                <span class="automation-next"></span>
-                <span class="automation-last"></span>
-                <p class="automation-report"></p>
+            <details class="automation-row" name="automation-instance">
+              <summary class="automation-line">
+                <span class="automation-name"><strong></strong></span>
+                <span class="automation-timing"></span>
+                <span class="automation-state automation-search"><span class="automation-caption">Suche</span><span></span></span>
+                <span class="automation-state automation-destination"><span class="automation-caption">Auto-Import</span><span></span></span>
+              </summary>
+              <div class="automation-editor">
+                <div class="automation-schedule">
+                  <label class="settings-checkbox">
+                    <input type="checkbox" role="switch" data-field="enabled">Zeitplan aktiv
+                  </label>
+                  <label>Prüfung
+                    <select data-field="deep">
+                      <option value="false">Normaler Scan</option>
+                      <option value="true">SHA-Tiefenscan</option>
+                    </select>
+                  </label>
+                  <label>Rhythmus
+                    <select data-field="mode">
+                      <option value="daily">Täglich</option>
+                      <option value="interval">Intervall</option>
+                    </select>
+                  </label>
+                  <label>Uhrzeit
+                    <input type="time" data-field="time" required>
+                  </label>
+                  <label hidden>Stunden (1–168)
+                    <input type="number" data-field="hours" min="1" max="168" step="1" required>
+                  </label>
+                </div>
+                <div class="automation-status small muted">
+                  <span class="automation-availability" hidden></span>
+                  <span class="automation-next"></span>
+                  <span class="automation-last"></span>
+                  <p class="automation-report"></p>
+                </div>
+                <div class="automation-followups">
+                  <label>
+                    <input type="checkbox" role="switch" data-field="auto_repair">
+                    <span>Hardlinks reparieren</span>
+                    <span class="small muted">Nur SHA-bestätigte Videokopien ersetzen. NFOs und Untertitel bleiben unverändert.</span>
+                    <span class="automation-hint small"></span>
+                  </label>
+                  <label>
+                    <input type="checkbox" role="switch" data-field="auto_search">
+                    <span>Cross-Seeds suchen</span>
+                    <span class="small muted">Qui prüft die ausgewählten Tracker. Treffer findest du in der History.</span>
+                    <span class="automation-hint small"></span>
+                  </label>
+                  <div class="automation-import">
+                    <label class="settings-checkbox">
+                      <span>Bestätigte Cross-Seeds automatisch hinzufügen</span>
+                      <input type="checkbox" role="switch" data-field="auto_import">
+                    </label>
+                    <p class="automation-import-hint small muted"></p>
+                    <div class="automation-options" hidden>
+                      <label>qBittorrent-Kategorie
+                        <select data-field="import_category" required disabled></select>
+                      </label>
+                      <div>
+                        <span class="automation-tag-label">qBittorrent-Tags · optional</span>
+                        <div class="automation-tags" role="group" aria-label="qBittorrent-Tags"></div>
+                        <p class="automation-rules small muted"></p>
+                      </div>
+                      <div class="automation-catalog">
+                        <span class="automation-catalog-status small" role="status"></span>
+                        <button class="button secondary automation-retry" type="button">Kategorien und Tags neu laden</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="automation-followups">
-                <label>
-                  <input type="checkbox" data-field="auto_search">
-                  <span>Cross-Seed-Suche</span>
-                  <span class="small muted">Qui sucht ohne automatischen Import. Treffer findest du in der History.</span>
-                  <span class="automation-hint small"></span>
-                </label>
-                <label>
-                  <input type="checkbox" data-field="auto_repair">
-                  <span>Hardlink-Reparatur</span>
-                  <span class="small muted">Ersetzt nur SHA-bestätigte Videokopien durch Hardlinks. NFOs und Untertitel bleiben unverändert. Schreibzugriff erforderlich.</span>
-                  <span class="automation-hint small"></span>
-                </label>
-              </div>
-            </div>
+            </details>
           </template>
           <form id="cross-repair-form" autocomplete="off">
             <fieldset id="cross-repair-fields" class="settings-section" disabled>

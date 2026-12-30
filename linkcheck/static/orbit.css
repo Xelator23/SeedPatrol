@@ -291,6 +291,7 @@ dialog::backdrop { background: var(--theme-backdrop); }
 .series-file-check > summary > :last-child { margin-left:auto; text-align:right }
 .series-file-check > .qui-verification-reason { padding:10px 12px 0 }
 .series-file-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; padding:10px 12px 12px }
+.series-file-grid[data-kind="nfo"] { border-top:1px solid var(--line) }
 .series-file-grid button {
   font:inherit; min-width:0; padding:5px 2px; border-radius:4px; background:var(--theme-good-bg);
   border:0; cursor:pointer; overflow-wrap:anywhere;

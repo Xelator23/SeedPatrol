@@ -32,7 +32,7 @@ Wähle die Serie und dann die Staffel. Bei „Echo im Eis“ ist Staffel 2 geöf
 
 ## Automatik
 
-In diesem Beispiel sucht Sonarr alle acht Stunden nach Cross-Seeds. In Radarr darf SeedPatrol nach dem nächtlichen SHA-Tiefenscan zusätzlich eindeutige Videokopien durch Hardlinks ersetzen. Beide Aktionen sind pro Instanz separat wählbar. Im [Handbuch](../handbuch.md#automatische-scans) findest du die Voraussetzungen und die einzelnen Schritte.
+In diesem Beispiel sucht Sonarr alle acht Stunden nach Cross-Seeds. Nur Radarr · 1080p darf nach dem nächtlichen SHA-Tiefenscan eindeutige Kopien durch Hardlinks ersetzen und bestätigte Treffer automatisch hinzufügen. Die aufgeklappte Zeile zeigt die Zielkategorie und beide ausgewählten Tags. Das [Handbuch](../handbuch.md#auto-import-nach-geplanter-suche) erklärt die Freigabe je Instanz.
 
 [![Automatik mit täglicher Uhrzeit, Stundenintervall und letztem Ergebnis](automation.png)](automation.png)
 

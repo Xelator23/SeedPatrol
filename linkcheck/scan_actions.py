@@ -4,10 +4,12 @@ from collections import Counter, defaultdict
 import logging
 import time
 
+from .clients import ClientError
 from .history import record_history
 from .qui_batch import MAX_ENTRIES
 from .qui_search_manager import run_scheduled_search
 from .repair_manager import run_scheduled_repairs
+from .scheduled_import import ScheduledImports
 from .tracker_groups import _hosts, _project_status
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,15 @@ class _InstanceStore:
 
     def active_instance(self, library):
         return self.instance if library == self.library else self._store.active_instance(library)
+
+    def instance_registry(self):
+        registry = self._store.instance_registry()
+        if registry is not None:
+            registry['active_instances'][self.library] = self.instance
+        return registry
+
+    def get_history(self, identity):
+        return self._store.get_history(identity, scheduled_owner=(self.library, self.instance))
 
     def snapshot(self, library='radarr'):
         return self._store.snapshot(library, instance_id=self.active_instance(library))
@@ -89,7 +100,7 @@ class ScanActions:
             search = 'Zuerst Qui mit API-Schlüssel und Zielinstanz einrichten.'
         elif groups and not groups.keys() <= self.search._mappings().keys():
             search = 'Allen ausgewählten Trackern einen Qui-Indexer zuordnen.'
-        return dict(repair_hint=repair, search_hint=search)
+        return dict(repair_hint=repair, search_hint=search, import_hint=search or repair)
 
     def repair_busy(self):
         with self.manager.lock:
@@ -139,6 +150,9 @@ class _Followup:
         if not batches:
             return 'Keine offenen Dateien für die Cross-Seed-Suche.', False
         searched = matches = failed = 0
+        pending = (ScheduledImports(self.config, self.store, self.scans, self.actions.imports)
+                   if self.row.get('auto_import') else None)
+        options = {'pending': pending} if pending is not None else {}
         total = sum(map(len, batches.values()))
         self.scans.progress(dict(phase='automation_search', detail='Cross-Seed-Suche vorbereiten',
                                  current=0, total=total, cancellable=True,
@@ -149,12 +163,36 @@ class _Followup:
                     return 'Cross-Seed-Suche wegen geänderter Einstellungen beendet.', True
                 counts = run_scheduled_search(self.config, self.store, self.scans, self.library,
                                               ids[start:start + MAX_ENTRIES], list(trackers),
-                                              offset=searched, total=total)
+                                              offset=searched, total=total, **options)
                 searched += counts['searched']
                 matches += counts['matches']
                 failed += counts['failed']
         hits = '1 bestätigter Treffer' if matches == 1 else f'{matches} bestätigte Treffer'
-        return f'Cross-Seed-Suche · {searched} geprüft, {hits}, {failed} unvollständig.', bool(failed)
+        report = f'Cross-Seed-Suche · {searched} geprüft, {hits}, {failed} unvollständig.'
+        incomplete = bool(failed or searched != total)
+        if pending is None:
+            return report, incomplete
+        # A match in an early batch must never trigger writes before the last
+        # tracker/series has completed successfully.
+        if incomplete:
+            return report + ' Auto-Import wegen unvollständiger Suche ausgelassen.', True
+        if self.actions.repair_busy():
+            return report + ' Auto-Import wegen offener Vorgänge ausgelassen.', True
+
+        def allowed():
+            return (self._allowed('auto_import') and self.enabled('auto_search')
+                    and self.actions.search._mappings() == self.mappings)
+
+        try:
+            message, partial = pending.execute(self.row, allowed)
+        except Exception as error:
+            logger.error('Scheduled import failed (%s)', type(error).__name__)
+            reason = str(error) if isinstance(error, ClientError) else 'Importeinstellungen und Verbindung prüfen.'
+            message, partial = 'Auto-Import angehalten. ' + pending._safe(reason, 300), True
+        if partial:
+            record_history(self.store, dict(kind='import', library=self.library, status='error',
+                title='Automatik · Cross-Seed-Import', summary=message, details=dict(scope='library')), self.config)
+        return report + ' ' + message, partial
 
     def run(self, snapshot):
         if (snapshot.get('complete') is not True or snapshot.get('requires_rescan')

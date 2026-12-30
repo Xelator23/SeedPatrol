@@ -72,6 +72,85 @@ class ImportRecoveryApplicationTests(unittest.TestCase):
         self.join()
         return response
 
+    def switch(self, identity, library='radarr'):
+        response = self.client.post('/api/instances/switch', headers=self.headers,
+                                    json={'library': library, 'id': identity})
+        if response.status_code == 200:
+            self.headers['X-SeedPatrol-Revision'] = response.json['instance_revision']
+        return response.status_code
+
+    def inactive_receipt(self):
+        # A scheduled scan of the default library finishes while 4K is open.
+        self.path.unlink()
+        other = Path(self.config.data_root) / '4k'
+        other.mkdir()
+        rows = [dict(id='default', name='HD'),
+                dict(name='4K', radarr_url='http://4k.example', radarr_public_url='',
+                     radarr_api_key='4k-secret', movie_root=str(other))]
+        saved = self.client.put('/api/settings', headers=self.headers, json={'instances': {'radarr': rows}})
+        self.assertEqual(saved.status_code, 200, saved.json)
+        self.headers['X-SeedPatrol-Revision'] = saved.json['instance_revision']
+        other_id = saved.json['instances']['radarr'][1]['id']
+        self.assertEqual(self.switch(other_id), 200)
+        self.save_receipt()
+        return other_id
+
+    def test_switch_to_the_inactive_owner_before_explicit_recovery(self):
+        other_id = self.inactive_receipt()
+        state = self.manager.public()
+        self.assertTrue(state['blocked'])
+        self.assertIn('Radarr-Instanz', state['error'])
+        self.assertEqual(state['pending_imports'], [])
+        self.assertEqual(self.recover().status_code, 409)
+        self.assertEqual(self.switch(other_id), 409)
+        self.assertEqual(self.switch('default'), 200)
+        state = self.manager.public()
+        self.assertFalse(state['blocked'])
+        self.assertEqual([r['id'] for r in state['pending_imports']], [self.receipt['id']])
+        self.assertEqual(self.switch(other_id), 409)
+        self.executor.assert_not_called()
+        self.assertEqual(self.recover().status_code, 202)
+        self.assertEqual(self.executor.call_args.args[0].movie_root, self.config.movie_root)
+        self.assertEqual(self.switch(other_id), 200)
+
+    def test_instance_switch_revalidates_all_receipts_and_preserves_real_blocks(self):
+        other_id = self.inactive_receipt()
+        with patch.object(self.manager, '_blocked', True):
+            self.assertEqual(self.switch('default'), 409)
+        with patch.object(self.manager.repairs, 'public', return_value={'blocked': True}):
+            self.assertEqual(self.switch('default'), 409)
+        second = self.path.with_name('b' * 32 + '.json')
+        for change in [dict(connection_id='b' * 64), dict(files=[]), dict(global_blocked=True),
+                       dict(state='start_pending', global_blocked=True)]:
+            with self.subTest(change=change):
+                second.write_text(json.dumps(dict(self.receipt, id=second.stem, **change)), encoding='utf-8')
+                # Restart with the other library selected to test each failure independently.
+                self.app = create_app(self.config, self.store, scanner=lambda *a, **k: {})
+                self.client = self.app.test_client()
+                self.assertEqual(self.switch('default'), 409)
+                self.assertEqual(self.store.active_instance('radarr'), other_id)
+        self.executor.assert_not_called()
+
+    def test_sonarr_receipt_when_the_selected_profile_has_no_series_root(self):
+        self.path.unlink()
+        series = Path(self.config.data_root) / 'anime'
+        series.mkdir()
+        rows = [dict(id='default', name='Standard'),
+                dict(name='Anime', sonarr_url='http://anime.example', sonarr_public_url='',
+                     sonarr_api_key='anime-secret', series_root=str(series))]
+        saved = self.client.put('/api/settings', headers=self.headers, json={'instances': {'sonarr': rows}})
+        self.assertEqual(saved.status_code, 200, saved.json)
+        self.headers['X-SeedPatrol-Revision'] = saved.json['instance_revision']
+        plan = dict(self.plan, library='sonarr', files=[dict(self.plan['files'][0], source=str(series / 'E01.mkv'))])
+        self.path, self.receipt = write_pending(replace(self.config, series_root=str(series)), plan)
+        self.receipt['phase'] = 'import_recheck'
+        self.save_receipt()
+        self.assertTrue(self.manager.public()['blocked'])
+        self.assertEqual(self.switch(saved.json['instances']['sonarr'][1]['id'], 'sonarr'), 200)
+        self.assertFalse(self.manager.public()['blocked'])
+        self.assertEqual(self.manager.public()['pending_imports'][0]['library'], 'sonarr')
+        self.executor.assert_not_called()
+
     def test_explicit_recovery_updates_pending_history_and_exact_movie(self):
         with patch('linkcheck.torrent_import_manager.execute_import') as add:
             self.assertEqual(self.recover().status_code, 202)

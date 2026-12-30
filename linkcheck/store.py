@@ -408,7 +408,7 @@ class Store(QuiTrackerStore):
             secrets.extend(self.instance_secrets())
             clean = sanitize_event(event, secrets)
             scoped = (clean['kind'] in ('seedvault', 'scan', 'sha')
-                      or scheduled and clean['kind'] in ('repair', 'qui'))
+                      or scheduled and clean['kind'] in ('repair', 'qui', 'import'))
             instance = self._write_instance(clean['library'], instance_id, allow_inactive=scoped)
             created_at = datetime.now(timezone.utc).isoformat()
             cursor = self.db.execute('INSERT INTO history(created_at,event,arr_instance) VALUES (?,?,?)',
@@ -456,11 +456,16 @@ class Store(QuiTrackerStore):
             return dict(items=items,
                         total=total, limit=limit, offset=offset)
 
-    def get_history(self, history_id):
+    def get_history(self, history_id, *, scheduled_owner=None):
         if type(history_id) is not int or not 1 <= history_id <= (1 << 63) - 1:
             raise ValueError('History ID must be a positive integer')
         with self.lock:
-            scope, args = self._history_scope()
+            if scheduled_owner is None:
+                scope, args = self._history_scope()
+            else:
+                library, instance = scheduled_owner
+                scope = "arr_instance=? AND json_extract(event, '$.library')=?"
+                args = (self._write_instance(library, instance), library)
             row = self.db.execute('SELECT id,created_at,event FROM history WHERE id=? AND ' + scope,
                                   (history_id, *args)).fetchone()
             return dict(json.loads(row['event']), id=row['id'], created_at=row['created_at']) if row else None
