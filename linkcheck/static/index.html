@@ -778,6 +778,22 @@
         </label>
         <small class="muted">Ändert nur die Anzeige.</small>
       </div>
+      <template id="series-release-summary">
+        <summary>
+          <span class="series-result-name"></span>
+          <span class="series-release-line">
+            <span class="series-release-meta">
+              <span class="series-release-indexer"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="9" r="2"/><path d="M8 5a5.7 5.7 0 0 0 0 8m8-8a5.7 5.7 0 0 1 0 8M5 2a10 10 0 0 0 0 14M19 2a10 10 0 0 1 0 14m-7-5-4 11m4-11 4 11"/></svg></span>
+              <span class="series-release-size"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="12" width="20" height="8" rx="2"/><path d="M2 14l3-9h14l3 9M6 16h1m3 0h1"/></svg></span>
+              <span class="series-release-seeders"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 17V3m-6 6 6-6 6 6M4 16v4h16v-4"/></svg></span>
+            </span>
+          </span>
+        </summary>
+      </template>
+      <template id="series-release-icons">
+        <svg class="series-release-lock" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+        <svg class="series-release-warning" aria-hidden="true" viewBox="0 0 24 24"><path d="m10.25 4-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.75-3l-8-14a2 2 0 0 0-3.5 0ZM12 9v4m0 4v.1"/></svg>
+      </template>
       <section id="qui-series-results" aria-label="Sonarr-Suchergebnis nach Trefferart" hidden>
         <div class="series-result-line series-result-head" aria-hidden="true"><span>Trefferart</span><span>Gruppen</span><span>Kandidaten</span><span>Bestätigt</span></div>
         <button type="button" class="series-result-line" data-kind="pack" aria-controls="qui-pack-rows" aria-expanded="true">

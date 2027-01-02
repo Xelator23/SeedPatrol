@@ -159,6 +159,21 @@ class ScheduledSeriesTests(unittest.TestCase):
 
     def test_real_scan_and_verified_pack_use_one_queue_and_link_all_episodes(self):
         series.SeriesFlowTests.setUp(self)
+        self.import_scheduled_pack()
+        self.search.search_tv.assert_called_once()
+
+    def test_scheduled_season_pack_links_uncovered_special_once_without_episode_fallback(self):
+        series.SeriesFlowTests.setUp(self)
+        series.SeriesFlowTests.season_with_special(self)
+        self.search.search_tv.side_effect = lambda show, indexers, season, episode: (
+            deepcopy(self.search.response) if (season, episode) == (1, None)
+            else dict(complete=True, candidates=[]))
+        self.import_scheduled_pack()
+        requests = [c.args[2:] for c in self.search.search_tv.call_args_list]
+        self.assertIn((1, None), requests)
+        self.assertTrue(all(episode is None for season, episode in requests), requests)
+
+    def import_scheduled_pack(self):
         self.app.extensions['linkcheck_qui_search'].save_mappings({'tracker.example': [11]})
         self.store.set_preferences(['tracker.example'], 'any')
         destination = self.torrents / 'TV'
@@ -188,7 +203,6 @@ class ScheduledSeriesTests(unittest.TestCase):
         self.enterContext(patch('linkcheck.torrent_import_fs._RECHECK_TIMEOUT', 2))
         row = schedule(self.app, 'sonarr:default', 'TV', ['serie'])
         self.assertIn('1 hinzugefügt', row['last_report'], row)
-        self.search.search_tv.assert_called_once()
         self.qbit.add_torrent_stopped.assert_called_once()
         self.qbit.start_import.assert_called_once_with(meta['infohash'])
         for file, item in zip(self.files, meta['files']):

@@ -19,7 +19,7 @@ from .history import _SECRETS, _text, record_history, sanitize_candidate_verific
 from .qui_batch import validate_batch_movie_ids
 from .qui_search_client import MAX_RATE_RETRIES, QuiRateLimitError, QuiSearchClient
 from .candidate_files import kind_of
-from .series_scope import in_scope, validate_series_scope
+from .series_scope import in_scope, pack_in_scope, validate_series_scope
 from .series_search import SeriesSearch, episode_numbers
 from .sonarr import SonarrClient
 from .srrdb_repair import verified_replacement
@@ -216,7 +216,8 @@ class QuiSearchManager:
             finally:
                 client.close()
 
-    def _selection(self, movie_ids, tracker_ids, library='radarr', series_scope=None, episode_only=None, packs_only=False):
+    def _selection(self, movie_ids, tracker_ids, library='radarr', series_scope=None, episode_only=None, packs_only=False,
+                   *, verified_pack=False):
         movie_ids = validate_batch_movie_ids(movie_ids)
         if series_scope is not None:
             series_scope = validate_series_scope(series_scope)
@@ -242,8 +243,11 @@ class QuiSearchManager:
                 old[row['id']].append(row)
         if any(len(old[identity]) != 1 or not old[identity][0].get('path') for identity in movie_ids):
             raise ClientError('Jede ausgewählte Videodatei muss eindeutig in der Auswertung vorhanden sein.')
-        if series_scope and any(not in_scope(old[identity][0], series_scope) for identity in movie_ids):
-            raise ClientError('Die Auswahl enthält Folgen außerhalb der gewählten Serie oder Staffel.')
+        if series_scope:
+            rows = [old[identity][0] for identity in movie_ids]
+            valid = pack_in_scope(rows, series_scope) if verified_pack else all(in_scope(row, series_scope) for row in rows)
+            if not valid:
+                raise ClientError('Die Auswahl enthält Folgen außerhalb der gewählten Serie oder Staffel.')
         scanned = defaultdict(list)
         if library == 'sonarr' and not episode_only:
             shows = {old[identity][0]['series_id'] for identity in movie_ids}
@@ -1568,7 +1572,7 @@ class QuiSearchManager:
                 if scope['library'] == 'sonarr' and not ref.get('verified_hash'):
                     raise ClientError('Dieser Sonarr-Treffer ist noch nicht bestätigt.')
                 selection = self._selection(ref.get('episode_files') or [ref['movie_id']], scope['tracker_ids'],
-                                            scope['library'], ref.get('series_scope'))
+                                            scope['library'], ref.get('series_scope'), verified_pack=bool(ref.get('series_scope')))
                 self._proof(selection, client)
                 data, metadata = self._download_reference(client, job_id, candidate_id, ref)
                 if scope['library'] == 'sonarr':

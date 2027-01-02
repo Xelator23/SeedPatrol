@@ -1,4 +1,4 @@
-# SeedPatrol 1.2.19 · Handbuch
+# SeedPatrol 1.2.20 · Handbuch
 
 [Zur Projektübersicht](../README.md) · [Screenshots](screenshots/README.md)
 
@@ -26,7 +26,7 @@ Wähle für den Container entweder [Docker Compose](#docker-compose) oder die [U
 ghcr.io/xelator23/seedpatrol:latest
 ```
 
-In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.19` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
+In der Compose-Datei oder im Feld **Repository** der Unraid-Vorlage wählst du den Tag hinter dem Doppelpunkt. `latest` liefert die aktuelle Freigabe, `1.2.20` eine feste Version und `sha-<vollständige öffentliche Commit-ID>` den [genauen Stand einer Freigabe](#image-prüfen). Die Versionshinweise findest du unter [GitHub-Releases](https://github.com/Xelator23/SeedPatrol/releases), die verfügbaren Tags auf der [Paketseite](https://github.com/Xelator23/SeedPatrol/pkgs/container/seedpatrol).
 
 Der Container läuft als Benutzer `99:100` und braucht Lesezugriff auf die Medien sowie Schreibzugriff auf `/config`. Passe die Beispielpfade und die Hostnamen unter `.example` an deinen Server an.
 
@@ -434,11 +434,13 @@ Wenn Sonarr eine **TVDB-ID** liefert und der Qui-Indexer die Suche damit unterst
 
 Fehlt die ID oder die Unterstützung dafür, sucht SeedPatrol per Titel. Das gilt auch, wenn eine vollständige ID-Suche auf einem Indexer keine Kandidaten des angefragten Typs liefert und dieser Indexer die Titelsuche unterstützt. SeedPatrol versucht zuerst den deutschen Titel aus Sonarr, sofern vorhanden, und bei Bedarf den Serientitel. Bei einer einzelnen Serie zeigt **Seriensuche** im Suchdialog die verwendete ID und die tatsächlich angefragten Titel.
 
-**Staffelpack** kennzeichnet einen bestätigten Torrent mit mehreren Videodateien einer Staffel. **Serienpack** steht für mehrere Staffeln. Ein Paket kann auch nur einen Teil der Staffel enthalten. Eine Doppelfolge in einer Datei zählt als eine Videodatei. Der gemeinsame Pakettreffer steht einmal in der History.
+Ein **Staffelpack** enthält mehrere Videodateien einer Staffel und kann zusätzlich Specials derselben Serie enthalten. Ein **Serienpack** umfasst mehrere reguläre Staffeln. Ein Paket kann auch nur einen Teil der Staffel enthalten. Eine Doppelfolge in einer Datei zählt als eine Videodatei. Der gemeinsame Pakettreffer steht einmal in der History.
+
+Liegt etwa `Nordlicht.S00E01.mkv` im Torrent zusammen mit zwölf Folgen im Ordner `Nordlicht.S01`, darf das Special in deiner Mediathek unter `Specials/` liegen. SeedPatrol ordnet es über die Episodennummer in Sonarr zu und prüft alle 13 Videos gegen die Torrent-Prüfsummen. Fehlt das Special im Scan, ist die Zuordnung mehrdeutig oder weicht der Inhalt ab, bleibt der Import gesperrt. Beim Import legt SeedPatrol die Hardlinks in der Ordnerstruktur des Torrents an. Die Dateien in der Mediathek bleiben an ihrem Platz.
 
 Im **Suchergebnis** zeigen die aufklappbaren Zeilen **Staffelpacks** und **Episoden**, wie viele Treffer die jeweilige Suche geliefert hat. Eine Gruppe umfasst die Kandidaten einer Staffelabfrage oder einer Episodendatei. Findet die Suche zum Beispiel sieben Releases für eine Staffel, zählt das als eine Gruppe mit sieben Kandidaten. Unter **Bestätigt** siehst du, wie viele davon die Inhaltsprüfung bestanden haben.
 
-Klappe die Staffel und das gewünschte Release auf. Unter [**Dateiprüfung**](screenshots/sonarr-dateipruefung.png) hat jede Videodatei eines Pakets eine Kachel. Ein grüner Haken bestätigt die Datei. Klicke auf eine Kachel, um Größe, Quelle und Prüfstatus zu sehen. Eine Doppelfolge wie **E05–E06** belegt eine Kachel. Fehlt die sichere Zuordnung, steht dort zum Beispiel **Datei 2**.
+Klappe die Staffel auf. Schon bei geschlossenem Release siehst du den vollständigen Namen und den Prüfstatus. Öffne das Release für die Details. Unter [**Dateiprüfung**](screenshots/sonarr-dateipruefung.png) stehen reguläre Folgen und Specials in getrennten Gruppen. Ein grüner Haken bestätigt die Datei. Klicke auf eine Kachel, um Größe, Quelle und Prüfstatus zu sehen. Eine Doppelfolge wie **E05–E06** belegt eine Kachel. Fehlt die sichere Zuordnung, steht dort zum Beispiel **Datei 2**.
 
 Bei Paketen mit mehreren Videodateien stehen die NFOs als eigene Kacheln unter den Episoden. **NFO 2** ist die zweite NFO in der Reihenfolge des Torrents. Die Nummer sagt nichts über die zugehörige Folge aus. Klicke auf eine NFO, um Größe, Quelle und Prüfstatus zu sehen. Wenn du eine andere Kachel öffnest, schließen sich die bisherigen Details.
 
@@ -462,7 +464,7 @@ Bei einer Sammelsuche kann ein vollständiges Staffelpack auch bereits verknüpf
 
 ### Serie oder Staffel importieren
 
-Über **.torrent hinzufügen** wählst du eine Datei für die Serie oder Staffel aus. Du musst keine Folge vorab bestimmen. In der Serienansicht kann der Torrent auch mehrere Staffelordner umfassen. In der Staffelansicht müssen alle Videos aus dieser Staffel stammen.
+Über **.torrent hinzufügen** wählst du eine Datei für die Serie oder Staffel aus. Du musst keine Folge vorab bestimmen. In der Serienansicht kann der Torrent auch mehrere Staffelordner umfassen. In der Staffelansicht akzeptiert SeedPatrol zusätzlich eindeutig nummerierte Specials derselben Serie, wenn mindestens eine Videodatei der gewählten Staffel enthalten ist.
 
 SeedPatrol ordnet jede Episodendatei der passenden Sonarr-Folge zu und prüft ihren Inhalt. Samples zählen separat und erhöhen die Folgenzahl nicht. Fehlende, mehrdeutige oder abweichende Videos verhindern die Übernahme des Pakets. Der Plan zeigt die Quellen und Ziele inklusive Begleitdateien. Erst nach deiner Bestätigung werden die Dateien erneut geprüft und die Hardlinks angelegt. Eine **Reparatur** an einer Episode ersetzt ausschließlich die gewählte Videodatei unter ihrem bisherigen Namen. NFOs und Untertitel im gemeinsamen Staffelordner bleiben dabei unverändert.
 
@@ -854,11 +856,11 @@ Auf unserem eigenen Build-Rechner laufen die Python- und JavaScript-Tests vor de
 
 Für die Freigabe vergleicht der Build-Rechner Programmcode, Abhängigkeiten und Build-Dateien mit dem öffentlichen Commit. Er prüft außerdem, ob Docker Compose und das Unraid-Template auf `ghcr.io/xelator23/seedpatrol:latest` verweisen. Erst wenn der Commit-Tag und der Versions-Tag denselben Digest wie das getestete Image haben, wechselt `latest` auf dieses Image. Bei Abweichungen bleibt `latest` unverändert.
 
-Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.19.
+Mit Docker Buildx kannst du die Tags vergleichen, ohne einen Container zu starten. Ersetze den Platzhalter in der letzten Zeile durch die vollständige öffentliche Commit-ID der Version 1.2.20.
 
 ```bash
 docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:latest
-docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.19
+docker buildx imagetools inspect ghcr.io/xelator23/seedpatrol:1.2.20
 docker buildx imagetools inspect "ghcr.io/xelator23/seedpatrol:sha-<Commit-ID>"
 ```
 

@@ -120,6 +120,53 @@ class SeriesMatchTests(unittest.TestCase):
         with self.assertRaises(ClientError):
             self.scoped(self.pack, 0)
 
+    def add_special(self):
+        row = self.episode(9, [3], self.folder.parent / 'Specials' / 'Bonus.mkv', b'bonus')
+        row['season'] = row['episodes'][0]['season'] = 0
+        row['episodes'][0]['id'] = 900
+        self.library.append(row)
+        return row
+
+    def test_explicit_special_and_its_companions_keep_original_paths(self):
+        special = self.add_special()
+        folder = Path(special['movieFile']['path']).parent
+        (folder / 'Bonus.nfo').write_bytes(b'extra')
+        (folder / 'Bonus.de.srt').write_bytes(b'de')
+        (self.folder / 'Eisbruch.nfo').write_bytes(b'other')
+        for token in ('S00E03', '0x03'):
+            for season in (2, None):
+                with self.subTest(token=token, season=season):
+                    base = f'Bonus.Nordlicht.{token}'
+                    items = [(base + '.mkv', b'bonus'), (base + '.nfo', b'extra'),
+                             ('Subs/' + base + '.de.srt', b'de'), self.pack[1], ('Release.S02E03.nfo', b'other')]
+                    files, missing = self.scoped(items, season, name='Nordlicht.S02')
+                    self.assertFalse(missing)
+                    self.assertEqual([f['relative_path'] for f in files], ['Nordlicht.S02/' + p for p, _ in items])
+                    self.assertEqual([Path(f['source']).parent for f in files], [folder] * 3 + [self.folder] * 2)
+
+    def test_special_cannot_override_contradictory_episode_or_regular_season(self):
+        self.add_special()
+        for path in ('S01/Show.S00E03.mkv', 'S02E03/Show.S00E03.mkv', 'Show.S00E03.S01E03.mkv',
+                     'Show.S01E03.mkv', 'Show.S00E04.mkv', 'Show.S00E03.S00E04.mkv'):
+            with self.subTest(path=path), self.assertRaises(ClientError):
+                self.scoped(self.pack + [(path, b'bonus')], 2, name='Nordlicht.S02')
+        with self.assertRaises(ClientError):
+            self.scoped([('Show.S00E03.mkv', b'bonus')], 2, name='Nordlicht.S02')
+        with self.assertRaises(ClientError):
+            self.scoped(self.pack + [('Show.S00E03.mkv', b'bonus')], 2, name='Nordlicht.S01')
+
+    def test_wrong_special_bytes_block_match_even_if_size_and_episode_number_match(self):
+        self.add_special()
+        library = [dict(row, path=str(self.folder.parent)) for row in self.library]
+        saved = [dict(row, path=row['movieFile']['path']) for row in library]
+        items = [self.pack[1], ('Show.S00E03.mkv', b'first')]
+        result = verify_candidate(self.config, bencode(metainfo(items, name='Show.S02')), library[0],
+                                  library, self.path, None, self.cancel, series=True, series_scope=dict(series_id=18, season=2),
+                                  selected_ids={self.first['id']}, scanned_series=saved)
+        self.assertEqual(result['status'], 'mismatch')
+        self.assertNotIn('episode_files', result)
+        self.assertEqual(result['diagnostics']['files'][1]['season'], 0)
+
     def test_foreign_mixed_missing_and_duplicate_episodes_block_scoped_release(self):
         self.add_season_one()
         for season, videos in ((2, [('S01/E03.mkv', b'pilot')]), (1, self.pack),

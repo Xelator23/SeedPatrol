@@ -663,6 +663,76 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertEqual(job['movies'][0]['candidates'][0]['episode_count'], 2)
         self.assertNotIn('Staffelpack', verification['reason'])
 
+    def season_with_special(self):
+        # All files have the same size, including S00E01 and S01E01.
+        template, self.files, self.content = self.files[0], [], []
+        root = self.tv / 'Nordlicht'
+        names = []
+        for i in range(13):
+            season, number = (1, i) if i else (0, 1)
+            code = f'S{season:02}E{number:02}'
+            video = root / ('Season 01' if season else 'Specials') / f'Nordlicht - {code}.mkv'
+            video.parent.mkdir(exist_ok=True)
+            content = f'Episode {code}'.encode()
+            video.write_bytes(content)
+            self.content.append(content)
+            names.append(f'Original.{code}.1080p.mkv'.encode())
+            self.files.append(dict(template, id=i + 1, season=season, title=f'Nordlicht {code}',
+                movieFile=dict(id=i + 1, path=str(video), size=len(content)),
+                episodes=[dict(id=i + 1, number=number, season=season, title=code)]))
+        self.api.library.side_effect = lambda **kwargs: dict(files=deepcopy(self.files), series_count=1,
+            episode_count=len(self.files), excluded_no_file=0, no_file_episodes=[])
+        self.search.data = season_torrent(self.content, names, name=b'Original.S01.1080p')
+        self.search.response['candidates'][0]['title'] = 'Nordlicht S01 1080p'
+
+    def prepare_season_with_special(self):
+        self.season_with_special()
+        job = self.start_search(list(range(2, 14)), series_scope=dict(series_id=88, season=1))
+        candidate = job['movies'][0]['candidates'][0]
+        check = candidate['verification']
+        self.assertEqual(check['status'], 'matched', check)
+        self.assertEqual((check['season_count'], check['video_count']), (1, 13))
+        self.assertTrue(check['complete'])
+        self.assertEqual([(r['season'], r['episode_numbers']) for r in check['diagnostics']['files']],
+                         [(0, [1])] + [(1, [n]) for n in range(1, 13)])
+        self.assertEqual(job['movies'][0]['pack_title'], 'Nordlicht · Staffel 1')
+        self.search.search_tv.assert_called_once_with({'title': 'Nordlicht'}, [11], 1, None)
+        self.qbit.torrent_by_hash.return_value = None
+        save = self.torrents / 'TV'
+        self.post('/api/qui/search/import', dict(job_id=job['job_id'], candidate_id=candidate['id'],
+                  save_path=str(save), category='TV', tags=[]))
+        plan = self.client.get('/api/state').json['torrent_import']['plan']
+        self.assertIsNotNone(plan, self.worker.state)
+        self.assertEqual(len(plan['files']), 13)
+        self.assertEqual(plan['movie_id'], 2)
+        self.assertIn('Staffelpack mit 13 Videodateien, davon 1 Special', plan['warnings'][0])
+        self.assertFalse(save.exists())
+        return plan, save
+
+    def test_season_pack_links_special_from_own_folder_in_original_torrent_order(self):
+        plan, save = self.prepare_season_with_special()
+        self.apply_verified_pack(plan, save)
+        special = self.tv / 'Nordlicht' / 'Specials' / 'Nordlicht - S00E01.mkv'
+        self.assertTrue(special.samefile(save / 'Original.S01.1080p' / 'Original.S00E01.1080p.mkv'))
+
+    def test_special_reassigned_after_preview_blocks_entire_season_import(self):
+        plan, save = self.prepare_season_with_special()
+        self.files[0]['episodes'][0]['id'] = 999
+        self.post('/api/torrent-import/apply', {'plan_id': plan['id']})
+        self.assertEqual(self.worker.state['phase'], 'error', self.worker.state)
+        self.qbit.add_torrent_stopped.assert_not_called()
+        self.assertFalse(save.exists())
+
+    def test_unlisted_special_on_disk_cannot_authorize_import_of_season_pack(self):
+        self.season_with_special()
+        self.files.pop(0)  # S00E01 still exists on disk but Sonarr no longer lists it.
+        job = self.start_search(list(range(2, 14)), series_scope=dict(series_id=88, season=1), packs_only=True)
+        candidate = job['movies'][0]['candidates'][0]
+        self.assertEqual(candidate['verification']['status'], 'unverifiable')
+        self.assertIn('S00E01', candidate['verification']['reason'])
+        self.assertFalse(candidate['import_available'])
+        self.qbit.add_torrent_stopped.assert_not_called()
+
     def test_verified_pack_round_trip_uses_episode_sources_only(self):
         job = self.start_search([2], series_scope=dict(series_id=88, season=2))
         self.assertEqual(job['status'], 'completed')
@@ -692,6 +762,9 @@ class SeriesFlowTests(unittest.TestCase):
         self.assertTrue(any('Staffelpack mit 2 Videodateien' in note for note in plan['warnings']))
         self.assertEqual(len(plan['files']), 2)
         self.assertFalse(save.exists())
+        self.apply_verified_pack(plan, save)
+
+    def apply_verified_pack(self, plan, save):
         meta = parse_torrent(self.search.data)
         self.qbit.files.return_value = [dict(name=f['relative_path'], size=f['length'], progress=1, priority=1)
                                         for f in meta['files']]

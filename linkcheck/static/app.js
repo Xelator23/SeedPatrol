@@ -1542,21 +1542,43 @@
     note.append(el('p', 'small muted', reasons.length > 3 ? 'Weitere Gründe und Details findest du in der History.' : 'Details findest du in der History.'));
     return note;
   }
-  function seriesFileGrid(details, key, hasNfos) {
+  function seriesFileGrid(details, key, videos, hasNfos, truncated) {
     const groups = new Map();
-    for (const kind of hasNfos ? ['video', 'nfo'] : ['video']) {
+    const section = row => row.kind === 'nfo' ? 'nfo' : sonarrFileLabel(row, true) ? row.season : 'video';
+    const bySeason = new Map();
+    for (const video of videos) {
+      const season = section(video);
+      if (!bySeason.has(season)) bySeason.set(season, []);
+      bySeason.get(season).push(video);
+    }
+    const seasons = [...bySeason.keys()].filter(season => season > 0).sort((a, b) => a - b);
+    if (bySeason.has(0)) seasons.push(0);
+    if (bySeason.has('video')) seasons.push('video');
+    if (hasNfos) seasons.push('nfo');
+    for (const season of seasons) {
+      const kind = season === 'nfo' ? 'nfo' : 'video';
+      let label = kind === 'video' ? 'Episodendateien' : 'NFO-Dateien';
+      if (kind === 'video' && (bySeason.size > 1 || season === 0)) {
+        label = season === 'video' ? 'Ohne Staffelzuordnung' : season === 0 ? 'Specials' : 'Staffel ' + season;
+        const files = bySeason.get(season);
+        const count = files.filter(row => row.status === 'verified').length;
+        const heading = el('div', 'series-file-group');
+        heading.append(el('strong', '', label), el('span', 'muted', truncated ? 'Auszug' : count + ' / ' + files.length + ' bestätigt'));
+        details.append(heading);
+      }
       const grid = el('div', 'series-file-grid');
       grid.dataset.kind = kind;
+      if (Number.isInteger(season)) grid.dataset.season = String(season);
       grid.setAttribute('role', 'group');
-      grid.setAttribute('aria-label', kind === 'video' ? 'Episodendateien' : 'NFO-Dateien');
+      grid.setAttribute('aria-label', label);
       const rows = el('ul');
-      groups.set(kind, { grid, rows });
+      groups.set(season, { grid, rows });
       details.append(grid, rows);
     }
-    // Both groups share one expanded file, including across search refreshes.
+    // Keep the original file ordinal for expansion state across groups and refreshes.
     let active;
     return (row, item, label, tone, status) => {
-      const { grid, rows } = groups.get(row.kind);
+      const { grid, rows } = groups.get(section(row));
       const symbol = tone === 'good' ? '✓' : tone === 'bad' ? '✕' : row.status === 'partial' ? '◐' : '?';
       const button = el('button', tone, symbol + ' ' + label);
       button.type = 'button';
@@ -1596,7 +1618,7 @@
     const details = el('details', pack ? 'qui-file-check series-file-check' : 'qui-file-check');
     const percent = confirmedShare(checked, total);
     const list = el('ul');
-    let addTile, includeSeason;
+    let addTile;
     if (pack) {
       const verified = files.filter(row => row?.status === 'verified').length;
       const count = truncated ? 'Auszug' : verified + ' von ' + files.length + ' Dateien';
@@ -1604,8 +1626,7 @@
       heading.append(el('span', '', 'Dateiprüfung'), el('span', 'muted', count + ' · ' + percent));
       details.append(heading);
       if (verification.reason) details.append(el('p', 'qui-verification-reason', verification.reason));
-      addTile = seriesFileGrid(details, key, files.some(row => row?.kind === 'nfo'));
-      includeSeason = truncated || videos.some(row => row.season !== videos[0].season);
+      addTile = seriesFileGrid(details, key, videos, files.some(row => row?.kind === 'nfo'), truncated);
     } else {
       let summary = 'Dateiprüfung · ' + percent + ' bestätigt';
       if (!truncated && videos.length && files.length > videos.length && videos.every(row => row.status === 'verified')) {
@@ -1626,7 +1647,7 @@
       const share = row.verified_bytes && row.verified_bytes < row.length ? ' · ' + confirmedShare(row.verified_bytes, row.length) : '';
       const candidates = row.candidates.toLocaleString('de-DE') + (row.candidates === 1 ? ' Kandidat' : ' Kandidaten');
       const size = row.length.toLocaleString('de-DE') + ' Byte';
-      const episode = pack && row.kind === 'video' && sonarrFileLabel(row, includeSeason);
+      const episode = pack && row.kind === 'video' && sonarrFileLabel(row, truncated || row.season === 0);
       item.append(el('strong', '', episode || kinds[row.kind] + number), el('span', tone, states[row.status] + share),
         el('span', 'muted', row.length >= 1024 ? formatBytes(row.length) + ' (' + size + ')' : size),
         el('span', 'muted', [sources[row.source], candidates].filter(Boolean).join(' · ')));
@@ -1833,7 +1854,9 @@
   }
   function candidateBadges(verification, conflict, nested = false) {
     const badges = el('span', 'qui-candidate-badges');
-    badges.append(el('span', 'qui-takeover-status verification-' + (conflict || verification.status), conflict ? nfoLabel(conflict) : verification.label));
+    const status = el('span', 'qui-takeover-status verification-' + (conflict || verification.status), conflict ? nfoLabel(conflict) : verification.label);
+    if (nested && (conflict || verification.status === 'unverifiable')) status.prepend($('series-release-icons').content.querySelector('.series-release-warning').cloneNode(true));
+    badges.append(status);
     if (verification.packLabel && (!nested || verification.packLabel === 'Serienpack')) badges.append(el('span', 'qui-takeover-status season-pack', verification.packLabel));
     return badges;
   }
@@ -1843,19 +1866,23 @@
     const verification = candidateVerification(candidate);
     const conflict = nfoConflict(candidate);
     card.dataset.verificationStatus = verification.status;
-    const heading = el('h4', '', typeof candidate?.title === 'string' ? candidate.title : 'Treffer ohne Titel');
-    if (!nested) card.append(candidateBadges(verification, conflict));
-    card.append(heading);
+    if (nested) {
+      const heading = el('div', 'series-release-check');
+      const differentSeason = verification.reason === 'Der Torrent enthält eine andere Staffel.';
+      heading.append(el('strong', '', differentSeason ? 'Staffelangabe weicht ab' : 'Prüfergebnis'));
+      if (verification.checkedAt) heading.append(el('time', 'small muted', formatDate(verification.checkedAt)));
+      card.append(heading);
+    } else {
+      card.append(candidateBadges(verification, conflict),
+        el('h4', '', typeof candidate?.title === 'string' ? candidate.title : 'Treffer ohne Titel'));
+    }
     if (conflict) card.append(el('p', 'qui-verification-reason', conflict === 'confirmed'
       ? 'Nur NFO-Dateien weichen ab. Alle anderen Dateien sind bestätigt.'
       : 'Video und NFO teilen sich einen ungeklärten Prüfblock. Die Abweichung kann auch im Video liegen.'));
     const details = el('dl', 'qui-details');
-    const indexer = typeof candidate?.indexer_name === 'string' ? candidate.indexer_name : 'Nicht gemeldet';
-    const seeders = Number.isFinite(candidate?.seeders) && candidate.seeders >= 0 ? candidate.seeders.toLocaleString('de-DE') : null;
-    if (nested) {
-      const meta = [indexer, seeders && seeders + ' Seeder', formatDate(verification.checkedAt)];
-      card.append(el('p', 'series-release-meta', meta.filter(Boolean).join(' · ')));
-    } else {
+    if (!nested) {
+      const indexer = typeof candidate?.indexer_name === 'string' ? candidate.indexer_name : 'Nicht gemeldet';
+      const seeders = Number.isFinite(candidate?.seeders) && candidate.seeders >= 0 ? candidate.seeders.toLocaleString('de-DE') : null;
       addDetail(details, 'Such-Indexer', indexer);
       addDetail(details, 'Torrent-Größe', formatBytes(candidate?.size));
       addDetail(details, 'Seeder', seeders || 'Nicht gemeldet');
@@ -1898,8 +1925,10 @@
     if (verification.status === 'matched' && candidate.verification.complete === false) card.append(el('p', 'small muted', 'Die Videodateien sind vollständig bestätigt. Fehlende NFOs oder Untertitel bleiben für den späteren Import gesondert ausgewiesen.'));
     if (movie && job?.job_id) {
       const review = pendingImportForMovie(movie.movie_id, job.library), needsReview = !!review || takeover?.status === 'needs_review';
+      const actions = nested ? el('div', 'series-release-actions') : card;
       const button = el('button', 'button secondary compact', needsReview ? 'Import prüfen' : verification.status === 'matched' ? 'Import vorbereiten' : 'Treffer prüfen'); button.type = 'button'; button.dataset.searchCandidate = String(candidate?.id || ''); button.setAttribute('aria-haspopup', 'dialog');
       button.disabled = needsReview || (job.library === 'sonarr' && verification.status !== 'matched') || verification.status === 'mismatch' || ['added', 'already_exists'].includes(takeover?.status) || candidate?.import_available !== true || !torrentImportAvailable(movie.movie_id, job.library) || job.running === true;
+      if (nested && button.disabled) button.prepend($('series-release-icons').content.querySelector('.series-release-lock').cloneNode(true));
       button.addEventListener('click', () => {
         if (historyItem) {
           const current = searchHistoryContext(historyItem);
@@ -1907,11 +1936,13 @@
           if (!fresh || current.job.job_id !== job.job_id || historyView.detailItem?.id !== historyItem.id || !$('history-detail-dialog').open) return;
           openSearchCandidateImport(current.movie, fresh, current.job.job_id, button);
         } else openSearchCandidateImport(movie, candidate, job.job_id, button);
-      }); card.append(button);
-      if (needsReview) card.append(el('p', 'qui-search-import-hint', importReviewMessage(review, takeover?.reason)));
-      else if (job.library === 'sonarr' && verification.status !== 'matched') card.append(el('p', 'qui-search-import-hint', 'Für Sonarr ist der Import erst nach bestätigter Inhaltsprüfung möglich.'));
-      else if (candidate?.import_available !== true) card.append(el('p', 'qui-search-import-hint', 'Für diesen Treffer ist die Torrent-Datei nicht für den geprüften Import verfügbar. Eine neue Suche kann eine aktuelle Referenz liefern.'));
-      else if (!torrentImportAvailable(null, job.library)) card.append(el('p', 'qui-search-import-hint', state.data?.config?.repair_enabled !== true ? 'Der Import benötigt aktivierte Schreibfunktionen und /data mit Schreibzugriff.' : 'Der Import ist während eines laufenden Vorgangs oder einer Importsperre nicht verfügbar.'));
+      });
+      actions.append(button);
+      if (needsReview) actions.append(el('p', 'qui-search-import-hint', importReviewMessage(review, takeover?.reason)));
+      else if (job.library === 'sonarr' && verification.status !== 'matched') actions.append(el('p', 'qui-search-import-hint', 'Für Sonarr ist der Import erst nach bestätigter Inhaltsprüfung möglich.'));
+      else if (candidate?.import_available !== true) actions.append(el('p', 'qui-search-import-hint', 'Für diesen Treffer ist die Torrent-Datei nicht für den geprüften Import verfügbar. Eine neue Suche kann eine aktuelle Referenz liefern.'));
+      else if (!torrentImportAvailable(null, job.library)) actions.append(el('p', 'qui-search-import-hint', state.data?.config?.repair_enabled !== true ? 'Der Import benötigt aktivierte Schreibfunktionen und /data mit Schreibzugriff.' : 'Der Import ist während eines laufenden Vorgangs oder einer Importsperre nicht verfügbar.'));
+      if (nested) card.append(actions);
     }
     return card;
   }
@@ -2009,10 +2040,14 @@
       }
       for (const candidate of orderedSearchCandidates(candidates)) {
         const verification = candidateVerification(candidate);
-        const label = sonarrReleaseSummary(movie, candidate);
-        const summary = el('summary'), name = el('span', 'series-result-name', label.name);
-        name.append(el('small', '', [label.format, formatBytes(candidate.size)].filter(Boolean).join(' · ')));
-        summary.append(name, candidateBadges(verification, nfoConflict(candidate), true));
+        const summary = $('series-release-summary').content.firstElementChild.cloneNode(true);
+        summary.querySelector('.series-result-name').textContent = sonarrReleaseSummary(movie, candidate);
+        summary.querySelector('.series-release-indexer').append(candidate.indexer_name || 'Nicht gemeldet');
+        summary.querySelector('.series-release-size').append(formatBytes(candidate.size));
+        const seeders = summary.querySelector('.series-release-seeders');
+        if (Number.isFinite(candidate.seeders) && candidate.seeders >= 0) seeders.append(candidate.seeders.toLocaleString('de-DE') + ' Seeder');
+        else seeders.remove();
+        summary.querySelector('.series-release-line').append(candidateBadges(verification, nfoConflict(candidate), true));
         const key = fileKey + ':release:' + (candidate.id || movie.candidates.indexOf(candidate));
         const expand = singleRow && row.confirmed === 1 && verification.status === 'matched';
         list.append(seriesDisclosure(view, key, 'qui-search-candidate series-release', summary, expand, () => {

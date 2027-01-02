@@ -17,7 +17,7 @@ from .history import _text, record_history, worker_event
 from .import_path import category_suggestion, tracker_suggestion
 from .import_journal import JournalRootMismatch, read_pending_imports, plan_conflicts, journal_identity
 from .import_recovery import RECOVERABLE_PHASES, recover_import
-from .series_scope import in_scope, validate_series_scope
+from .series_scope import in_scope, pack_in_scope, validate_series_scope
 from .torrent_import_plan import _ContentMismatch, prepare_import, series_scope_title
 from .torrent_import_fs import ImportError as FilesystemImportError, execute_import
 from .torrent_meta import MAX_FILES, parse_torrent
@@ -551,8 +551,8 @@ class TorrentImportManager:
         saved = (self.store.snapshot('sonarr') or {}).get('movies', [])
         rows = [row for row in saved if row.get('id') in ids]
         if (len(rows) != len(ids) or {row['id'] for row in rows} != ids
-                or any(type(row.get('id')) is not int or not row.get('path')
-                       or scope and not in_scope(row, scope) for row in rows)):
+                or any(type(row.get('id')) is not int or not row.get('path') for row in rows)
+                or scope and not pack_in_scope(rows, scope)):
             raise ClientError('Bestätigte Episodendateien fehlen im Sonarr-Scan oder gehören zu einer anderen Auswahl.')
         return scope, rows
 

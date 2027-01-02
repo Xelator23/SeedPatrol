@@ -150,9 +150,9 @@ Nach der Paketsuche bleiben neun Folgen offen. Drei davon sind inzwischen geprü
 
 ### Vom Staffelpack zur Dateiprüfung
 
-Von 23 Kandidaten sind zwei bestätigt, ein Staffelpack und eine Einzelfolge. Öffne unter **Staffelpacks** die erste Staffel von „Nordlicht am Kai“ und dann das Release von LichtKai. Die zwölf grünen Kacheln zeigen, dass jede Folge die Dateiprüfung bestanden hat.
+Von 23 Kandidaten sind zwei bestätigt, ein Staffelpack und eine Einzelfolge. Öffne unter **Staffelpacks** die erste Staffel von „Nordlicht am Kai“ und dann das Release von LichtKai. Die Dateiprüfung zeigt zwölf bestätigte Folgen und das separat aufgeführte Special **S00E01**.
 
-[![Aufgeklappte Dateiprüfung mit zwölf bestätigten Episodendateien](sonarr-dateipruefung.png)](sonarr-dateipruefung.png)
+[![Aufgeklappte Dateiprüfung mit zwölf bestätigten Folgen und einem Special](sonarr-dateipruefung.png)](sonarr-dateipruefung.png)
 
 ### Mehrere Filme prüfen
 

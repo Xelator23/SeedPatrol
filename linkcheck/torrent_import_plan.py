@@ -9,7 +9,7 @@ import time
 
 from .candidate_files import Choices, assemble
 from .clients import ClientError, RadarrClient
-from .series_scope import in_scope, series_scope_title, validate_series_scope
+from .series_scope import pack_in_scope, series_scope_title, validate_series_scope
 from .sonarr import SonarrClient
 from .repair_fs import _Directory
 from .repair_plan import _Planner, _SUBTITLE, _VIDEO, _sample, _sidecar_suffix
@@ -467,11 +467,11 @@ def _matched_episodes(live, saved, files, scope):
             continue
         row = by_path.get(item['source'])
         previous = by_id.get(row['id']) if row else None
-        if (not previous or not in_scope(row, scope) or item['source'] != previous.get('path')
+        if (not previous or item['source'] != previous.get('path')
                 or any(row.get(k) != previous.get(k) for k in ('series_id', 'tvdb_id', 'season', 'episodes'))):
             raise ClientError('Eine Folge des Torrents fehlt im Sonarr-Scan oder wurde geändert. Bitte erneut scannen.')
         rows.append(row)
-    if not rows or len({row['id'] for row in rows}) != len(rows):
+    if not pack_in_scope(rows, scope) or len({row['id'] for row in rows}) != len(rows):
         raise ClientError('Die Folgen des Torrents sind nicht eindeutig zugeordnet.')
     return rows
 
@@ -499,7 +499,8 @@ def prepare_import(config, store, movie_id, torrent_bytes, save_path, category, 
             live = radarr.series_files(series_scope['series_id'])
             files, missing_files = match_scoped_sources(paths, metadata, live, series_scope, cancel)
             episodes = _matched_episodes(live, saved, files, series_scope)
-            movie, movie_id = episodes[0], episodes[0]['id']
+            movie = next((row for row in episodes if row['season'] != 0), episodes[0])
+            movie_id = movie['id']
             title = series_scope_title(movie, series_scope)
         else:
             previous = [item for item in saved if item.get('id') == movie_id]
@@ -543,11 +544,16 @@ def prepare_import(config, store, movie_id, torrent_bytes, save_path, category, 
                             episode_mapping=[(row['id'], row.get('tvdb_id'), row['season'],
                                               [(ep['id'], ep['number']) for ep in row['episodes']])
                                              for row in episodes])
-            if series_scope is not None and len(seasons := {row['season'] for row in episodes}) > 1:
-                plan['warnings'].append(f'Serienpack mit {len(videos)} Videodateien aus {len(seasons)} Staffeln. '
-                                        'Alle aufgeführten Dateien werden verknüpft.')
-            elif len(videos) > 1:
-                plan['warnings'].append(f'Staffelpack mit {len(videos)} Videodateien. Alle aufgeführten Dateien werden verknüpft.')
+            if len(videos) > 1:
+                seasons = {row['season'] for row in episodes} - {0} if series_scope else set()
+                specials = sum(row['season'] == 0 for row in episodes) if seasons else 0
+                label = 'Serienpack' if len(seasons) > 1 else 'Staffelpack'
+                description = f'{label} mit {len(videos)} Videodateien'
+                if len(seasons) > 1:
+                    description += f' aus {len(seasons)} Staffeln'
+                if specials:
+                    description += f', davon {specials} ' + ('Special' if specials == 1 else 'Specials')
+                plan['warnings'].append(description + '. Alle aufgeführten Dateien werden verknüpft.')
         if missing_files:
             plan['warnings'].append(f'{len(missing_files)} fehlende NFO-/Untertiteldatei(en) werden nach bestätigter Prüfung von mindestens 99 % durch qBittorrent nachgeladen. Vorhandene Dateien bleiben vollständig geprüft.')
         _verify(config, plan, progress, cancel, preparing=True)

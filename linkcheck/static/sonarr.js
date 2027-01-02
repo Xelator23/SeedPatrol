@@ -121,7 +121,15 @@ function sonarrResultSummary(groups, verify) {
       if (kind === 'pack' && row.confirmed === 1) {
         row.packLabel = packLabel;
         const count = candidate.episode_count;
-        if (Number.isSafeInteger(count) && count > 0) row.coverage = count;
+        if (Number.isSafeInteger(count) && count > 0) {
+          row.coverage = count;
+          const report = candidate.verification?.diagnostics;
+          const videos = report?.files?.filter(file => file?.kind === 'video');
+          if (!report?.truncated && videos?.length && videos.every(file => sonarrFileLabel(file, true))
+              && videos.reduce((sum, file) => sum + file.episode_numbers.length, 0) === count) {
+            row.specials = videos.reduce((sum, file) => sum + (file.season === 0 ? file.episode_numbers.length : 0), 0);
+          }
+        }
       }
     }
   }
@@ -161,21 +169,18 @@ function sonarrResultLabel(row, kind) {
   }
   if (kind !== 'pack') return row.confirmed.toLocaleString('de-DE') + ' bestätigt';
   if (row.confirmed > 1) return row.confirmed.toLocaleString('de-DE') + ' Packs bestätigt';
-  const coverage = row.coverage ? ' · ' + row.coverage.toLocaleString('de-DE') + (row.coverage === 1 ? ' Folge' : ' Folgen') : '';
-  return (row.packLabel === 'Serienpack' ? '1 Serienpack' : '1 Pack') + ' bestätigt' + coverage;
+  const regular = row.coverage - (row.specials || 0);
+  const coverage = [];
+  if (regular > 0) coverage.push(regular.toLocaleString('de-DE') + (regular === 1 ? ' Folge' : ' Folgen'));
+  if (row.specials) coverage.push(row.specials.toLocaleString('de-DE') + (row.specials === 1 ? ' Special' : ' Specials'));
+  return (row.packLabel === 'Serienpack' ? '1 Serienpack' : '1 Pack') + ' bestätigt' + (coverage.length ? ' · ' + coverage.join(' + ') : '');
 }
 
 function sonarrReleaseSummary(movie, candidate) {
-  const title = typeof candidate.title === 'string' ? candidate.title : '';
-  const group = ReleaseGroups.name({ torrent: title });
-  const resolution = title.match(/\b(?:2160|1080|720|576|480)[pi]\b|\b4k\b/i)?.[0];
-  const codec = title.match(/\b(?:[xh][. ]?26[45]|hevc|avc|av1|xvid)\b/i)?.[0];
+  const title = typeof candidate.title === 'string' && candidate.title.trim() ? candidate.title : 'Treffer ohne Titel';
   const episode = movie.resultKind === 'episode' && Number.isInteger(movie.season) && Array.isArray(movie.episode_numbers) && movie.episode_numbers.length
     ? sonarrResultScope({ season: movie.season, numbers: new Set(movie.episode_numbers) }) : '';
-  return {
-    name: [episode, group || title || 'Treffer ohne Titel'].filter(Boolean).join(' · '),
-    format: group ? [resolution, codec].filter(Boolean).join(' · ') : ''
-  };
+  return episode && !title.toUpperCase().includes(episode) ? episode + ' · ' + title : title;
 }
 
 function createSonarrBrowser({

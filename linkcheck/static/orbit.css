@@ -1,11 +1,14 @@
 /* Sonarr search summary */
-#qui-series-results { container-type:inline-size; margin:16px 0; font-size:14px; font-variant-numeric:tabular-nums }
+#qui-series-results {
+  container-type:inline-size; margin:16px 0; font-size:14px; font-variant-numeric:tabular-nums;
+  background:var(--theme-input); border:1px solid var(--line); border-radius:14px;
+}
 .series-result-line {
   display:grid; grid-template-columns:minmax(0,1fr) 18% 19% 20%; align-items:center;
-  padding:12px; text-align:right; width:100%; color:var(--text); border-top:1px solid var(--line);
+  padding:12px 16px; text-align:right; width:100%; color:var(--text); border-top:1px solid var(--line);
 }
 .series-result-line > :first-child { text-align:left }
-.series-result-head { background:var(--theme-input); color:var(--muted); font-size:12px; padding-block:10px; border:0; border-radius:6px 6px 0 0 }
+.series-result-head { color:var(--muted); font-size:12px; padding-block:10px; border:0 }
 button.series-result-line {
   border:0; border-top:1px solid var(--line); background:transparent; min-height:48px;
   font:inherit; border-radius:0; cursor:pointer;
@@ -21,32 +24,58 @@ button.series-result-line > :first-child::before {
 button.series-result-line[aria-expanded=true] > :first-child::before { transform:rotate(45deg); margin-top:-3px }
 button.series-result-line:disabled > :first-child::before { visibility:hidden }
 .series-result-good { color:var(--green); font-weight:600 }
-.series-result-total { font-weight:600; border-color:var(--orbit-field-line) }
-.series-result-list { background:var(--theme-input); padding:0 12px 0 26px; font-size:13px; overflow-wrap:anywhere }
-.series-result-record > summary, .series-release > summary {
+.series-result-total { font-weight:600; border-radius:0 0 14px 14px; background:var(--panel) }
+.series-result-list { padding-inline:16px; font-size:14px; overflow-wrap:anywhere }
+.series-result-record > summary {
   display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 12px;
-  cursor:pointer; padding:11px 0 11px 19px; min-height:46px; position:relative; list-style:none;
+  cursor:pointer; padding:14px 0 14px 25px; min-height:46px; position:relative; list-style:none;
 }
 :is(.series-result-record,.series-release) > summary::-webkit-details-marker { display:none }
 :is(.series-result-record,.series-release) > summary::before {
-  content:""; position:absolute; left:2px; top:17px; width:6px; height:6px; border:solid var(--muted);
+  content:""; position:absolute; width:6px; height:6px; border:solid var(--muted);
   border-width:0 1.5px 1.5px 0; transform:rotate(-45deg);
 }
-:is(.series-result-record,.series-release)[open] > summary::before { transform:rotate(45deg); top:15px }
-:is(.series-result-record,.series-release) > summary:hover .series-result-name { color:var(--cyan) }
+.series-result-record > summary::before { left:3px; top:23px }
+:is(.series-result-record,.series-release)[open] > summary::before { transform:rotate(45deg); margin-top:-2px }
+.series-result-record > summary:hover .series-result-name { color:var(--cyan) }
 .series-result-record + .series-result-record { border-top:1px solid var(--line) }
 .series-result-name { font-weight:600; min-width:0 }
 .series-result-name small, .series-result-status, .series-release-meta { color:var(--muted); font-size:12px; font-weight:400 }
-.series-result-record > summary small { display:block; margin-top:3px }
+.series-result-record > summary .series-result-name { font-size:16px }
+.series-result-record > summary small { display:block; margin-top:2px }
 .series-result-record > summary > :last-child { font-size:12px }
 .series-result-record .series-result-confirmed { color:var(--green); background:var(--theme-good-bg); border:1px solid var(--theme-good-line); padding:4px 7px; border-radius:5px; font-weight:500 }
-.series-release-list { margin-left:4px; padding-left:14px; border-left:1px solid var(--orbit-field-line) }
-.series-release { margin:0; padding:0 }
-.series-release .series-result-name { display:flex; flex-wrap:wrap; align-items:center; gap:3px 12px }
-.series-release-info { padding:0 0 14px 19px }
-.series-release-info h4 { margin:0; font-weight:600 }
-.series-release-meta { margin:6px 0 10px }
-.series-release-info .qui-file-check { background:var(--panel) }
+.series-release-list { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding-bottom:18px }
+.series-release {
+  --release-padding:16px;
+  margin:0; padding:0; background:var(--panel); border:1px solid var(--orbit-field-line); border-radius:12px;
+}
+.series-release:has(>summary:hover) { border-color:var(--cyan) }
+.series-release > summary {
+  display:grid; gap:10px; grid-template-columns:minmax(0,1fr); position:relative;
+  padding:var(--release-padding); border-radius:inherit; list-style:none; cursor:pointer;
+}
+.series-release > summary::before { top:calc(var(--release-padding) + 7px); right:calc(var(--release-padding) + 4px); border-color:var(--cyan) }
+.series-release .series-result-name { padding-right:22px }
+.series-release-line, .series-release-meta, .series-release-meta > span, .series-release-check, .series-release-actions {
+  display:flex; align-items:center; flex-wrap:wrap; min-width:0; gap:8px 14px;
+}
+.series-release-line, .series-release-check { justify-content:space-between }
+.series-release-meta > span { flex-wrap:nowrap; gap:6px }
+.series-release-meta svg, .series-release-warning, .series-release-lock {
+  width:15px; height:15px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75;
+  stroke-linecap:round; stroke-linejoin:round;
+}
+.series-release .qui-takeover-status { font-size:12px }
+.series-release .qui-candidate-badges .qui-takeover-status { display:inline-flex; align-items:center; gap:5px }
+.series-release-info {
+  margin-inline:var(--release-padding); padding:13px 0 var(--release-padding);
+  border-top:1px solid var(--line); font-size:13px;
+}
+.series-release-check { gap:3px 10px }
+.series-release-info > .qui-verification-reason { margin:4px 0 0; color:var(--muted) }
+.series-release-actions { margin-top:14px }
+.series-release-actions .qui-search-import-hint { flex:1 1 200px; margin:0; font-size:12px }
 .scan-actions .packs-only {
   grid-column:1/-1; justify-self:end; display:inline-flex; align-items:center; gap:7px;
   min-height:24px; font-size:12px; color:var(--text); cursor:pointer;
@@ -56,23 +85,23 @@ button.series-result-line:disabled > :first-child::before { visibility:hidden }
 .series-local-file > summary { cursor:pointer; color:var(--cyan); padding-top:10px; font-size:12px }
 @container (max-width:530px) {
   button.series-result-line svg { display:none }
-  .series-result-line { grid-template-columns:minmax(0,1fr) 17% 23% 21%; padding-inline:4px; font-size:13px }
+  .series-result-line { grid-template-columns:minmax(0,1fr) 17% 23% 21%; padding-inline:10px; font-size:13px }
   button.series-result-line { font-size:13px }
   button.series-result-line > :first-child { gap:6px }
   .series-result-head { font-size:11px }
-  .series-result-list { padding-inline:8px }
-  .series-release-list { padding-left:8px }
-  .series-release-info { padding-left:0 }
-  .series-release-info > .button { width:100% }
+  .series-result-list { padding-inline:10px }
+  .series-release-list { padding-bottom:12px }
+  .series-release { --release-padding:12px }
+  .series-release-meta { gap:6px 12px }
 }
 @container (max-width:385px) {
-  .series-result-line { grid-template-columns:minmax(0,1fr) 50px 63px 53px; padding-inline:0; font-size:12px }
+  .series-result-line { grid-template-columns:minmax(0,1fr) 50px 63px 53px; padding-inline:6px; font-size:12px }
   button.series-result-line { font-size:12px }
   button.series-result-line > :first-child { gap:4px }
   .series-result-head { font-size:10px }
-  .series-result-list { padding-inline:4px }
-  .series-release-list { margin-left:2px; padding-left:6px }
-  .series-release .series-result-name { font-size:12px }
+  .series-result-list { padding-inline:8px }
+  .series-release { --release-padding:10px }
+  .series-release .series-result-name { font-size:13px }
 }
 
 /* SeedPatrol Orbit */
@@ -290,6 +319,8 @@ dialog::backdrop { background: var(--theme-backdrop); }
 .series-file-check[open] > summary > :first-child::before { transform:rotate(45deg); margin-top:-3px }
 .series-file-check > summary > :last-child { margin-left:auto; text-align:right }
 .series-file-check > .qui-verification-reason { padding:10px 12px 0 }
+.series-file-group { display:flex; flex-wrap:wrap; gap:2px 10px; justify-content:space-between; padding:10px 12px 0 }
+.series-file-check > ul + .series-file-group { border-top:1px solid var(--line) }
 .series-file-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; padding:10px 12px 12px }
 .series-file-grid[data-kind="nfo"] { border-top:1px solid var(--line) }
 .series-file-grid button {

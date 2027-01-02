@@ -111,7 +111,8 @@ def verify_candidate(config, torrent_bytes, raw_movie, library, expected_path, p
             videos = sum(item['kind'] == 'video' for item in files)
             result['video_count'] = videos
             if series_scope is not None:
-                result.update(episode_files=sorted(matched_ids), season_count=len({row['season'] for row in matched}))
+                regular = {row['season'] for row in matched} - {0}
+                result.update(episode_files=sorted(matched_ids), season_count=max(1, len(regular)))
             if videos > 1:
                 subject = f'Alle {videos} Videodateien'
                 if len(files) > videos:

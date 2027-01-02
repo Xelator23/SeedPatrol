@@ -252,14 +252,35 @@ def match_series_sources(paths, metadata, movie, library, expected_path, cancel)
                     lambda rel, length: _sidecar(rel, length, inventory, pairs, movie['season']), cancel)
 
 
-def _scope_candidates(paths, library, scope, videos, cancel):
+def _special_part(relative):
+    """Only explicit S00E… / 0x… numbering can override a pack's season."""
+    for index, part in enumerate(relative.parts):
+        if any((s or x) and int(s or x) == 0 for s, x, _, _ in _EPISODE.findall(part)):
+            return index
+    return None
+
+
+def _pack_hint(relative, season, regular_seasons):
+    """Ignore a containing season label only for a special accompanying that season."""
+    index = _special_part(relative)
+    if index is not None and regular_seasons and not _SEASON_RANGE.search(relative.parts[0]):
+        parent = PurePosixPath(*relative.parts[:index])
+        outer, episode = _release_hint(parent, season)
+        if episode is None and (outer is None or outer in regular_seasons):
+            # Parsing the child again rejects contradictory numbers in the file
+            # itself. Only hints change; the original torrent path is immutable.
+            return _scope_hint(PurePosixPath(*relative.parts[index:]), 0)
+    return _scope_hint(relative, season)
+
+
+def _scope_candidates(paths, library, scope, videos, hints, cancel):
     """Index relevant live files by explicit release hints, without choosing an anchor."""
     from .torrent_import_plan import _absolute
 
     requested = defaultdict(list)
-    for relative in videos:
-        _, season, numbers = _scope_hint(relative, scope.get('season'))
+    for relative, (_, season, numbers) in hints.items():
         requested[season, frozenset(numbers) if numbers else None].append(relative)
+    include_specials = any(season == 0 for season, _ in requested)
 
     root = None
     candidates, seasons, folders = defaultdict(list), {}, set()
@@ -283,7 +304,7 @@ def _scope_candidates(paths, library, scope, videos, cancel):
             raise ClientError('Eine Folgendatei liegt außerhalb des gewählten Serienordners.')
         folders.add(path.parent)
         season = row['season']
-        if 'season' in scope and season != scope['season']:
+        if 'season' in scope and season != scope['season'] and not (season == 0 and include_specials):
             continue
         if (type(row.get('id')) is not int or row['id'] <= 0 or row['id'] in file_ids or path in file_paths
                 or record.get('id', row['id']) != row['id'] or row.get('hasFile') is False):
@@ -334,16 +355,26 @@ def match_scoped_sources(paths, metadata, library, scope, cancel):
     _check_cancel(cancel)
     scope = validate_series_scope(scope)
     videos = _videos(metadata)
-    candidates, seasons, folders, root = _scope_candidates(paths, library, scope, videos, cancel)
+    selected = scope.get('season')
+    hints = {rel: _scope_hint(rel, selected) for rel in videos if _special_part(rel) is None}
+    regular = {season for _, season, _ in hints.values() if season}
+    for rel in videos:
+        if rel not in hints:
+            hints[rel] = _pack_hint(rel, selected, regular)
+    candidates, seasons, folders, root = _scope_candidates(paths, library, scope, videos, hints, cancel)
     pairs, used = {}, set()
     for relative, length in videos.items():
         _check_cancel(cancel)
+        _, season, numbers = hints[relative]
+        if season == 0 and numbers and not candidates[relative]:
+            label = 'S00' + ''.join(f'E{n:02d}' for n in sorted(numbers))
+            raise ClientError(f'Special {label} fehlt in Sonarr oder ist nicht verfügbar.')
         pairs[relative] = _pair_video(relative, length, candidates[relative], used)
 
     inventories = {}
 
     def find_sidecar(relative, length):
-        relative, season, nums = _scope_hint(relative, scope.get('season'))
+        relative, season, nums = _pack_hint(relative, selected, regular)
         relevant = {video: pair for video, pair in pairs.items()
                     if season is None or seasons[pair[0].path] == season}
         if not relevant:

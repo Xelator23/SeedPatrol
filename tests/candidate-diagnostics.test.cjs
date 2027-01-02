@@ -82,15 +82,16 @@ test('Sonarr progress follows the current search phase without changing the sele
   }
 });
 
-test('Sonarr release summaries keep episode numbers, release groups and distinct encodes readable', () => {
+test('Sonarr keeps the full release title visible in the collapsed row, including episode context', () => {
   const movie = { resultKind: 'pack', season: 1, episode_numbers: [1, 2] };
   const pack = { title: 'Die Reise zum Nordkap 2025 S01 GERMAN ML 1080p WEB-DL AAC 2.0 H.265-BeispielHD' };
-  assert.deepEqual({ ...sonarrReleaseSummary(movie, pack) }, { name: 'BeispielHD', format: '1080p · H.265' });
+  assert.equal(sonarrReleaseSummary(movie, pack), pack.title);
   const ep = { ...movie, resultKind: 'episode' };
-  assert.deepEqual({ ...sonarrReleaseSummary(ep, { title: 'Test.S01E01E02.720p.WEB.x264-GRP' }) },
-    { name: 'S01E01–E02 · GRP', format: '720p · x264' });
-  assert.equal(sonarrReleaseSummary(ep, { title: 'Ohne Gruppe' }).name, 'S01E01–E02 · Ohne Gruppe');
-  assert.equal(sonarrReleaseSummary({}, {}).name, 'Treffer ohne Titel');
+  assert.equal(sonarrReleaseSummary(ep, { title: 'Test.S01E01E02.720p.WEB.x264-GRP' }),
+    'S01E01–E02 · Test.S01E01E02.720p.WEB.x264-GRP');
+  assert.equal(sonarrReleaseSummary(ep, { title: 'Ohne Gruppe' }), 'S01E01–E02 · Ohne Gruppe');
+  assert.equal(sonarrReleaseSummary({ ...ep, episode_numbers: [2] }, { title: 'Test.s01e02.German-GRP' }), 'Test.s01e02.German-GRP');
+  assert.equal(sonarrReleaseSummary({}, {}), 'Treffer ohne Titel');
 });
 
 test('Sonarr separates packs from episodes on a shared file without changing the import data', () => {
@@ -367,12 +368,59 @@ test('Sonarr file tiles use actual episode numbers, keep double episodes togethe
   assert.deepEqual(rows(card), []);
   const archived = () => render(result, null, null, { library: 'sonarr' });
   result.verification.diagnostics.files[2].season = 0;
-  assert.match(text(archived()), /✓ S02E03 ✓ S02E05–E06 ✓ S00E09/);
+  assert.match(text(archived()), /Staffel 2 2 \/ 2 bestätigt ✓ E03 ✓ E05–E06 .*Specials 1 \/ 1 bestätigt ✓ S00E09/);
   result.verification.diagnostics.truncated = true;
   result.verification.diagnostics.files[0].episode_numbers = ['private'];
   assert.match(text(archived()), /Auszug · 100 % .*✓ Datei 1/);
   assert.doesNotMatch(text(archived()), /private|3 von 3/);
   assert.doesNotMatch(text(render(result, null, null, { library: 'radarr' })), /✓|S02E/);
+});
+
+test('A mixed season pack groups all regular episodes before Specials, retaining original file identities and NFOs', () => {
+  const result = candidate({ ...video, season: 0, episode_numbers: [1] },
+    ...Array.from({ length: 12 }, (_, i) => ({ ...video, ordinal: i + 2, season: 1, episode_numbers: [i + 1] })),
+    row('nfo', 'verified', 39, 39, 'library'));
+  Object.assign(result, { id: 'mixed', search_kind: 'pack', episode_count: 13 });
+  Object.assign(result.verification, { status: 'matched', film_complete: true, video_count: 13, season_count: 1 });
+  const movie = { movie_id: 2, series_title: 'Nordlicht', series_id: 34, season: 1 };
+  const original = structuredClone(result);
+  const groups = sonarrResultGroups([{ movie, candidates: [result] }]);
+  const summary = sonarrResultSummary(groups, candidateVerification);
+  assert.equal(summary.total.confirmed, 1);
+  assert.equal(candidateVerification(result).packLabel, 'Staffelpack');
+  assert.equal(sonarrResultLabel(summary.pack.rows.get('34:1'), 'pack'), '1 Pack bestätigt · 12 Folgen + 1 Special');
+  const live = () => render(result, movie, { job_id: 'pack', library: 'sonarr' });
+  const grids = card => descendants(card).filter(n => n.className === 'series-file-grid');
+  const visible = card => descendants(card).filter(n => n.tag === 'li' && !n.hidden).map(text);
+  const card = live();
+  const [regular, specials, nfos] = grids(card);
+  assert.match(text(card), /14 von 14 Dateien · 100 %.*Staffel 1 12 \/ 12 bestätigt.*Specials 1 \/ 1 bestätigt/);
+  assert.equal(regular.dataset.season, '1');
+  assert.equal(regular.children.length, 12);
+  assert.equal(text(regular.children[0]), '✓ E01');
+  assert.equal(specials.dataset.season, '0');
+  assert.deepEqual(specials.children.map(text), ['✓ S00E01']);
+  assert.deepEqual(nfos.children.map(text), ['✓ NFO']);
+  regular.children[0].click();
+  assert.match(visible(card)[0], /^E01 /);
+  specials.children[0].click();
+  assert.equal(visible(card).length, 1);
+  assert.match(visible(card)[0], /^S00E01 /);
+  assert.deepEqual(visible(live()), visible(card));
+  nfos.children[0].click();
+  assert.deepEqual(visible(card), ['NFO Bestätigt 39 Byte Mediathek · 1 Kandidat']);
+  nfos.children[0].click();
+  assert.deepEqual(result, original);
+});
+
+test('Specials in a partial pack keep separate file counts without implying complete coverage in an excerpt', () => {
+  const result = candidate({ ...video, season: 2, episode_numbers: [1, 2] },
+    { ...video, ordinal: 2, season: 0, episode_numbers: [1], status: 'mismatch', verified_bytes: 0 });
+  const archived = () => render(result, null, null, { library: 'sonarr' });
+  assert.match(text(archived()), /Staffel 2 1 \/ 1 bestätigt ✓ E01–E02 .*Specials 0 \/ 1 bestätigt ✕ S00E01/);
+  result.verification.diagnostics.truncated = true;
+  assert.match(text(archived()), /Staffel 2 Auszug ✓ S02E01–E02 .*Specials Auszug ✕ S00E01/);
+  assert.doesNotMatch(text(archived()), /1 \/ 1 bestätigt/);
 });
 
 test('Sonarr groups NFOs below the videos and remembers only the selected file across refreshes', () => {
